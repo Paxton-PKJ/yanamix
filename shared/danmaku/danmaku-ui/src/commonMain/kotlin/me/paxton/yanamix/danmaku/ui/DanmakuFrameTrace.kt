@@ -1,5 +1,7 @@
 package me.paxton.yanamix.danmaku.ui
 
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
+
 /**
  * 临时诊断：**原始帧探针**（默认关闭、显式开启），用于采集弹幕 `tick`/`draw` 的**回调耗时时间线**（在回调两端各读
  * 一次挂钟 `System.nanoTime` 夹取，含等待/阻塞，**不是**线程 CPU 时间）。
@@ -150,4 +152,7 @@ internal interface DanmakuFrameTrace : DanmakuTimelineSink {
  *   作为目录**抛 [IllegalArgumentException]，绝不静默回退。
  * - Android：恒返回 `null`（无用户入口，不新增 Android 配置）。
  */
-internal expect fun openDanmakuFrameTrace(modeName: String): DanmakuFrameTrace?
+internal expect fun openDanmakuFrameTrace(
+    modeName: String,
+    logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
+): DanmakuFrameTrace?

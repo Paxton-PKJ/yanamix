@@ -1,7 +1,5 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
-import java.io.ByteArrayOutputStream
-import java.io.PrintStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import kotlin.test.Test
@@ -32,6 +30,8 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import org.openani.mediamp.InternalForInheritanceMediampApi
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
@@ -66,9 +66,14 @@ class DesktopMediampBackgroundFailureTest {
                 recorded += error to context
             }
         }
+        val diagnosticRecords = CopyOnWriteArrayList<DiagnosticRecord>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, cause ->
+            diagnosticRecords += DiagnosticRecord(level, tag, message, cause)
+        }
         val player = DesktopMediampMediaPlayer(
             mediamp = fake,
             capabilities = mediampWindowsCapabilities(),
+            diagnosticLogger = diagnosticLogger,
             onBackgroundFailure = { message, cause ->
                 reportUncaughtCoroutineFailure(
                     logger = logger,
@@ -95,6 +100,10 @@ class DesktopMediampBackgroundFailureTest {
             assertEquals(LogLevel.Error, logged.single().first)
             assertTrue("desktop-mediamp-bg-boom" in logged.single().second)
             assertSame(boom, logged.single().third)
+            assertTrue(
+                diagnosticRecords.none { it.tag == "DesktopMediamp" && it.level == PlayerDiagnosticLogLevel.Error },
+                "Fallback diagnosticLogger must not duplicate background failure when onBackgroundFailure succeeds",
+            )
 
             assertEquals(1, recorded.size)
             assertSame(boom, recorded.single().first)
@@ -111,35 +120,85 @@ class DesktopMediampBackgroundFailureTest {
     }
 
     @Test
-    fun reportBackgroundScopeFailureFallsBackToStderrWhenCallbackAbsent(): Unit = runBlocking {
+    fun reportBackgroundScopeFailureFallsBackToDiagnosticLoggerWhenCallbackAbsent(): Unit = runBlocking {
         val fake = BackgroundFailureTestMediampPlayer()
+        val diagnosticRecords = CopyOnWriteArrayList<DiagnosticRecord>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, cause ->
+            diagnosticRecords += DiagnosticRecord(level, tag, message, cause)
+        }
         val player = DesktopMediampMediaPlayer(
             mediamp = fake,
             capabilities = mediampWindowsCapabilities(),
+            diagnosticLogger = diagnosticLogger,
         )
-        val originalErr = System.err
-        val captured = ByteArrayOutputStream()
         val received = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             received += player.events.first { it is PlayerEvent.ErrorOccurred }
         }
         try {
-            System.setErr(PrintStream(captured, true, Charsets.UTF_8))
-            player.reportBackgroundScopeFailure(IllegalStateException("stderr-fallback-mediamp"))
+            val boom = IllegalStateException("diagnostic-fallback-mediamp")
+            player.reportBackgroundScopeFailure(boom)
 
             withTimeout(5_000) { collector.join() }
 
-            val errOutput = captured.toString(Charsets.UTF_8)
-            assertTrue("stderr-fallback-mediamp" in errOutput, "Expected stderr fallback, got: $errOutput")
+            val bgErrors = diagnosticRecords.filter {
+                it.tag == "DesktopMediamp" && it.level == PlayerDiagnosticLogLevel.Error
+            }
+            assertEquals(1, bgErrors.size)
+            assertTrue("diagnostic-fallback-mediamp" in bgErrors.single().message)
+            assertSame(boom, bgErrors.single().cause)
             assertIs<PlayerEvent.ErrorOccurred>(received.single())
         } finally {
-            System.setErr(originalErr)
+            collector.cancel()
+            player.release()
+            fake.shutdown()
+        }
+    }
+
+    @Test
+    fun reportBackgroundScopeFailureFallsBackToDiagnosticLoggerWhenCallbackThrows(): Unit = runBlocking {
+        val fake = BackgroundFailureTestMediampPlayer()
+        val diagnosticRecords = CopyOnWriteArrayList<DiagnosticRecord>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, cause ->
+            diagnosticRecords += DiagnosticRecord(level, tag, message, cause)
+        }
+        val player = DesktopMediampMediaPlayer(
+            mediamp = fake,
+            capabilities = mediampWindowsCapabilities(),
+            diagnosticLogger = diagnosticLogger,
+            onBackgroundFailure = { _, _ -> error("callback unavailable") },
+        )
+        val received = mutableListOf<PlayerEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            received += player.events.first { it is PlayerEvent.ErrorOccurred }
+        }
+        try {
+            val boom = IllegalStateException("throwing-callback-fallback-mediamp")
+            player.reportBackgroundScopeFailure(boom)
+
+            withTimeout(5_000) { collector.join() }
+
+            val bgErrors = diagnosticRecords.filter {
+                it.tag == "DesktopMediamp" && it.level == PlayerDiagnosticLogLevel.Error
+            }
+            assertEquals(1, bgErrors.size)
+            assertTrue("throwing-callback-fallback-mediamp" in bgErrors.single().message)
+            assertSame(boom, bgErrors.single().cause)
+            assertIs<PlayerEvent.ErrorOccurred>(received.single())
+        } finally {
             collector.cancel()
             player.release()
             fake.shutdown()
         }
     }
 }
+
+private data class DiagnosticRecord(
+    val level: PlayerDiagnosticLogLevel,
+    val tag: String,
+    val message: String,
+    val cause: Throwable?,
+)
 
 private class BackgroundFailureTestMpvHandle : DesktopMpvHandle {
     override fun getPropertyString(name: String): String? = null

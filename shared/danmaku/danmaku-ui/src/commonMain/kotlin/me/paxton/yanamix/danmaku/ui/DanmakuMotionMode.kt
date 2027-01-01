@@ -1,5 +1,8 @@
 package me.paxton.yanamix.danmaku.ui
 
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
+import me.paxton.yanamix.danmaku.api.info
+
 /**
  * 弹幕运动模式的**临时诊断开关**（非长期架构决定）：用于在同一源码基线/依赖/设置/后端下，把「内部精确时钟」
  * 与「空轨预检」两项改动切成可单变量对照的四档，供用户运行应用时区分各自对真实顿挫的贡献。
@@ -72,12 +75,15 @@ internal fun parseDanmakuMotionMode(raw: String?): DanmakuMotionMode {
  * 不打印任何内容。空/空白虽也满足 `raw != null`，但 [parseDanmakuMotionMode] 会先抛
  * [IllegalArgumentException]，故**不会**打出这行日志。不新增每帧日志、IO 或分配。
  */
-internal fun resolveDanmakuMotionMode(): DanmakuMotionMode {
+internal fun resolveDanmakuMotionMode(
+    logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
+): DanmakuMotionMode {
     val raw = experimentDanmakuModeProperty()
     val mode = parseDanmakuMotionMode(raw)
     if (raw != null) {
-        println(
-            "[Yanamix danmaku] motion mode experiment active: mode=${mode.name} " +
+        logger.info(
+            tag = "DanmakuMotionMode",
+            message = "Motion mode experiment active: mode=${mode.name} " +
                 "preciseClock=${mode.preciseClock} preflight=${mode.preflight}",
         )
     }

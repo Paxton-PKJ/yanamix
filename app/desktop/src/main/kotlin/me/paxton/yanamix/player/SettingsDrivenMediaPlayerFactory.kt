@@ -11,6 +11,7 @@ import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -23,6 +24,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
 import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
 import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -113,6 +116,9 @@ internal fun settingsDrivenMediaPlayerModule(
     mediampFactoryFor: ((PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink, PlayerVolumeState?) -> MediaPlayerFactory)? = null,
 ): Module = module {
     single {
+        val diagnosticLogger = getOrNull<PlayerDiagnosticLogger>()
+            ?: getOrNull<AppLogger>()?.let(::appLoggerToPlayerDiagnosticLogger)
+            ?: PlayerDiagnosticLogger.Noop
         val backgroundFailureHandler: (String, Throwable) -> Unit = { message, cause ->
             reportUncaughtCoroutineFailure(
                 logger = getOrNull<AppLogger>(),
@@ -122,7 +128,6 @@ internal fun settingsDrivenMediaPlayerModule(
                 message = message,
                 cause = cause,
                 domain = LogDomain.Playback,
-                fallback = { msg, _ -> System.err.println("[Yanamix mediamp][error] ${LogRedactor.redact(msg)}") },
             )
         }
         val resolvedFactoryFor = mediampFactoryFor ?: { cache, engine, flow, sink, volume ->
@@ -132,6 +137,7 @@ internal fun settingsDrivenMediaPlayerModule(
                 engineSettingsFlow = flow,
                 logSink = sink,
                 initialVolumeState = volume,
+                diagnosticLogger = diagnosticLogger,
                 onBackgroundFailure = backgroundFailureHandler,
                 logRedactor = LogRedactor::redact,
             )
@@ -146,3 +152,14 @@ internal fun settingsDrivenMediaPlayerModule(
         )
     } bind MediaPlayerFactory::class
 }
+
+internal fun appLoggerToPlayerDiagnosticLogger(appLogger: AppLogger): PlayerDiagnosticLogger =
+    PlayerDiagnosticLogger { level, tag, message, cause ->
+        val mappedLevel = when (level) {
+            PlayerDiagnosticLogLevel.Debug -> LogLevel.Debug
+            PlayerDiagnosticLogLevel.Info -> LogLevel.Info
+            PlayerDiagnosticLogLevel.Warning -> LogLevel.Warning
+            PlayerDiagnosticLogLevel.Error -> LogLevel.Error
+        }
+        appLogger.log(mappedLevel, tag, message, cause)
+    }

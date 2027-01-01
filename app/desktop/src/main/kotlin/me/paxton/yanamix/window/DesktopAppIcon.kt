@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import javax.imageio.ImageIO
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal const val DesktopAppIconResourcePath = "icons/yanamix.png"
 
@@ -17,28 +19,28 @@ private object DesktopAppIconResourceAnchor
 internal fun loadDesktopAppIconPainter(
     resourcePath: String = DesktopAppIconResourcePath,
     classLoader: ClassLoader = DesktopAppIconResourceAnchor::class.java.classLoader,
+    logger: AppLogger? = null,
 ): Painter? {
     val stream = classLoader.getResourceAsStream(resourcePath)
     if (stream == null) {
-        System.err.println("未能找到桌面应用图标资源：$resourcePath")
+        logger?.log(LogLevel.Warning, "DesktopAppIcon", "未能找到桌面应用图标资源：$resourcePath")
         return null
     }
     return try {
         val bufferedImage = stream.use(ImageIO::read)
         if (bufferedImage == null) {
-            System.err.println("未能解码桌面应用图标资源：$resourcePath")
+            logger?.log(LogLevel.Warning, "DesktopAppIcon", "未能解码桌面应用图标资源：$resourcePath")
             null
         } else {
             BitmapPainter(bufferedImage.toComposeImageBitmap())
         }
     } catch (t: Throwable) {
-        System.err.println("加载桌面应用图标失败（$resourcePath）：${t.message}")
-        t.printStackTrace(System.err)
+        logger?.log(LogLevel.Warning, "DesktopAppIcon", "加载桌面应用图标失败（$resourcePath）：${t.message}", cause = t)
         null
     }
 }
 
 @Composable
-internal fun rememberDesktopAppIconPainter(): Painter? = remember {
-    loadDesktopAppIconPainter()
+internal fun rememberDesktopAppIconPainter(logger: AppLogger? = null): Painter? = remember(logger) {
+    loadDesktopAppIconPainter(logger = logger)
 }

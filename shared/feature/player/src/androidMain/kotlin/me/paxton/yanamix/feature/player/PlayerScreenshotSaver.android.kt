@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import me.paxton.yanamix.platform.api.logging.AppLogger
 
 /**
  * Android 当前**不提供**截图保存能力：写入相册/SAF 需要额外的平台装配（MediaStore 或 Activity Result
@@ -13,7 +14,7 @@ import java.util.Locale
  * 与桌面 actual 的签名完全一致（同为 `PlayerScreenshotSaver`，非空）。
  */
 @Composable
-actual fun rememberPlayerScreenshotSaver(): PlayerScreenshotSaver? = null
+actual fun rememberPlayerScreenshotSaver(logger: AppLogger?): PlayerScreenshotSaver? = null
 
 internal actual fun screenshotFileTimestamp(epochMillis: Long): String =
     SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(epochMillis))

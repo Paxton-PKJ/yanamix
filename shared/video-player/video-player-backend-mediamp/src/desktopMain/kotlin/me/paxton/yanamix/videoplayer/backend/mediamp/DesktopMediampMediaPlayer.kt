@@ -63,6 +63,11 @@ import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevels
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
+import me.paxton.yanamix.videoplayer.api.diagnostics.debug
+import me.paxton.yanamix.videoplayer.api.diagnostics.error
+import me.paxton.yanamix.videoplayer.api.diagnostics.info
+import me.paxton.yanamix.videoplayer.api.diagnostics.warn
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheCutoff
 import org.openani.mediamp.ExperimentalMediampApi
@@ -150,11 +155,13 @@ internal class DesktopMediampMediaPlayer(
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState = PlayerVolumeState(),
+    private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport, PlayerSessionSnapshotSupport, PlayerVolumeSupport {
     private val handle: DesktopMpvHandle =
         (mediamp.impl as? DesktopMpvHandle) ?: MpvHandleAdapter(mediamp.impl as MPVHandle)
     private val enhancementController = MpvVideoEnhancementController(handle) { line ->
+        diagnosticLogger.debug("Anime4K", line)
         logSink.write(
             rawLevel = MpvLogLevels.INFO,
             prefix = "yanamix/anime4k",
@@ -333,7 +340,7 @@ internal class DesktopMediampMediaPlayer(
 
     private fun reportEnhancementFailure(operation: String, error: Throwable) {
         val detail = error.message ?: error::class.qualifiedName
-        System.err.println("[Yanamix anime4k][error] $operation failed: $detail")
+        diagnosticLogger.error("Anime4K", "$operation failed: $detail", error)
         logSink.write(
             rawLevel = MpvLogLevels.ERROR,
             prefix = "yanamix/anime4k",
@@ -362,10 +369,10 @@ internal class DesktopMediampMediaPlayer(
             try {
                 handler(message, error)
             } catch (_: Throwable) {
-                System.err.println("[Yanamix mediamp][error] $message")
+                diagnosticLogger.error("DesktopMediamp", message, error)
             }
         } else {
-            System.err.println("[Yanamix mediamp][error] $message")
+            diagnosticLogger.error("DesktopMediamp", message, error)
         }
         logSink.write(
             rawLevel = MpvLogLevels.ERROR,
@@ -548,7 +555,7 @@ internal class DesktopMediampMediaPlayer(
                 if (diskCacheCutOff) {
                     diskCacheCutOff = false
                     if (diskCacheFileSizeLimitBytes != null && !handle.setPropertyString("cache-on-disk", "yes")) {
-                        System.err.println("[Yanamix mediamp][warn] failed to re-enable cache-on-disk for the new media")
+                        diagnosticLogger.warn("DesktopMediamp", "Failed to re-enable cache-on-disk for the new media")
                     }
                 }
                 cancelNetworkStatsCollector()
@@ -756,8 +763,10 @@ internal class DesktopMediampMediaPlayer(
             throw error
         } catch (error: Exception) {
             val detail = error.message ?: error::class.qualifiedName
-            System.err.println(
-                "[Yanamix mediamp][warn] failed to stop superseded playback after setMediaData returned: $detail",
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "Failed to stop superseded playback after setMediaData returned: $detail",
+                cause = error,
             )
             logSink.write(
                 rawLevel = MpvLogLevels.WARN,
@@ -1185,7 +1194,7 @@ internal class DesktopMediampMediaPlayer(
                 ),
             )
         // 上游 takeScreenshot 只写文件（且丢弃底层成功位），因此真正结果由 MediampScreenshot 校验得出。
-        MediampScreenshot.capture { path -> feature.takeScreenshot(path) }
+        MediampScreenshot.capture(diagnosticLogger = diagnosticLogger) { path -> feature.takeScreenshot(path) }
     }
 
     private fun <T> screenshotFailure(error: PlayerError): PlayerResult<T> = PlayerResult.Failure(error)
@@ -1282,8 +1291,10 @@ internal class DesktopMediampMediaPlayer(
                             } catch (error: IllegalStateException) {
                                 // restore 内部对被拒的 shader 移除 check()。实例即将销毁，不能因此跳过 close 泄漏 native 句柄；
                                 // 显式记录，不静默吞掉。
-                                System.err.println(
-                                    "[Yanamix mediamp][warn] video enhancement restore failed before close: ${error.message}",
+                                diagnosticLogger.warn(
+                                    tag = "DesktopMediamp",
+                                    message = "Video enhancement restore failed before close: ${error.message}",
+                                    cause = error,
                                 )
                             }
                         }
@@ -1482,8 +1493,9 @@ internal class DesktopMediampMediaPlayer(
                 val height = handle.getPropertyString("video-params/h")?.toIntOrNull()
                 if (!loadEpoch.ownsActive(epochId)) return@collectLatest
                 setVideoEnhancementVideoSizeForEpoch(epochId, width, height)
-                System.err.println(
-                    "[Yanamix anime4k] mediamp-properties=${properties != null} video=${width}x${height}",
+                diagnosticLogger.debug(
+                    tag = "Anime4K",
+                    message = "mediamp-properties=${properties != null} video=${width}x${height}",
                 )
             }
         }
@@ -1641,15 +1653,17 @@ internal class DesktopMediampMediaPlayer(
         if (!DiskCacheCutoff.shouldStopWritingToDisk(limit, used, usable, diskCacheCutOff)) return
         diskCacheCutOff = true
         if (handle.setPropertyString("cache-on-disk", "no")) {
-            System.err.println(
-                "[Yanamix mediamp][info] stopped writing new data to the temporary cache file " +
+            diagnosticLogger.info(
+                tag = "DesktopMediamp",
+                message = "Stopped writing new data to the temporary cache file " +
                     "(file=${used} B, limit=${limit} B, usable disk space=${usable} B, " +
                     "floor=${DiskCacheCutoff.MIN_FREE_SPACE_BYTES} B). Playback continues, " +
                     "already-cached content stays seekable, further caching goes to memory.",
             )
         } else {
-            System.err.println(
-                "[Yanamix mediamp][warn] temporary cache limit reached but mpv rejected " +
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "Temporary cache limit reached but mpv rejected " +
                     "cache-on-disk=no; the cache file will keep growing",
             )
         }
@@ -1665,7 +1679,11 @@ internal class DesktopMediampMediaPlayer(
             java.io.File(dir).usableSpace.takeIf { it > 0L }
         } catch (error: SecurityException) {
             // 安全管理器拒绝访问：如实返回"未知"，不猜测。
-            System.err.println("[Yanamix mediamp][warn] cannot read free space of $dir: ${error.message}")
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "Cannot read free space of $dir: ${error.message}",
+                cause = error,
+            )
             null
         }
     }
@@ -1803,7 +1821,10 @@ internal class DesktopMediampMediaPlayer(
     /** 装载前的轨道预选属性写入；失败仅记录（mpv 默认自动选轨仍可播放），不阻断装载。 */
     private fun applyPreloadTrackProperty(name: String, value: String) {
         if (!handle.setPropertyString(name, value)) {
-            System.err.println("[Yanamix mediamp][warn] preload track property $name=$value was rejected by mpv")
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "Preload track property $name=$value was rejected by mpv",
+            )
         }
     }
 

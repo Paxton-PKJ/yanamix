@@ -47,7 +47,6 @@ internal class MpvVideoEnhancementController(
         val target = if (requestedMode != VideoEnhancementMode.Off && needsUpscale()) requestedMode else VideoEnhancementMode.Off
         val state = "trigger=$trigger requested=$requestedMode effective=$target " +
             "video=${videoWidth}x${videoHeight} viewport=${viewportWidth}x${viewportHeight}"
-        System.err.println("[Yanamix anime4k] $state")
         diagnostic(state)
         if (target == VideoEnhancementMode.Off) {
             if (appliedShaders.isNotEmpty()) restore()
@@ -69,7 +68,6 @@ internal class MpvVideoEnhancementController(
         names.map(::shaderPath).forEach { path ->
             val accepted = handle.command("change-list", "glsl-shaders", "append", path.toString())
             val message = "shader-append accepted=$accepted path=$path"
-            System.err.println("[Yanamix anime4k] $message")
             diagnostic(message)
             check(accepted) { "mpv rejected Anime4K shader: $path" }
             successfulShaders.add(path)
@@ -88,7 +86,6 @@ internal class MpvVideoEnhancementController(
         appliedShaders.asReversed().forEach { path ->
             val accepted = handle.command("change-list", "glsl-shaders", "remove", path.toString())
             val message = "shader-remove accepted=$accepted path=$path"
-            System.err.println("[Yanamix anime4k] $message")
             diagnostic(message)
             check(accepted) { "mpv failed to remove Anime4K shader: $path" }
         }

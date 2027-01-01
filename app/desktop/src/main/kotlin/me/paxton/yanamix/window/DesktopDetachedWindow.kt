@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.appshell.DetachedWindowSpec
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
@@ -54,7 +55,10 @@ private const val DetachedWindowGeometryPersistDebounceMs = 400L
  * 保留系统标题栏即可获得原生拖拽/缩放/最大化，无须再接管 WindowProc。
  */
 @Composable
-internal fun DesktopDetachedWindow(spec: DetachedWindowSpec) {
+internal fun DesktopDetachedWindow(
+    spec: DetachedWindowSpec,
+    logger: AppLogger? = null,
+) {
     val geometryKey = DesktopWindowGeometryStore.LogViewerWindowKey
     // 启动前同步读取上次几何（一次文件读取取回尺寸与位置）；无有效记录时用默认尺寸 + 平台默认摆位。
     val initialGeometry = remember {
@@ -67,7 +71,7 @@ internal fun DesktopDetachedWindow(spec: DetachedWindowSpec) {
             ?: WindowPosition.PlatformDefault,
     )
 
-    val appIcon = rememberDesktopAppIconPainter()
+    val appIcon = rememberDesktopAppIconPainter(logger = logger)
 
     Window(
         onCloseRequest = {

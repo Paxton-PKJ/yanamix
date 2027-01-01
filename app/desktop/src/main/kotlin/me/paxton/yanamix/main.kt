@@ -56,6 +56,8 @@ import me.paxton.yanamix.diagnostics.StallTraceContext
 import me.paxton.yanamix.diagnostics.StallTraceKind
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.PlatformLogResources
 import me.paxton.yanamix.platform.api.logging.installUncaughtExceptionHandler
@@ -115,16 +117,19 @@ fun main(args: Array<String>) {
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
     if (portableMaintenanceRequested(args)) return managePortableProfile()
     prepareDesktopStorage()
+    val desktopLogger = LateBoundAppLogger()
     System.getProperty(UNIFIED_CAPTURE_DIR)?.let { directory ->
-        UnifiedCapture.start(java.nio.file.Path.of(directory)).use {
-            launchDesktopApp(startupProbe = null, exitProcessOnExit = false)
+        UnifiedCapture.start(java.nio.file.Path.of(directory), logger = desktopLogger).use {
+            launchDesktopApp(startupProbe = null, exitProcessOnExit = false, desktopLogger = desktopLogger)
         }
-        finishCaptureProcess()
+        finishCaptureProcess(desktopLogger)
     }
     // Keep the default path free of JFR/JNA/management initialization. The explicit
     // candidate is verified and recorded before opening the actual application.
     if (System.getProperty(GC_CANDIDATE_MODE) != null || System.getProperty(GC_CAPTURE_PROFILE) != null) {
-        GcCandidateCapture.runApplication { launchDesktopApp(startupProbe = null, exitProcessOnExit = false) }
+        GcCandidateCapture.runApplication(logger = desktopLogger) {
+            launchDesktopApp(startupProbe = null, exitProcessOnExit = false, desktopLogger = desktopLogger)
+        }
     }
     // 启动探针默认关闭：仅 yanamix.probe.libraryStartup=true 时创建，且必须显式给出 outputDir。
     // 关闭路径不读取 outputDir、不创建目录、不启动任何采样。
@@ -132,7 +137,7 @@ fun main(args: Array<String>) {
     startupProbe?.marker("process-entry")
     var applicationFailure: Throwable? = null
     try {
-        launchDesktopApp(startupProbe)
+        launchDesktopApp(startupProbe, desktopLogger = desktopLogger)
     } catch (failure: Throwable) {
         applicationFailure = failure
         throw failure
@@ -175,26 +180,29 @@ private fun exportStartupProbeOnce(
  * AWT-Shutdown kept the process alive indefinitely (thread dump in that run). Remaining non-daemon
  * threads are reported, not hidden; why AWT started that queue is still unexplained.
  */
-private fun finishCaptureProcess() {
+private fun finishCaptureProcess(logger: AppLogger? = null) {
     Thread.getAllStackTraces().keys.filter { it.name == "yanamix-danmaku-frame-trace-writer" }.forEach { it.join() }
     val lingering = Thread.getAllStackTraces().keys
         .filter { it.isAlive && !it.isDaemon && it !== Thread.currentThread() && it.name != "DestroyJavaVM" }
     if (lingering.isNotEmpty()) {
-        System.err.println("[Yanamix unified] non-daemon threads after capture close: " + lingering.joinToString { it.name })
+        logger?.log(
+            LogLevel.Warning,
+            "UnifiedCapture",
+            "[Yanamix unified] non-daemon threads after capture close: " + lingering.joinToString { it.name },
+        )
     }
-    System.err.flush()
     kotlin.system.exitProcess(0)
 }
 
 private fun launchDesktopApp(
     startupProbe: LibraryStartupProbe?,
     exitProcessOnExit: Boolean = startupProbe == null,
+    desktopLogger: LateBoundAppLogger = LateBoundAppLogger(),
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
-    val appLoggerRef = AtomicReference<AppLogger?>(null)
     val crashReporterRef = AtomicReference<CrashReporter?>(null)
     val processScope = createDesktopProcessScope(
-        loggerProvider = { appLoggerRef.get() },
+        logger = desktopLogger,
         crashReporterProvider = { crashReporterRef.get() },
     )
     val mpvLogStore = MpvLogStore(scope = processScope, redactor = LogRedactor::redact)
@@ -217,7 +225,8 @@ private fun launchDesktopApp(
         container.koin.get<me.paxton.yanamix.platform.api.PlatformServices>().fileSystem.directories.logs.value,
     )
     mpvLogStore.configureSnapshotDirectory(logsDirectory)
-    appLoggerRef.set(container.koin.getOrNull<AppLogger>())
+    container.koin.getOrNull<AppLogger>()?.let(desktopLogger::bind)
+    DesktopWindowGeometryStore.bindLogger(desktopLogger)
     crashReporterRef.set(container.koin.getOrNull<CrashReporter>())
     val uncaughtHandlerHandle = installUncaughtExceptionHandler(
         crashReporter = container.koin.get<CrashReporter>(),
@@ -234,12 +243,12 @@ private fun launchDesktopApp(
     }
     val windowState = rememberWindowState(size = initialWindowSize)
     // 统一采集下的诊断自动播放（显式参数才存在）；普通启动为 null。
-    val playbackScenario = remember { DesktopPlaybackScenario.fromSystemProperty() }
+    val playbackScenario = remember { DesktopPlaybackScenario.fromSystemProperty(logger = desktopLogger) }
     var interactiveWindowResize by remember { mutableStateOf(false) }
-    val danmakuFrameSourceOwner = remember { DesktopDanmakuFrameSourceOwner() }
+    val danmakuFrameSourceOwner = remember { DesktopDanmakuFrameSourceOwner(logger = desktopLogger) }
     DisposableEffect(danmakuFrameSourceOwner) { onDispose { danmakuFrameSourceOwner.close() } }
     val desktopShortcutRegistry = remember { DesktopShortcutRegistry() }
-    val appIcon = rememberDesktopAppIconPainter()
+    val appIcon = rememberDesktopAppIconPainter(logger = desktopLogger)
     val requestWindowClose: () -> Unit = {
         requestDesktopApplicationClose(
             requestDanmakuClose = danmakuFrameSourceOwner::requestClose,
@@ -310,6 +319,7 @@ private fun launchDesktopApp(
                     onInteractiveResizeChanged = { interactiveWindowResize = it },
                 )
             },
+            onInstallFailure = { failure -> reportCustomTitleBarInstallFailure(failure, desktopLogger) },
             onDisposeCleanup = { interactiveWindowResize = false },
         )
 
@@ -343,6 +353,7 @@ private fun launchDesktopApp(
         }
         val danmakuFrameSource = rememberDesktopDanmakuFrameSource(
             window, mainWindowContainsPlayer = true,
+            logger = desktopLogger,
             owner = danmakuFrameSourceOwner,
         )
         // 场景结束后走与系统关闭相同的路径：先停帧源、保存窗口尺寸，再退出应用。
@@ -421,7 +432,7 @@ private fun launchDesktopApp(
             retainPlayerContentOnExit = true,
             // 独立窗口能力（ADR-0049）：桌面提供第二个原生窗口的承载，日志查看器据此可弹出独立窗口，
             // 使应用运行时能边操作边实时看日志。Android / TV 不传此参数，弹出入口整体不显示。
-            detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec) },
+            detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec, logger = desktopLogger) },
             // 日志查看器的第二个数据源：mpv 后端日志（与应用日志分开查看，不混入同一时间线）。
             mpvLogStore = mpvLogStore,
             windowOverlay = windowChromeOverlay,
@@ -439,7 +450,6 @@ private fun launchDesktopApp(
             }
         }
         uncaughtHandlerHandle.restore()
-        appLoggerRef.set(null)
         crashReporterRef.set(null)
         processScope.cancel()
         try {
@@ -460,7 +470,7 @@ internal fun shouldRenderMediampVideoSurface(interactiveWindowResize: Boolean): 
 internal fun rememberCustomTitleBarActive(
     key: Any?,
     install: () -> AutoCloseable?,
-    onInstallFailure: (Throwable) -> Unit = ::reportCustomTitleBarInstallFailure,
+    onInstallFailure: (Throwable) -> Unit = { failure -> reportCustomTitleBarInstallFailure(failure, logger = null) },
     onDisposeCleanup: () -> Unit = {},
 ): Boolean {
     var customTitleBarActive by remember(key) { mutableStateOf(false) }
@@ -498,18 +508,25 @@ internal fun requestDesktopApplicationClose(
     }
 }
 
-private fun reportCustomTitleBarInstallFailure(t: Throwable) {
+private fun reportCustomTitleBarInstallFailure(t: Throwable, logger: AppLogger? = null) {
     // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
     // 不伪造成功，也不让应用崩溃。
-    System.err.println("安装 Windows 自定义标题栏失败，回退系统标题栏：${t.message}")
-    t.printStackTrace()
+    logger?.log(
+        LogLevel.Warning,
+        "DesktopTitleBar",
+        "安装 Windows 自定义标题栏失败，回退系统标题栏：${t.message}",
+        cause = t,
+    )
 }
 
 internal fun createDesktopProcessScope(
     dispatcher: CoroutineDispatcher = Dispatchers.Main,
-    loggerProvider: () -> AppLogger? = { null },
+    onFailure: ((Throwable) -> Unit)? = null,
+    logger: AppLogger? = null,
+    loggerProvider: () -> AppLogger? = { logger },
     crashReporterProvider: () -> CrashReporter? = { null },
-    onFailure: (Throwable) -> Unit = { failure ->
+): CoroutineScope {
+    val failureHandler: (Throwable) -> Unit = onFailure ?: { failure ->
         reportUncaughtCoroutineFailure(
             logger = loggerProvider(),
             crashReporter = crashReporterProvider(),
@@ -517,22 +534,67 @@ internal fun createDesktopProcessScope(
             source = "desktop_process_scope",
             message = "Uncaught failure in desktop process scope: ${failure::class.simpleName}: ${failure.message}",
             cause = failure,
-            fallback = { _, error -> reportDesktopProcessScopeFailureToStderr(error) },
         )
-    },
-): CoroutineScope {
+    }
     val exceptionHandler = CoroutineExceptionHandler { _, failure ->
         if (failure !is CancellationException) {
-            onFailure(failure)
+            failureHandler(failure)
         }
     }
     return CoroutineScope(SupervisorJob() + dispatcher + exceptionHandler)
 }
 
-private fun reportDesktopProcessScopeFailureToStderr(failure: Throwable) {
-    val redacted = LogRedactor.redactThrowable(failure)
-    System.err.println(
-        "[DesktopProcessScope] Uncaught failure in desktop process scope: ${failure::class.simpleName}: ${redacted.message}",
+/**
+ * Late-bound [AppLogger] delegate for desktop process-level components created before Koin starts.
+ * Buffers early log records up to a bounded cap and replays them in order once [bind] attaches
+ * the DI-managed [AppLogger].
+ */
+internal class LateBoundAppLogger : AppLogger {
+    private data class PendingRecord(
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+        val cause: Throwable?,
+        val context: LogContext?,
     )
-    redacted.printStackTrace(System.err)
+
+    private val delegate = AtomicReference<AppLogger?>(null)
+    private val pendingLock = Any()
+    private val pending = ArrayList<PendingRecord>()
+
+    fun bind(logger: AppLogger) {
+        val toFlush: List<PendingRecord>
+        synchronized(pendingLock) {
+            delegate.set(logger)
+            toFlush = if (pending.isEmpty()) emptyList() else pending.toList().also { pending.clear() }
+        }
+        toFlush.forEach { record ->
+            logger.log(record.level, record.tag, record.message, record.cause, record.context)
+        }
+    }
+
+    override fun log(
+        level: LogLevel,
+        tag: String,
+        message: String,
+        cause: Throwable?,
+        context: LogContext?,
+    ) {
+        delegate.get()?.let { target ->
+            target.log(level, tag, message, cause, context)
+            return
+        }
+        synchronized(pendingLock) {
+            val target = delegate.get()
+            if (target != null) {
+                target.log(level, tag, message, cause, context)
+            } else if (pending.size < MaxPendingRecords) {
+                pending += PendingRecord(level, tag, message, cause, context)
+            }
+        }
+    }
+
+    private companion object {
+        const val MaxPendingRecords = 64
+    }
 }

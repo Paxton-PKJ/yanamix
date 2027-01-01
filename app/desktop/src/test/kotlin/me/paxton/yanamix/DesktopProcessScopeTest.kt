@@ -1,7 +1,5 @@
 package me.paxton.yanamix
 
-import java.io.ByteArrayOutputStream
-import java.io.PrintStream
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,6 +20,26 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
 class DesktopProcessScopeTest {
+    private data class CapturedLog(
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+        val cause: Throwable?,
+    )
+
+    private class RecordingAppLogger : AppLogger {
+        val records = CopyOnWriteArrayList<CapturedLog>()
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            records += CapturedLog(level, tag, message, cause)
+        }
+    }
+
     @Test
     fun reportsUncaughtFailurePreservesSiblingsAndIgnoresCancellation() = runBlocking {
         val failures = CopyOnWriteArrayList<Throwable>()
@@ -71,15 +89,13 @@ class DesktopProcessScopeTest {
     }
 
     @Test
-    fun defaultHandlerReportsUncaughtFailureToStderrAndIgnoresCancellation() = runBlocking {
-        val originalErr = System.err
-        val captured = ByteArrayOutputStream()
-        val scope = createDesktopProcessScope(dispatcher = Dispatchers.Default)
+    fun defaultHandlerReportsUncaughtFailureToAppLoggerAndIgnoresCancellation() = runBlocking {
+        val lateBound = LateBoundAppLogger()
+        val recorder = RecordingAppLogger()
+        val scope = createDesktopProcessScope(dispatcher = Dispatchers.Default, logger = lateBound)
         val siblingStarted = CompletableDeferred<Unit>()
         val siblingCancelled = CompletableDeferred<Unit>()
         try {
-            System.setErr(PrintStream(captured, true, Charsets.UTF_8))
-
             scope.launch {
                 siblingStarted.complete(Unit)
                 try {
@@ -90,29 +106,31 @@ class DesktopProcessScopeTest {
             }
             siblingStarted.await()
 
+            // Emit an uncaught failure BEFORE Koin binds the real AppLogger to verify pre-bind buffering.
             val failingJob = scope.launch {
-                throw IllegalStateException("stderr boom in desktop processScope")
+                throw IllegalStateException("early boom in desktop processScope")
             }
             failingJob.join()
 
-            val outputAfterFailure = captured.toString(Charsets.UTF_8)
-            assertTrue(
-                outputAfterFailure.contains("stderr boom in desktop processScope"),
-                "Default handler must report uncaught failure to System.err; got: $outputAfterFailure",
-            )
+            lateBound.bind(recorder)
+
+            assertEquals(1, recorder.records.size, "Pre-bind failure must replay to AppLogger on bind")
+            val record = recorder.records.single()
+            assertEquals(LogLevel.Error, record.level)
+            assertEquals("DesktopProcessScope", record.tag)
+            assertTrue(record.message.contains("early boom in desktop processScope"))
+            assertIs<IllegalStateException>(record.cause)
             assertFalse(siblingCancelled.isCompleted, "Sibling coroutine must stay active on SupervisorJob scope.")
 
             scope.cancel()
             siblingCancelled.await()
-            val outputAfterCancel = captured.toString(Charsets.UTF_8)
             assertEquals(
-                outputAfterFailure,
-                outputAfterCancel,
-                "CancellationException from scope.cancel() must not write to System.err.",
+                1,
+                recorder.records.size,
+                "CancellationException from scope.cancel() must not log an error to AppLogger.",
             )
         } finally {
             scope.cancel()
-            System.setErr(originalErr)
         }
     }
 

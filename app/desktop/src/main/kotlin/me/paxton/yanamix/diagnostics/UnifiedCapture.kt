@@ -19,6 +19,8 @@ import jdk.jfr.Name
 import jdk.jfr.Recording
 import me.paxton.yanamix.danmaku.DANMAKU_FRAME_SOURCE_FAILURE
 import me.paxton.yanamix.danmaku.configuredDanmakuFrameSource
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal const val UNIFIED_CAPTURE_DIR = "yanamix.diagnostics.captureDir"
 internal const val UNIFIED_CAPTURE_MODE = "yanamix.diagnostics.captureMode"
@@ -114,6 +116,7 @@ internal class UnifiedCapture private constructor(
     private val recording: Recording,
     private val receipt: Properties,
     private val queue: DiagnosticEventQueue?,
+    private val logger: AppLogger? = null,
 ) : AutoCloseable {
     val captureId: String = directory.fileName.toString()
     private val qpc = GcQpcLibrary.INSTANCE
@@ -189,7 +192,7 @@ internal class UnifiedCapture private constructor(
     }
 
     companion object {
-        fun start(directory: Path, installAwt: Boolean = true): UnifiedCapture {
+        fun start(directory: Path, installAwt: Boolean = true, logger: AppLogger? = null): UnifiedCapture {
             val mode = UnifiedCaptureMode.parse(System.getProperty(UNIFIED_CAPTURE_MODE))
             check(System.getProperty("os.name").startsWith("Windows")) { "Unified capture requires Windows QPC" }
             check(System.getProperty(GC_CANDIDATE_MODE) == null && System.getProperty(GC_CAPTURE_PROFILE) == null) {
@@ -261,7 +264,7 @@ internal class UnifiedCapture private constructor(
                     queue = DiagnosticEventQueue(root.fileName.toString(), traceDispatch = mode == UnifiedCaptureMode.Full)
                     Toolkit.getDefaultToolkit().systemEventQueue.push(queue)
                 }
-                val capture = UnifiedCapture(root, recording, properties, queue)
+                val capture = UnifiedCapture(root, recording, properties, queue, logger)
                 capture.markClock()
                 StallTraceContext.activate(capture.captureId)
                 StallTraceContext.mark(StallTraceKind.CaptureStarted)
@@ -272,7 +275,12 @@ internal class UnifiedCapture private constructor(
                         if (!capture.closed && capture.clockFailure == null) {
                             try { capture.markClock() } catch (failure: Throwable) {
                                 capture.clockFailure = failure
-                                System.err.println("[Yanamix unified] clock sampler FAILED: $failure")
+                                capture.logger?.log(
+                                    LogLevel.Error,
+                                    "UnifiedCapture",
+                                    "[Yanamix unified] clock sampler FAILED: $failure",
+                                    cause = failure,
+                                )
                             }
                         }
                     }

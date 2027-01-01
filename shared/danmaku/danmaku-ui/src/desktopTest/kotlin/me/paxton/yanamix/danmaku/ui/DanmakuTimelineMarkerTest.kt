@@ -1,9 +1,9 @@
 package me.paxton.yanamix.danmaku.ui
 
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.PrintStream
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import jdk.jfr.Enabled
 import jdk.jfr.Event
 import jdk.jfr.FlightRecorder
@@ -15,8 +15,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
 
 /**
  * 受控 **JFR 录制 + RecordingFile** 往返回归（桌面，**不**启动 GUI / native 媒体、不碰正式 profile）：
@@ -33,8 +36,17 @@ class DanmakuTimelineMarkerTest {
 
     private fun tempDir(prefix: String): File = Files.createTempDirectory(prefix).toFile()
 
-    private fun newTrace(dir: File, sessionId: String = session): DesktopDanmakuFrameTrace =
-        DesktopDanmakuFrameTrace(File(dir, "danmaku-frame-trace-$sessionId.csv"), sessionId, "BOTH")
+    private fun newTrace(
+        dir: File,
+        sessionId: String = session,
+        logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
+    ): DesktopDanmakuFrameTrace =
+        DesktopDanmakuFrameTrace(
+            targetFile = File(dir, "danmaku-frame-trace-$sessionId.csv"),
+            sessionId = sessionId,
+            modeName = "BOTH",
+            logger = logger,
+        )
 
     @Test
     fun jfrRecordingAndSidecar_agreeOnSessionSeqKindClocksAndPresentFlags() {
@@ -148,25 +160,35 @@ class DanmakuTimelineMarkerTest {
     @Test
     fun existingSidecar_isNeverOverwritten_exportFailsVisibly() {
         val dir = tempDir("yanamix-timeline-nooverwrite")
-        val trace = newTrace(dir)
+        data class LoggedEvent(
+            val level: DanmakuDiagnosticLogLevel,
+            val tag: String,
+            val message: String,
+            val cause: Throwable?,
+        )
+        val logged = CopyOnWriteArrayList<LoggedEvent>()
+        val logger = DanmakuDiagnosticLogger { level, tag, message, cause ->
+            logged += LoggedEvent(level, tag, message, cause)
+        }
+        val trace = newTrace(dir, logger = logger)
         // 预置同名 sidecar（模拟既有一份 capture）：导出必须拒绝覆盖，且失败可见。
         trace.timelineFile.writeText("PRESERVED-SIDECAR-BYTES")
 
-        val captured = ByteArrayOutputStream()
-        val previousErr = System.err
-        try {
-            System.setErr(PrintStream(captured, true, "UTF-8"))
-            trace.recordPlaybackDiagnostic(DanmakuPlaybackDiagnosticEvent.StatePlaying, null, null)
-            trace.close()
-            trace.exportThread!!.join(20_000)
-            assertFalse(trace.exportThread!!.isAlive)
-        } finally {
-            System.setErr(previousErr)
-        }
+        trace.recordPlaybackDiagnostic(DanmakuPlaybackDiagnosticEvent.StatePlaying, null, null)
+        trace.close()
+        trace.exportThread!!.join(20_000)
+        assertFalse(trace.exportThread!!.isAlive)
         assertEquals("PRESERVED-SIDECAR-BYTES", trace.timelineFile.readText(), "既有字节不得被覆盖")
+        val failureLog = logged.firstOrNull { entry ->
+            entry.level == DanmakuDiagnosticLogLevel.Error &&
+                entry.tag == "DanmakuFrameTrace" &&
+                entry.message.contains("Timeline sidecar export failed")
+        }
+        assertNotNull(failureLog, "sidecar 导出失败必须可见（DanmakuDiagnosticLogger）; logged=$logged")
+        assertIs<FileAlreadyExistsException>(failureLog.cause, "冲突失败须附带文件已存在异常; cause=${failureLog.cause}")
         assertTrue(
-            captured.toString("UTF-8").contains("timeline sidecar export FAILED"),
-            "sidecar 导出失败必须可见（stderr）",
+            logged.none { it.message.contains("Timeline sidecar export complete") },
+            "导出失败不得冒充成功; logged=$logged",
         )
         // 帧 CSV 与 sidecar 独立成败：帧 CSV 仍照常写出。
         assertTrue(trace.targetFile.isFile, "帧 CSV 不受 sidecar 冲突影响")

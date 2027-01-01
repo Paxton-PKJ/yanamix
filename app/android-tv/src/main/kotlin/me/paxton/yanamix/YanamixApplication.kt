@@ -1,7 +1,6 @@
 package me.paxton.yanamix
 
 import android.app.Application
-import android.util.Log
 import me.paxton.yanamix.appshell.createYanamixApplication
 import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.data.dataRealServerModule
@@ -38,13 +37,6 @@ class YanamixApplication : Application() {
                         message = message,
                         cause = cause,
                         domain = LogDomain.Playback,
-                        fallback = { msg, err ->
-                            try {
-                                Log.e("YanamixMediamp", msg, err)
-                            } catch (_: RuntimeException) {
-                                System.err.println("[Yanamix mediamp][error] $msg")
-                            }
-                        },
                     )
                 },
             ),

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.TraditionalToSimplified
 import kotlin.math.ceil
@@ -39,6 +40,8 @@ class DanmakuHostState internal constructor(
      * 现有 64 测试与生产行为不变）；显式非法值 → 构造即抛 [IllegalArgumentException]，不静默回退。
      */
     constructor() : this(resolveDanmakuMotionMode())
+
+    constructor(logger: DanmakuDiagnosticLogger) : this(resolveDanmakuMotionMode(logger))
 
     var config: DanmakuConfig by mutableStateOf(DanmakuConfig())
         private set

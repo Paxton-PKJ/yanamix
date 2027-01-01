@@ -63,7 +63,7 @@ fun interface PlayerScreenshotSaver {
  * （[PlayerScreenshotSupport]）与本结果，二者缺一不显示入口。
  */
 @Composable
-expect fun rememberPlayerScreenshotSaver(): PlayerScreenshotSaver?
+expect fun rememberPlayerScreenshotSaver(logger: AppLogger? = null): PlayerScreenshotSaver?
 
 /**
  * 截图动作的整体结果。与 [PlayerScreenshotSaveResult] 分开：这里还包含 **capture 阶段**的失败，

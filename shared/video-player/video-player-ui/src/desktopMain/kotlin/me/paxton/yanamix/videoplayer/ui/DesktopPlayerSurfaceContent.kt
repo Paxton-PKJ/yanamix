@@ -90,12 +90,6 @@ internal actual fun PlatformPlayerSurfaceContent(
     // 显式 false 保留为诊断对照，普通启动无需属性。默认策略见 docs/architecture/danmaku.md。
     // 非法显式值由 parseVideoDrawLayer 抛 IllegalArgumentException。见 VideoDrawLayerExperiment。
     val videoDrawLayerEnabled = remember { parseVideoDrawLayer(videoDrawLayerProperty()) }
-    // 每次本 surface 进入组合时输出一行技术诊断（非逐帧）；保留原日志签名以兼容既有采集分析。
-    LaunchedEffect(videoDrawLayerEnabled) {
-        if (videoDrawLayerEnabled) {
-            println("[Yanamix video] videoDrawLayer experiment active: strategy=Auto")
-        }
-    }
     androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val width = constraints.maxWidth
         val height = constraints.maxHeight

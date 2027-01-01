@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import org.koin.core.scope.Scope
 
 // DI resolution does not start a codec query or allocate a player. The Android platform
@@ -15,6 +16,7 @@ internal actual fun Scope.platformMediampFactory(
 ): MediaPlayerFactory =
     AndroidMediampMediaPlayerFactory(
         appContext = { get<Context>().applicationContext },
+        diagnosticLogger = getOrNull<PlayerDiagnosticLogger>() ?: PlayerDiagnosticLogger.Noop,
         onBackgroundFailure = onBackgroundFailure,
     )
 
@@ -24,6 +26,7 @@ internal class AndroidMediampMediaPlayerFactory(
 ) : MediaPlayerFactory {
     constructor(
         appContext: () -> Context,
+        diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
         onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     ) : this(
         capabilityCache = androidMediampCapabilityCache,
@@ -31,6 +34,7 @@ internal class AndroidMediampMediaPlayerFactory(
             AndroidMediampMediaPlayer(
                 context = appContext(),
                 capabilities = capabilities,
+                diagnosticLogger = diagnosticLogger,
                 onBackgroundFailure = onBackgroundFailure,
             )
         },

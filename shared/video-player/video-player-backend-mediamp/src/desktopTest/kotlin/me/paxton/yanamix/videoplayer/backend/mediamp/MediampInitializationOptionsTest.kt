@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.openani.mediamp.mpv.MPVHandle
@@ -301,30 +303,26 @@ class MediampInitializationOptionsTest {
      * C-R4：无效自定义项的告警 / 继续语义。
      *
      * 用户选项文本里放一个明确不存在、且不含敏感值的键（`yanamix-test-unknown-option=1`），后面紧跟
-     * 合法项 `cache-secs=23`。`applyCustomMpvOptions` 对写失败的项只打印告警、不中止：
-     * 1. 经可恢复的 `System.err` 捕获核到该函数的精确拒绝信息（不改日志文案）；
+     * 合法项 `cache-secs=23`。`applyCustomMpvOptions` 对写失败的项只记录告警、不中止：
+     * 1. 经注入的 [PlayerDiagnosticLogger] 核对到该函数的精确拒绝信息（不改日志文案）；
      * 2. 工厂仍成功构造 player，且无效键不掩盖其后的合法项——真实 handle 回读 `cache-secs=23`。
-     *
-     * `System.err` 仅在 try/finally 内临时替换，finally 必定恢复；不吞任何真实异常。
      */
     @Test(timeout = 60_000)
     fun invalidCustomOptionWarnsAndDoesNotMaskSubsequentOptions() {
         assumeTrue("MediaMP Windows runtime is required", isWindows)
-        val originalErr = System.err
-        val captured = java.io.ByteArrayOutputStream()
+        val captured = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            captured += Triple(level, tag, message)
+        }
         runBlocking {
-            val player = try {
-                System.setErr(java.io.PrintStream(captured, true))
-                withTimeout(60_000) {
-                    WindowsMediampMediaPlayerFactory(
-                        mainDispatcher = mediampTestMachineDispatcher(),
-                        engineSettings = PlayerEngineSettings(
-                            mpvOptionsText = "yanamix-test-unknown-option=1\ncache-secs=23",
-                        ),
-                    ).createPlayer()
-                }
-            } finally {
-                System.setErr(originalErr)
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                    engineSettings = PlayerEngineSettings(
+                        mpvOptionsText = "yanamix-test-unknown-option=1\ncache-secs=23",
+                    ),
+                    diagnosticLogger = diagnosticLogger,
+                ).createPlayer()
             }
             try {
                 val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
@@ -337,12 +335,14 @@ class MediampInitializationOptionsTest {
                 withContext(Dispatchers.IO) { player.release() }
             }
         }
-        val text = captured.toString(Charsets.UTF_8)
-        val expected = "[Yanamix mediamp][warn] mpv rejected custom option " +
-            "yanamix-test-unknown-option=1; the option may require initialization-time configuration"
+        val expected = Triple(
+            PlayerDiagnosticLogLevel.Warning,
+            "DesktopMediamp",
+            "mpv rejected custom option yanamix-test-unknown-option=1; the option may require initialization-time configuration",
+        )
         assertTrue(
-            text.lines().any { it == expected },
-            "expected the exact rejection warning; captured=\n$text",
+            expected in captured,
+            "expected the exact rejection warning; captured=$captured",
         )
     }
 
@@ -359,17 +359,14 @@ class MediampInitializationOptionsTest {
 
     @Test
     fun applyNetworkSettingsWritesOptionsInOrderUsingInjectedWriter() {
-        val originalErr = System.err
-        val captured = java.io.ByteArrayOutputStream()
+        val captured = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            captured += Triple(level, tag, message)
+        }
         val writes = mutableListOf<Pair<String, String>>()
-        try {
-            System.setErr(java.io.PrintStream(captured, true))
-            applyNetworkSettings { name, value ->
-                writes += name to value
-                true
-            }
-        } finally {
-            System.setErr(originalErr)
+        applyNetworkSettings(diagnosticLogger = diagnosticLogger) { name, value ->
+            writes += name to value
+            true
         }
         assertEquals(
             listOf(
@@ -380,24 +377,21 @@ class MediampInitializationOptionsTest {
             "network options must be written in declared order",
         )
         assertTrue(
-            captured.toString(Charsets.UTF_8).isEmpty(),
-            "accepted network options must not emit warnings",
+            captured.isEmpty(),
+            "accepted network options must not emit warnings; captured=$captured",
         )
     }
 
     @Test
     fun applyNetworkSettingsLogsWarningAndContinuesWhenOptionRejected() {
-        val originalErr = System.err
-        val captured = java.io.ByteArrayOutputStream()
+        val captured = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            captured += Triple(level, tag, message)
+        }
         val writes = mutableListOf<Pair<String, String>>()
-        try {
-            System.setErr(java.io.PrintStream(captured, true))
-            applyNetworkSettings { name, value ->
-                writes += name to value
-                name != "network-timeout"
-            }
-        } finally {
-            System.setErr(originalErr)
+        applyNetworkSettings(diagnosticLogger = diagnosticLogger) { name, value ->
+            writes += name to value
+            name != "network-timeout"
         }
         assertEquals(
             listOf(
@@ -407,12 +401,14 @@ class MediampInitializationOptionsTest {
             writes,
             "a rejected network option must not prevent subsequent network options from being written",
         )
-        val text = captured.toString(Charsets.UTF_8)
-        val expected = "[Yanamix mediamp][warn] mpv rejected network option " +
-            "network-timeout=15; network behaviour falls back to upstream defaults"
+        val expected = Triple(
+            PlayerDiagnosticLogLevel.Warning,
+            "DesktopMediamp",
+            "mpv rejected network option network-timeout=15; network behaviour falls back to upstream defaults",
+        )
         assertTrue(
-            text.lines().any { it == expected },
-            "expected the exact network rejection warning; captured=\n$text",
+            expected in captured,
+            "expected the exact network rejection warning; captured=$captured",
         )
     }
 
