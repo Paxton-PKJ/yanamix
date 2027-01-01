@@ -250,12 +250,12 @@ internal class MediaCacheCommitPipeline(
                     operation = null,
                     extras = mapOf(
                         // identity 与 `commit rejected` 同一算法同一取值，不新增请求 ID、计数器或关联表。
-                        LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                        LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                             context.snapshot.scope.serverId.value,
                             context.snapshot.scope.userId.value,
                             context.kind.name,
                             context.cacheKey,
-                        ).stableLogId(),
+                        ),
                         LogContext.EXTRA_CACHE_KIND to context.kind.name,
                         LogContext.EXTRA_CACHE_INTENT to context.intent.name,
                     ),
@@ -280,12 +280,12 @@ internal class MediaCacheCommitPipeline(
                 context = LogContext(
                     domain = LogDomain.Library,
                     extras = mapOf(
-                        LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                        LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                             context.snapshot.scope.serverId.value,
                             context.snapshot.scope.userId.value,
                             context.kind.name,
                             context.cacheKey,
-                        ).stableLogId(),
+                        ),
                         LogContext.EXTRA_CACHE_KIND to context.kind.name,
                         LogContext.EXTRA_CACHE_INTENT to context.intent.name,
                         LogContext.EXTRA_CACHE_COMMIT to "rejected",
@@ -429,12 +429,12 @@ internal class MediaCacheCommitPipeline(
                     extras = buildMap {
                         put(
                             LogContext.EXTRA_CACHE_IDENTITY,
-                            CacheIdentity(
+                            stableCacheLogId(
                                 context.snapshot.scope.serverId.value,
                                 context.snapshot.scope.userId.value,
                                 context.kind.name,
                                 context.cacheKey,
-                            ).stableLogId(),
+                            ),
                         )
                         put(LogContext.EXTRA_CACHE_KIND, context.kind.name)
                         put(LogContext.EXTRA_CACHE_INTENT, context.intent.name)

@@ -35,6 +35,13 @@ SELECT * FROM PendingOperation WHERE coalesce_key = ? AND state = 'Pending' LIMI
 selectPendingAndFailedByCoalesceKey:
 SELECT * FROM PendingOperation WHERE coalesce_key = ? AND state IN ('Pending', 'Failed');
 
+selectPendingByCoalesceKeyOrFailedPlaybackOrWatchedByBucket:
+SELECT * FROM PendingOperation
+WHERE (coalesce_key = ? AND state = 'Pending')
+   OR (server_id = ? AND user_id = ? AND entity_id = ?
+       AND op_kind IN ('SetProgress', 'ReportStop', 'SetWatched')
+       AND state = 'Failed');
+
 selectById:
 SELECT * FROM PendingOperation WHERE id = ?;
 
@@ -100,6 +107,26 @@ DELETE FROM PendingOperation WHERE coalesce_key = ? AND state IN ('Pending', 'Fa
 
 deleteFailedByCoalesceKey:
 DELETE FROM PendingOperation WHERE coalesce_key = ? AND state = 'Failed';
+
+deleteCoalescedPendingAndFailedPlaybackOrWatchedByBucket:
+DELETE FROM PendingOperation
+WHERE (id = ? AND state = 'Pending')
+   OR (server_id = ? AND user_id = ? AND entity_id = ?
+       AND op_kind IN ('SetProgress', 'ReportStop', 'SetWatched')
+       AND state = 'Failed');
+
+deleteFailedPlaybackOrWatchedByBucket:
+DELETE FROM PendingOperation
+WHERE server_id = ? AND user_id = ? AND entity_id = ?
+  AND op_kind IN ('SetProgress', 'ReportStop', 'SetWatched')
+  AND state = 'Failed';
+
+deleteOlderFailedPlaybackOrWatchedByBucket:
+DELETE FROM PendingOperation
+WHERE server_id = ? AND user_id = ? AND entity_id = ?
+  AND id < ?
+  AND op_kind IN ('SetProgress', 'ReportStop', 'SetWatched')
+  AND state = 'Failed';
 
 insertReplacement:
 INSERT INTO PendingOperation (

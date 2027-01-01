@@ -1,0 +1,147 @@
+{
+  "base": "ff880bbb3957c040bf4cf8bb145c950766186ebc",
+  "purpose": "本轮实施与集成前的编辑恢复副本。仅在实施工作树内保留，未随 clone 提供。按 member 解压后核对 sha256。",
+  "archive": "docs/.private-archives/f9855e1d-c284-4e50-8671-cc56715ce157/implementation/edit-recovery.zip",
+  "sha256": "c56d0a0a308fa75cafebda7462b40e88f19d546d1fb7fd473b7a88597a21bdd8",
+  "verified": true,
+  "entries": [
+    {
+      "batch": "plan",
+      "source": "429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md",
+      "member": "plan/429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md",
+      "sha256": "8238d92a3cfc63d5076dc61966d2d0d607471115abd93fd64ff4441ca19d935b"
+    },
+    {
+      "batch": "plan",
+      "source": "record.md",
+      "member": "plan/record.md",
+      "sha256": "769057f742b370d2cc1cb54453896fb56cfd205d0cd9d4dfb3b6e4e140cea427"
+    },
+    {
+      "batch": "integration",
+      "source": "app/android-mobile/src/nightly/AndroidManifest.xml",
+      "member": "integration/app/android-mobile/src/nightly/AndroidManifest.xml",
+      "sha256": "42b3f6881c469f5cc2f8281e211bceb06d1e7f58916b29c74c95f8d7a11a4077"
+    },
+    {
+      "batch": "integration",
+      "source": "app/android-tv/src/nightly/AndroidManifest.xml",
+      "member": "integration/app/android-mobile/src/nightly/AndroidManifest.xml",
+      "sha256": "42b3f6881c469f5cc2f8281e211bceb06d1e7f58916b29c74c95f8d7a11a4077"
+    },
+    {
+      "batch": "integration",
+      "source": "app/desktop/src/main/kotlin/me/paxton/yanamix/PortableStartup.kt",
+      "member": "integration/app/desktop/src/main/kotlin/me/paxton/yanamix/PortableStartup.kt",
+      "sha256": "42a80abf674f9e22861e1361ef0f2476fca290ce2667ab1e340e713019c68637"
+    },
+    {
+      "batch": "integration",
+      "source": "app/desktop/src/test/kotlin/me/paxton/yanamix/PortableStartupTest.kt",
+      "member": "integration/app/desktop/src/test/kotlin/me/paxton/yanamix/PortableStartupTest.kt",
+      "sha256": "85ded391dd69617f8d93758e6a4950939e04f7303fc80c130aba2e502fdaee31"
+    },
+    {
+      "batch": "integration",
+      "source": "docs/adr/429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md",
+      "member": "plan/429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md",
+      "sha256": "8238d92a3cfc63d5076dc61966d2d0d607471115abd93fd64ff4441ca19d935b"
+    },
+    {
+      "batch": "integration",
+      "source": "docs/work/f9855e1d-c284-4e50-8671-cc56715ce157-build-release-automation/record.md",
+      "member": "plan/record.md",
+      "sha256": "769057f742b370d2cc1cb54453896fb56cfd205d0cd9d4dfb3b6e4e140cea427"
+    },
+    {
+      "batch": "integration",
+      "source": "shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/desktop/DesktopPortableProfile.kt",
+      "member": "integration/shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/desktop/DesktopPortableProfile.kt",
+      "sha256": "2fc4e96c9099db237e9ae12b03df81bb5ceb4746628b0803378d7ae652c7943a"
+    },
+    {
+      "batch": "integration",
+      "source": "shared/platform/desktop/src/desktopTest/kotlin/me/paxton/yanamix/platform/desktop/DesktopPortableProfileTest.kt",
+      "member": "integration/shared/platform/desktop/src/desktopTest/kotlin/me/paxton/yanamix/platform/desktop/DesktopPortableProfileTest.kt",
+      "sha256": "f65e5fb88cf0e3e61bd86462ca9b6af93b5d8162cd1933789f178436cc96e6ae"
+    },
+    {
+      "batch": "integration",
+      "source": "shared/platform/desktop/src/desktopTest/kotlin/me/paxton/yanamix/platform/desktop/WindowsPortableCredentialsTest.kt",
+      "member": "integration/shared/platform/desktop/src/desktopTest/kotlin/me/paxton/yanamix/platform/desktop/WindowsPortableCredentialsTest.kt",
+      "sha256": "8a7c36249a984d463c203acafe6c0b634def970fce9d1ee1785748c9727221c5"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/nightly.py",
+      "member": "integration/tools/ci/nightly.py",
+      "sha256": "f795d8fc39e94001e1f83cbfd44450d96606863d4103584954aa653aec4721cd"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/test_nightly.py",
+      "member": "integration/tools/ci/test_nightly.py",
+      "sha256": "01d734a2dd9484e50352bccad534a216ea491c2c2c9aff11a81354d93283696e"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/test_release_history.py",
+      "member": "integration/tools/ci/test_release_history.py",
+      "sha256": "1b367179b31f9b18a30cd228fd8bf910ba786e8fe6aa11fdc2815f618263ed58"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/tests/test_release_sign.ps1",
+      "member": "integration/tools/tests/test_release_sign.ps1",
+      "sha256": "bf42a574dba41f4a769137e9b229b170d9a21043154632fe9a63552c0c35da31"
+    },
+    {
+      "batch": "nightly-sign",
+      "source": "nightly_release.py",
+      "member": "nightly-sign/nightly_release.py",
+      "sha256": "bb833351aa5d973a789dcacbfbb78045541a7a8453cb9e6c62acd7ad3e965029"
+    },
+    {
+      "batch": "nightly-sign",
+      "source": "test_nightly_release.py",
+      "member": "nightly-sign/test_nightly_release.py",
+      "sha256": "aa19fe365147375d51db9e959f03705a312ff4684fe120391e04cf5c25cdd559"
+    },
+    {
+      "batch": "nightly-flow",
+      "source": "nightly.yml",
+      "member": "nightly-flow/nightly.yml",
+      "sha256": "d72cb1fc535cec65b52ae2b5e746103641926446793cd60c8b4c9cd1136e8249"
+    },
+    {
+      "batch": "windows",
+      "source": "DesktopPortableProfile.kt",
+      "member": "windows/DesktopPortableProfile.kt",
+      "sha256": "a4c764eeb7fd00c54d0ee7b071cb272907305def8acf63b586e7b3d407296c37"
+    },
+    {
+      "batch": "windows",
+      "source": "DesktopPortableProfileTest.kt",
+      "member": "windows/DesktopPortableProfileTest.kt",
+      "sha256": "a57ddd7a550a0cb19ae28ccbfbec34f8201c636af8925835e5d7d76f75608d4c"
+    },
+    {
+      "batch": "windows",
+      "source": "PortableStartup.kt",
+      "member": "integration/app/desktop/src/main/kotlin/me/paxton/yanamix/PortableStartup.kt",
+      "sha256": "42a80abf674f9e22861e1361ef0f2476fca290ce2667ab1e340e713019c68637"
+    },
+    {
+      "batch": "windows",
+      "source": "PortableStartupTest.kt",
+      "member": "integration/app/desktop/src/test/kotlin/me/paxton/yanamix/PortableStartupTest.kt",
+      "sha256": "85ded391dd69617f8d93758e6a4950939e04f7303fc80c130aba2e502fdaee31"
+    },
+    {
+      "batch": "windows",
+      "source": "WindowsPortableCredentialsTest.kt",
+      "member": "integration/shared/platform/desktop/src/desktopTest/kotlin/me/paxton/yanamix/platform/desktop/WindowsPortableCredentialsTest.kt",
+      "sha256": "8a7c36249a984d463c203acafe6c0b634def970fce9d1ee1785748c9727221c5"
+    }
+  ]
+}

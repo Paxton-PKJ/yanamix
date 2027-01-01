@@ -216,7 +216,9 @@ private fun FavoritesContent(
 ) {
     var filterSheetOpen by remember { mutableStateOf(false) }
     var displaySheetOpen by remember { mutableStateOf(false) }
-    val displayResults = applyFavoritesResultView(content.rawResults, content.filter)
+    val displayResults = remember(content.rawResults, content.filter) {
+        applyFavoritesResultView(content.rawResults, content.filter)
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         FavoritesToolbar(
             resultCount = displayResults.size,

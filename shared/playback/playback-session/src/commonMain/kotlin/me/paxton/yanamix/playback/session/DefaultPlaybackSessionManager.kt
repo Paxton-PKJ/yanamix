@@ -131,9 +131,12 @@ class DefaultPlaybackSessionManager(
     }
 
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return missingSession(session)
-        if (state.started) {
-            return DomainResult.Success(Unit)
+        val state = installMutex.withLock {
+            val current = activeSessionFor(session) ?: return missingSession(session)
+            if (current.started) {
+                return DomainResult.Success(Unit)
+            }
+            current
         }
         val reporter = state.reporter ?: return recordStartFailure(
             state,
@@ -151,14 +154,16 @@ class DefaultPlaybackSessionManager(
             )
         )) {
             is DatasourceResult.Success -> {
-                val current = activeSession
-                if (current?.ref == state.ref) {
-                    activeSession = current.copy(
-                        started = true,
-                        startFailure = null,
-                        lastKnownPosition = if (current.progressed) current.lastKnownPosition else position,
-                        lastProgressReportedAt = current.lastProgressReportedAt ?: reportClock.now(),
-                    )
+                installMutex.withLock {
+                    val current = activeSession
+                    if (current?.ref == state.ref) {
+                        activeSession = current.copy(
+                            started = true,
+                            startFailure = null,
+                            lastKnownPosition = if (current.progressed) current.lastKnownPosition else position,
+                            lastProgressReportedAt = current.lastProgressReportedAt ?: reportClock.now(),
+                        )
+                    }
                 }
                 DomainResult.Success(Unit)
             }
@@ -172,16 +177,68 @@ class DefaultPlaybackSessionManager(
         reason: PlaybackProgressReportReason,
         isPaused: Boolean,
     ): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return missingSession(session)
-        val now = reportClock.now()
-        if (reason == PlaybackProgressReportReason.Periodic && !shouldReportPeriodicProgress(state, now)) {
-            activeSession = state.copy(lastKnownPosition = position, progressed = true)
-            return DomainResult.Success(Unit)
-        }
         val progressReport = PlaybackProgressReportState(position, reason, isPaused)
-        if (reason == PlaybackProgressReportReason.Checkpoint && progressReport == state.lastProgressReport) {
-            activeSession = state.copy(lastKnownPosition = position, progressed = true)
-            return DomainResult.Success(Unit)
+        val sink = progressSink
+        var now: Duration = Duration.ZERO
+        val state = installMutex.withLock {
+            val current = activeSessionFor(session) ?: return missingSession(session)
+            now = reportClock.now()
+            if (reason == PlaybackProgressReportReason.Periodic && !shouldReportPeriodicProgress(current, now)) {
+                activeSession = current.copy(lastKnownPosition = position, progressed = true)
+                return DomainResult.Success(Unit)
+            }
+            if (reason == PlaybackProgressReportReason.Checkpoint && progressReport == current.lastProgressReport) {
+                activeSession = current.copy(lastKnownPosition = position, progressed = true)
+                return DomainResult.Success(Unit)
+            }
+            if (sink != null) {
+                beginInFlightProgress(current)
+            }
+            current
+        }
+        if (sink != null) {
+            val sessionId = state.clientPlaybackSessionId
+            return try {
+                val report = PlaybackProgressReport(
+                    serverId = state.mediaRef.serverId,
+                    userId = state.userId,
+                    mediaId = state.mediaRef.mediaId,
+                    position = position,
+                    duration = state.media.duration,
+                    isPaused = isPaused,
+                    playSessionId = state.playSessionId,
+                    mediaSourceId = state.mediaSourceId,
+                    serverDeletionEpoch = state.serverDeletionEpoch,
+                )
+                when (val domainResult = sink.enqueue(report, sessionId)) {
+                    is DomainResult.Success -> {
+                        installMutex.withLock {
+                            val current = activeSession
+                            if (current?.ref == state.ref) {
+                                activeSession = current.copy(
+                                    lastKnownPosition = position,
+                                    lastProgressReportedAt = now,
+                                    lastProgressReport = progressReport,
+                                    progressed = true,
+                                )
+                            }
+                        }
+                        domainResult
+                    }
+                    is DomainResult.Failure -> domainResult
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                DomainResult.Failure(
+                    PlaybackError.StorageFailure(
+                        message = "Playback progress storage failure." + (error.message?.let { ": $it" } ?: ""),
+                        cause = error.message,
+                    ),
+                )
+            } finally {
+                finishInFlightProgress(sessionId)
+            }
         }
         val report = PlaybackProgressReport(
             serverId = state.mediaRef.serverId,
@@ -195,33 +252,9 @@ class DefaultPlaybackSessionManager(
             serverDeletionEpoch = state.serverDeletionEpoch,
         )
         val result = try {
-            progressSink?.let { sink ->
-                val sessionId = state.clientPlaybackSessionId
-                beginInFlightProgress(state)
-                try {
-                    val domainResult = sink.enqueue(report, sessionId)
-                    return when (domainResult) {
-                        is DomainResult.Success -> {
-                            val current = activeSession
-                            if (current?.ref == state.ref) {
-                                activeSession = current.copy(
-                                    lastKnownPosition = position,
-                                    lastProgressReportedAt = now,
-                                    lastProgressReport = progressReport,
-                                    progressed = true,
-                                )
-                            }
-                            domainResult
-                        }
-                        is DomainResult.Failure -> domainResult
-                    }
-                } finally {
-                    finishInFlightProgress(sessionId)
-                }
-            }
             val reporter = state.reporter ?: return reporterUnsupported()
             reporter.reportProgress(report)
-        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+        } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
             return DomainResult.Failure(
@@ -232,14 +265,16 @@ class DefaultPlaybackSessionManager(
             )
         }
         return result.mapReporterResult {
-            val current = activeSession
-            if (current?.ref == state.ref) {
-                activeSession = current.copy(
-                    lastKnownPosition = position,
-                    lastProgressReportedAt = now,
-                    lastProgressReport = progressReport,
-                    progressed = true,
-                )
+            installMutex.withLock {
+                val current = activeSession
+                if (current?.ref == state.ref) {
+                    activeSession = current.copy(
+                        lastKnownPosition = position,
+                        lastProgressReportedAt = now,
+                        lastProgressReport = progressReport,
+                        progressed = true,
+                    )
+                }
             }
         }
     }
@@ -306,8 +341,10 @@ class DefaultPlaybackSessionManager(
 
     private suspend fun closeForReplacement(state: PlaybackSessionState): DomainResult<Unit> {
         if (!shouldReportStop(state)) {
-            if (activeSession?.ref == state.ref) {
-                activeSession = null
+            installMutex.withLock {
+                if (activeSession?.ref == state.ref) {
+                    activeSession = null
+                }
             }
             return DomainResult.Success(Unit)
         }
@@ -526,16 +563,19 @@ class DefaultPlaybackSessionManager(
             mediaSourceId = state.mediaSourceId,
             serverDeletionEpoch = state.serverDeletionEpoch,
         )
-        val updateSessionStateAfterStop: () -> Unit = {
-            if (removeWhenStopped) {
-                if (activeSession?.ref == state.ref) {
-                    activeSession = null
+        val updateSessionStateAfterStop: suspend () -> Unit = {
+            installMutex.withLock {
+                val current = activeSession
+                if (removeWhenStopped) {
+                    if (current?.ref == state.ref) {
+                        activeSession = null
+                    }
+                    if (updateLastClosedOnSuccess) {
+                        lastClosedSessionRef = state.ref
+                    }
+                } else if (current?.ref == state.ref) {
+                    activeSession = current.copy(lastKnownPosition = position)
                 }
-                if (updateLastClosedOnSuccess) {
-                    lastClosedSessionRef = state.ref
-                }
-            } else if (activeSession?.ref == state.ref) {
-                activeSession = state.copy(lastKnownPosition = position)
             }
         }
         if (stopSink != null) {
@@ -599,17 +639,19 @@ class DefaultPlaybackSessionManager(
     private fun reporterUnsupported(): DomainResult.Failure =
         DomainResult.Failure(PlaybackError.ReporterUnsupported("Playback reporter is not available for this session."))
 
-    private fun recordStartFailure(
+    private suspend fun recordStartFailure(
         state: PlaybackSessionState,
         position: Duration,
         error: PlaybackError,
     ): DomainResult.Failure {
-        val current = activeSession
-        if (current?.ref == state.ref) {
-            activeSession = current.copy(
-                lastKnownPosition = if (current.progressed) current.lastKnownPosition else position,
-                startFailure = if (current.started) current.startFailure else error,
-            )
+        installMutex.withLock {
+            val current = activeSession
+            if (current?.ref == state.ref) {
+                activeSession = current.copy(
+                    lastKnownPosition = if (current.progressed) current.lastKnownPosition else position,
+                    startFailure = if (current.started) current.startFailure else error,
+                )
+            }
         }
         return DomainResult.Failure(error)
     }
@@ -749,7 +791,7 @@ class DefaultPlaybackSessionManager(
         val stopCommitted: Boolean = false,
     )
 
-    private fun DatasourceResult<Unit>.mapReporterResult(onSuccess: () -> Unit): DomainResult<Unit> = when (this) {
+    private inline fun DatasourceResult<Unit>.mapReporterResult(onSuccess: () -> Unit): DomainResult<Unit> = when (this) {
         is DatasourceResult.Success -> {
             onSuccess()
             DomainResult.Success(Unit)

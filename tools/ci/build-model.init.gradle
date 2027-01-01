@@ -3,6 +3,18 @@ import org.gradle.api.artifacts.ProjectDependency
 
 // Capture evaluated Gradle values, including defaults supplied by convention plugins.
 // This audit reads declarations only. It does not resolve artifacts or build packages.
+def applicationVariants = [:]
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        def variants = new TreeMap()
+        applicationVariants[project.path] = variants
+        def components = project.extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all()) { variant ->
+            // Read providers only after all application onVariants callbacks have run.
+            variants[variant.name] = variant
+        }
+    }
+}
 gradle.projectsEvaluated {
     def root = gradle.rootProject
     if (root.name != 'Yanamix') return
@@ -20,6 +32,16 @@ gradle.projectsEvaluated {
                 namespace: android.namespace, compileSdk: android.compileSdk, minSdk: defaults.minSdk,
                 targetSdk: defaults.targetSdk, applicationId: defaults.applicationId,
                 versionName: defaults.versionName, versionCode: defaults.versionCode,
+                buildTypes: android.buildTypes.collectEntries { type ->
+                    [(type.name): [debuggable: type.debuggable, minifyEnabled: type.minifyEnabled,
+                        signingConfig: type.signingConfig?.name]]
+                },
+                variants: applicationVariants[project.path].collectEntries { name, variant ->
+                    [(name): [applicationId: variant.applicationId.get(),
+                        outputs: variant.outputs.collect { output ->
+                            [versionName: output.versionName.get(), versionCode: output.versionCode.get()]
+                        }]]
+                },
             ]
         } else if (project.path == ':app:desktop') {
             row.packageVersion = project.extensions.getByName('compose').desktop.application.nativeDistributions.packageVersion

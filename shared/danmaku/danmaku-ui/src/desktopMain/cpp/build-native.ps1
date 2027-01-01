@@ -31,7 +31,9 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $arguments = @('/nologo', '/std:c++17', '/EHsc', '/MT', '/O2', '/DNDEBUG', '/DSK_RELEASE', '/LD',
     (Join-Path $PSScriptRoot 'ParagraphRuns.cpp'), "/Fo$OutputDirectory\ParagraphRuns.obj", "/Fe$OutputDirectory\yanamix-danmaku-atlas.dll")
 foreach ($directory in $includes) { $arguments += "/I$directory" }
-$arguments += '/link'
+# Nightly reviews the embedded bridge by SHA-256. A wall-clock COFF stamp would
+# invalidate the reviewed inventory on every clean build of identical sources.
+$arguments += @('/link', '/Brepro')
 foreach ($directory in $libraries) { $arguments += "/LIBPATH:$directory" }
 $arguments += 'kernel32.lib'
 $env:PATH = "$(Split-Path -Parent $compiler);$env:PATH"
