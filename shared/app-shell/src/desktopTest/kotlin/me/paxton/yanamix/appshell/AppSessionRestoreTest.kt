@@ -783,4 +783,199 @@ class AppSessionRestoreTest {
                 synchronized(completedCalls) { completedCalls.toSet() },
             )
         }
+
+    @Test
+    fun coldStartInFlightActiveServerAggregatedRestoreTakenOverWhenAggregationDisabled() =
+        runDesktopComposeUiTest {
+            val serverA = ServerProfile(
+                id = ServerId("srv-active-inflight"),
+                name = "InFlight Active A",
+                baseUrl = "https://a.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val serverB = ServerProfile(
+                id = ServerId("srv-peer-inflight"),
+                name = "InFlight Peer B",
+                baseUrl = "https://b.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val gateA = CompletableDeferred<Unit>()
+            val gateB = CompletableDeferred<Unit>()
+            val aStarted = CompletableDeferred<Unit>()
+            val bStarted = CompletableDeferred<Unit>()
+            val aCancelled = CompletableDeferred<Unit>()
+            val bCancelled = CompletableDeferred<Unit>()
+            val completedCalls = Collections.synchronizedList(mutableListOf<CurrentUserCall>())
+            val recordedLogs = Collections.synchronizedList(mutableListOf<RecordedLog>())
+            val logger = recordingLogger(recordedLogs)
+
+            val serverRepo = object : ServerRepository by FakeServerRepository() {
+                override suspend fun servers(): DomainResult<List<ServerProfile>> =
+                    DomainResult.Success(listOf(serverA, serverB))
+
+                override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+                    val pageScope = currentPageScope()
+                    when (serverId) {
+                        serverA.id -> {
+                            aStarted.complete(Unit)
+                            try {
+                                gateA.await()
+                            } catch (cancelled: CancellationException) {
+                                aCancelled.complete(Unit)
+                                throw cancelled
+                            }
+                        }
+                        serverB.id -> {
+                            bStarted.complete(Unit)
+                            try {
+                                gateB.await()
+                            } catch (cancelled: CancellationException) {
+                                bCancelled.complete(Unit)
+                                throw cancelled
+                            }
+                        }
+                    }
+                    completedCalls += CurrentUserCall(serverId, pageScope)
+                    return DomainResult.Success(null)
+                }
+            }
+            var activeServer by mutableStateOf<ServerProfile?>(null)
+            var aggregationEnabled by mutableStateOf(true)
+
+            setContent {
+                ObserveAppSessionRestore(
+                    serverRepo = serverRepo,
+                    activeServer = activeServer,
+                    aggregationEnabled = aggregationEnabled,
+                    logger = logger,
+                )
+            }
+
+            // Both A and B have started in startup aggregation while activeServer == null and are suspended.
+            waitUntil(timeoutMillis = 5_000L) {
+                aStarted.isCompleted && bStarted.isCompleted
+            }
+            assertTrue(completedCalls.isEmpty(), "neither server should have completed while gates are held")
+
+            // Startup navigation promotes in-flight A to activeServer, then aggregation is disabled.
+            activeServer = serverA
+            waitForIdle()
+            aggregationEnabled = false
+
+            waitUntil(timeoutMillis = 5_000L) {
+                aCancelled.isCompleted && bCancelled.isCompleted
+            }
+
+            // Release A's gate; active-server path must take over after cancellation and complete A once.
+            gateA.complete(Unit)
+            waitUntil(timeoutMillis = 5_000L) {
+                synchronized(completedCalls) { completedCalls.any { it.serverId == serverA.id } }
+            }
+            waitForIdle()
+
+            assertEquals(
+                1,
+                synchronized(completedCalls) { completedCalls.count { it.serverId == serverA.id } },
+                "active server A must complete exactly once after its in-flight aggregated restore is cancelled",
+            )
+            assertEquals(
+                listOf(CurrentUserCall(serverA.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE)),
+                synchronized(completedCalls) { completedCalls.toList() },
+            )
+            assertTrue(bCancelled.isCompleted, "other aggregated server B must remain cancellable")
+            assertTrue(recordedLogs.isEmpty(), "cancelling aggregated requests must not log restore failures")
+        }
+
+    @Test
+    fun coldStartInFlightActiveServerAggregatedRestoreCompletingNormallyDoesNotDuplicateOnAggregationDisable() =
+        runDesktopComposeUiTest {
+            val serverA = ServerProfile(
+                id = ServerId("srv-active-completes"),
+                name = "Completing Active A",
+                baseUrl = "https://a.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val serverB = ServerProfile(
+                id = ServerId("srv-peer-cancelled"),
+                name = "Peer B",
+                baseUrl = "https://b.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val gateA = CompletableDeferred<Unit>()
+            val gateB = CompletableDeferred<Unit>()
+            val aStarted = CompletableDeferred<Unit>()
+            val bStarted = CompletableDeferred<Unit>()
+            val bCancelled = CompletableDeferred<Unit>()
+            val completedCalls = Collections.synchronizedList(mutableListOf<CurrentUserCall>())
+            val recordedLogs = Collections.synchronizedList(mutableListOf<RecordedLog>())
+            val logger = recordingLogger(recordedLogs)
+
+            val serverRepo = object : ServerRepository by FakeServerRepository() {
+                override suspend fun servers(): DomainResult<List<ServerProfile>> =
+                    DomainResult.Success(listOf(serverA, serverB))
+
+                override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+                    val pageScope = currentPageScope()
+                    when (serverId) {
+                        serverA.id -> {
+                            aStarted.complete(Unit)
+                            gateA.await()
+                        }
+                        serverB.id -> {
+                            bStarted.complete(Unit)
+                            try {
+                                gateB.await()
+                            } catch (cancelled: CancellationException) {
+                                bCancelled.complete(Unit)
+                                throw cancelled
+                            }
+                        }
+                    }
+                    completedCalls += CurrentUserCall(serverId, pageScope)
+                    return DomainResult.Success(null)
+                }
+            }
+            var activeServer by mutableStateOf<ServerProfile?>(null)
+            var aggregationEnabled by mutableStateOf(true)
+
+            setContent {
+                ObserveAppSessionRestore(
+                    serverRepo = serverRepo,
+                    activeServer = activeServer,
+                    aggregationEnabled = aggregationEnabled,
+                    logger = logger,
+                )
+            }
+
+            waitUntil(timeoutMillis = 5_000L) {
+                aStarted.isCompleted && bStarted.isCompleted
+            }
+
+            activeServer = serverA
+            waitForIdle()
+
+            // A finishes normally while aggregation is still enabled.
+            gateA.complete(Unit)
+            waitUntil(timeoutMillis = 5_000L) {
+                synchronized(completedCalls) { completedCalls.any { it.serverId == serverA.id } }
+            }
+
+            // Disabling aggregation cancels B and must not trigger a duplicate restore for already-completed A.
+            aggregationEnabled = false
+            waitUntil(timeoutMillis = 5_000L) {
+                bCancelled.isCompleted
+            }
+            waitForIdle()
+
+            assertEquals(
+                listOf(CurrentUserCall(serverA.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE)),
+                synchronized(completedCalls) { completedCalls.toList() },
+                "already-completed active server A must not be restored a second time",
+            )
+            assertTrue(recordedLogs.isEmpty(), "cancelling peer server B must not log restore failures")
+        }
 }

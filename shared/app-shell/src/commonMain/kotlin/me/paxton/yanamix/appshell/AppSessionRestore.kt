@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -33,41 +34,61 @@ internal const val DEFAULT_AGGREGATED_SESSION_RESTORE_CONCURRENCY: Int = 4
 
 private const val SessionRestoreLogTag = "AppSessionRestore"
 
+private sealed interface ActiveServerRestoreDecision {
+    data object Skip : ActiveServerRestoreDecision
+    data object RestoreNow : ActiveServerRestoreDecision
+    data class AwaitStartupAggregated(
+        val completedWithoutCancellation: CompletableDeferred<Boolean>,
+    ) : ActiveServerRestoreDecision
+}
+
+private sealed interface AggregatedServerRestoreClaim {
+    data object Skip : AggregatedServerRestoreClaim
+    data class Run(
+        val startupCompletion: CompletableDeferred<Boolean>?,
+    ) : AggregatedServerRestoreClaim
+}
+
 /**
  * 协调冷启动期间活动服务器与聚合列表两条会话恢复路径，防止实际启动顺序下
  * （`activeServer` 初始为 `null`、`servers()` 先返回、随后 `rememberAppStartupNavigation`
  * 再把 `activeServer` 设为同一台服务器 A）对 A 重复触发 `currentUser(A)`，同时区分
- * 「已排队等待并发许可」与「实际已开始恢复」：若 A 尚在并发队列中等待，活动路径可直接
- * 接管并立即恢复 A，聚合任务取得许可后再核对是否已被活动路径接管，避免重复调用或
- * 关闭聚合后丢失活动服务器恢复；并保留后续切服、重新登录以及无活动服务器时的正常恢复。
+ * 「已排队等待并发许可」「在途恢复中」与「已完成」：
+ * - 若 A 尚在并发队列中等待，活动路径可直接接管并立即恢复 A，聚合任务取得许可后再核对是否已被接管；
+ * - 若 A 已在聚合分支中开始但尚未完成，活动路径等待其结果；若聚合随后被关闭并确认该请求已取消，
+ *   活动路径立即接手执行 `currentUser(A)`；若该请求正常完成，则不重复调用；
+ * - 保留其余聚合请求的可取消性，以及后续切服、重新登录和无活动服务器时的正常恢复。
  */
 private class SessionRestoreCoordinator {
     private val mutex = Mutex()
     private var initialActiveServerHandled = false
     private var aggregationBatchActive = false
-    private val startedStartupAggregatedServerIds = mutableSetOf<ServerId>()
+    private val startupAggregatedRestores = mutableMapOf<ServerId, CompletableDeferred<Boolean>>()
     private val activeClaimedInCurrentBatch = mutableSetOf<ServerId>()
 
-    suspend fun claimActiveServerRestore(server: ServerProfile?): Boolean = mutex.withLock {
+    suspend fun claimActiveServerRestore(server: ServerProfile?): ActiveServerRestoreDecision = mutex.withLock {
         if (server == null) {
-            return@withLock false
+            return@withLock ActiveServerRestoreDecision.Skip
         }
         val isInitialActiveServer = !initialActiveServerHandled
         initialActiveServerHandled = true
         if (!server.loggedIn) {
-            startedStartupAggregatedServerIds.clear()
-            return@withLock false
+            startupAggregatedRestores.clear()
+            return@withLock ActiveServerRestoreDecision.Skip
         }
-        val alreadyStartedInStartupAggregation =
-            isInitialActiveServer && server.id in startedStartupAggregatedServerIds
-        startedStartupAggregatedServerIds.clear()
-        if (alreadyStartedInStartupAggregation) {
-            return@withLock false
+        val startupAggregatedRestore = if (isInitialActiveServer) {
+            startupAggregatedRestores[server.id]
+        } else {
+            null
+        }
+        startupAggregatedRestores.clear()
+        if (startupAggregatedRestore != null) {
+            return@withLock ActiveServerRestoreDecision.AwaitStartupAggregated(startupAggregatedRestore)
         }
         if (aggregationBatchActive) {
             activeClaimedInCurrentBatch.add(server.id)
         }
-        true
+        ActiveServerRestoreDecision.RestoreNow
     }
 
     suspend fun prepareAggregatedRestoreBatch(
@@ -81,7 +102,7 @@ private class SessionRestoreCoordinator {
                 it.id != excludedActiveServerId
         }
         activeClaimedInCurrentBatch.clear()
-        startedStartupAggregatedServerIds.clear()
+        startupAggregatedRestores.clear()
         aggregationBatchActive = serversToRestore.isNotEmpty()
         serversToRestore
     }
@@ -89,17 +110,19 @@ private class SessionRestoreCoordinator {
     suspend fun claimAggregatedServerRestore(
         serverId: ServerId,
         currentActiveServer: ServerProfile?,
-    ): Boolean = mutex.withLock {
+    ): AggregatedServerRestoreClaim = mutex.withLock {
         if (serverId in activeClaimedInCurrentBatch) {
-            return@withLock false
+            return@withLock AggregatedServerRestoreClaim.Skip
         }
         if (currentActiveServer?.takeIf { it.loggedIn }?.id == serverId) {
-            return@withLock false
+            return@withLock AggregatedServerRestoreClaim.Skip
         }
-        if (!initialActiveServerHandled && currentActiveServer == null) {
-            startedStartupAggregatedServerIds.add(serverId)
+        val startupCompletion = if (!initialActiveServerHandled && currentActiveServer == null) {
+            CompletableDeferred<Boolean>().also { startupAggregatedRestores[serverId] = it }
+        } else {
+            null
         }
-        true
+        AggregatedServerRestoreClaim.Run(startupCompletion)
     }
 
     suspend fun onAggregationBatchFinished() = mutex.withLock {
@@ -110,7 +133,7 @@ private class SessionRestoreCoordinator {
     suspend fun onAggregationDisabled() = mutex.withLock {
         aggregationBatchActive = false
         activeClaimedInCurrentBatch.clear()
-        startedStartupAggregatedServerIds.clear()
+        startupAggregatedRestores.clear()
     }
 }
 
@@ -142,8 +165,17 @@ internal fun ObserveAppSessionRestore(
     LaunchedEffect(serverRepo, activeServer?.id, activeServer?.loggedIn) {
         withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
             val server = activeServer
-            if (coordinator.claimActiveServerRestore(server)) {
-                serverRepo.currentUser(requireNotNull(server).id)
+            when (val decision = coordinator.claimActiveServerRestore(server)) {
+                ActiveServerRestoreDecision.Skip -> Unit
+                ActiveServerRestoreDecision.RestoreNow -> {
+                    serverRepo.currentUser(requireNotNull(server).id)
+                }
+                is ActiveServerRestoreDecision.AwaitStartupAggregated -> {
+                    val completedWithoutCancellation = decision.completedWithoutCancellation.await()
+                    if (!completedWithoutCancellation) {
+                        serverRepo.currentUser(requireNotNull(server).id)
+                    }
+                }
             }
         }
     }
@@ -166,17 +198,19 @@ internal fun ObserveAppSessionRestore(
                             serversToRestore.forEach { server ->
                                 launch {
                                     semaphore.withPermit {
-                                        if (!coordinator.claimAggregatedServerRestore(
-                                                serverId = server.id,
-                                                currentActiveServer = currentActiveServer,
-                                            )
-                                        ) {
+                                        val claim = coordinator.claimAggregatedServerRestore(
+                                            serverId = server.id,
+                                            currentActiveServer = currentActiveServer,
+                                        )
+                                        if (claim !is AggregatedServerRestoreClaim.Run) {
                                             return@withPermit
                                         }
+                                        var cancelled = false
                                         try {
                                             serverRepo.currentUser(server.id)
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
+                                        } catch (cancelledException: CancellationException) {
+                                            cancelled = true
+                                            throw cancelledException
                                         } catch (failure: Throwable) {
                                             val errorType = failure::class.simpleName ?: "Throwable"
                                             currentLogger?.log(
@@ -191,6 +225,8 @@ internal fun ObserveAppSessionRestore(
                                                     },
                                                 ),
                                             )
+                                        } finally {
+                                            claim.startupCompletion?.complete(!cancelled)
                                         }
                                     }
                                 }
