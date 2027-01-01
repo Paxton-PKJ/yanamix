@@ -126,6 +126,7 @@ fun ServerManagementScreen(
     onCloseTagEditor: () -> Unit,
     onServerCustomTagsChanged: (ServerId, List<String>) -> Unit,
     onCloseCategoryManager: () -> Unit,
+    onRetryCategoryManager: () -> Unit = {},
     onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
     onCategoryReorder: (List<LibraryId>) -> Unit,
     onOpenAggregationManager: () -> Unit,
@@ -187,6 +188,7 @@ fun ServerManagementScreen(
                     manager = manager,
                     onVisibleChange = onCategoryVisibleChange,
                     onReorder = onCategoryReorder,
+                    onRetry = onRetryCategoryManager,
                     onDismiss = onCloseCategoryManager,
                 )
             }
