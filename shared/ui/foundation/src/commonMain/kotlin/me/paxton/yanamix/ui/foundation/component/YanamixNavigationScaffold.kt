@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
@@ -232,14 +233,30 @@ fun YanamixNavigationScaffold(
         }
     }
 
-    val scaffoldModifier = modifier.observeNavigationWork(workObserver, NavigationWorkStage.Shell).onPreviewKeyEvent { event ->
-        if (sidebarSorting && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-            exitSidebarSorting()
-            true
-        } else {
-            false
+    val modalOverlayRegistry = remember { ModalOverlayRegistry() }
+    val currentSnackbarManager = LocalAppSnackbarManager.current
+    val scaffoldModifier = modifier
+        .observeNavigationWork(workObserver, NavigationWorkStage.Shell)
+        .onPreviewKeyEvent { event ->
+            if (sidebarSorting && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                exitSidebarSorting()
+                true
+            } else {
+                false
+            }
         }
-    }
+        .onKeyEvent { event ->
+            if (
+                event.type == KeyEventType.KeyDown &&
+                event.key == Key.Escape &&
+                !modalOverlayRegistry.hasActiveOverlay &&
+                currentSnackbarManager?.tryDismissCurrent() == true
+            ) {
+                true
+            } else {
+                false
+            }
+        }
     val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
     var portraitNavigationExpanded by remember(layout) {
         mutableStateOf(false)
@@ -363,7 +380,6 @@ fun YanamixNavigationScaffold(
             sidebarScrimAlpha = frostedSidebarScrimAlpha,
         )
     }
-    val modalOverlayRegistry = remember { ModalOverlayRegistry() }
     val backgroundModalIsolationModifier = Modifier.modalOverlayBackgroundIsolation(
         isolated = modalOverlayRegistry.hasActiveOverlay,
     )
@@ -383,6 +399,21 @@ fun YanamixNavigationScaffold(
             LocalFrostedPageBackground provides frostedPageBackground,
             LocalModalOverlayRegistry provides modalOverlayRegistry,
         ) {
+            val isTv = LocalIsTv.current
+            val tvSafeSnackbarHost: @Composable () -> Unit = {
+                if (isTv) {
+                    Box(
+                        modifier = Modifier.padding(
+                            horizontal = TvOverscanHorizontalPadding,
+                            vertical = TvOverscanVerticalPadding,
+                        ),
+                    ) {
+                        snackbarHost()
+                    }
+                } else {
+                    snackbarHost()
+                }
+            }
     when (layout) {
         YanamixNavigationLayout.Bottom -> {
             val portraitNavigationTriggerFocusRequester = remember { FocusRequester() }
@@ -400,7 +431,7 @@ fun YanamixNavigationScaffold(
                         .then(backgroundModalIsolationModifier),
                     containerColor = Color.Transparent,
                     contentColor = scaffoldContentColor,
-                    snackbarHost = snackbarHost,
+                    snackbarHost = tvSafeSnackbarHost,
                     bottomBar = {
                         if (showNavigation) {
                             BottomNavigation(
@@ -577,9 +608,8 @@ fun YanamixNavigationScaffold(
                 .then(backgroundModalIsolationModifier),
             containerColor = Color.Transparent,
             contentColor = scaffoldContentColor,
-            snackbarHost = snackbarHost,
+            snackbarHost = tvSafeSnackbarHost,
         ) { innerPadding ->
-            val isTv = LocalIsTv.current
             val tvOverscanHorizontal = if (isTv && showNavigation) TvOverscanHorizontalPadding else 0.dp
             val tvOverscanVertical = if (isTv && showNavigation) TvOverscanVerticalPadding else 0.dp
             BoxWithConstraints(
