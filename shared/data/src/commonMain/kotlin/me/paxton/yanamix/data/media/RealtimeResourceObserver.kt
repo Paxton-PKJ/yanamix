@@ -91,15 +91,17 @@ internal class RealtimeResourceObserver(
             fingerprint = session.fingerprint(),
         )
         val key = cacheKey(snapshot.scope)
-        val identity = CacheIdentity(
-            serverId = serverId.value,
-            userId = snapshot.scope.userId.value,
-            kind = kind.name,
-            cacheKey = key,
-        )
-        suspend fun coordinatedRefresh(intent: CacheRefreshIntent): DomainResult<T> =
-            commits.measuredExecute(CacheParticipationSite.Load, identity, intent) { commitIfCurrent, participation ->
-                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+        suspend fun coordinatedRefresh(intent: CacheRefreshIntent): DomainResult<T> {
+            val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+            val identity = CacheIdentity(
+                serverId = serverId.value,
+                userId = snapshot.scope.userId.value,
+                kind = kind.name,
+                cacheKey = key,
+                sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+                writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+            )
+            return commits.measuredExecute(CacheParticipationSite.Load, identity, intent) { commitIfCurrent, participation ->
                 refresh(
                     CacheRefreshContext(
                         snapshot = snapshot,
@@ -112,6 +114,7 @@ internal class RealtimeResourceObserver(
                     ),
                 )
             }
+        }
         if (cachePolicy == CachePolicy.ForceRefresh) {
             refreshLogger.logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
             return@withNewTrace coordinatedRefresh(CacheRefreshIntent.ForceRefresh)
@@ -740,15 +743,18 @@ internal class RealtimeResourceObserver(
                     fingerprint = session.fingerprint(),
                 )
                 val key = cacheKey(snapshot.scope)
-                val identity = CacheIdentity(
-                    serverId = serverId.value,
-                    userId = snapshot.scope.userId.value,
-                    kind = kind.name,
-                    cacheKey = key,
-                )
                 // ADR-0069 §4.2: a live page must reselect its SQL source after its scope is cleared.
                 sqlCacheLifecycle.observeReadGeneration(snapshot.scope).flatMapLatest { generation ->
                     if (generation.isClearing) return@flatMapLatest emptyFlow()
+                    val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+                    val identity = CacheIdentity(
+                        serverId = serverId.value,
+                        userId = snapshot.scope.userId.value,
+                        kind = kind.name,
+                        cacheKey = key,
+                        sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+                        writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+                    )
                     channelFlow {
                         val sources = sharedReads.observe(CacheReadIdentity(identity, snapshot.fingerprint, generation)) {
                             if (resubscribeOnMembershipReady) {
@@ -807,7 +813,6 @@ internal class RealtimeResourceObserver(
                         if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
                             val result = try {
                                 commits.measuredExecute(CacheParticipationSite.ResourceObserve, identity, intent) { commitIfCurrent, participation ->
-                                    val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
                                     refresh(
                                         CacheRefreshContext(
                                             snapshot = snapshot,
@@ -882,14 +887,17 @@ internal class RealtimeResourceObserver(
                 fingerprint = session.fingerprint(),
             )
             val cacheKey = query.genresCacheKey(snapshot.scope)
-            val identity = CacheIdentity(
-                serverId = query.serverId.value,
-                userId = snapshot.scope.userId.value,
-                kind = CachedContentKind.Genres.name,
-                cacheKey = cacheKey,
-            )
             sqlCacheLifecycle.observeReadGeneration(snapshot.scope).flatMapLatest { generation ->
                 if (generation.isClearing) return@flatMapLatest emptyFlow()
+                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+                val identity = CacheIdentity(
+                    serverId = query.serverId.value,
+                    userId = snapshot.scope.userId.value,
+                    kind = CachedContentKind.Genres.name,
+                    cacheKey = cacheKey,
+                    sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+                    writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+                )
                 channelFlow {
                     val snapshots = cache.cachedGenreQueries.selectSnapshotByLibrary(
                         libraryId = query.libraryId.value,
@@ -957,7 +965,6 @@ internal class RealtimeResourceObserver(
                     if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
                         val result = try {
                             commits.measuredExecute(CacheParticipationSite.GenresObserve, identity, intent) { commitIfCurrent, participation ->
-                                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
                                 refresh(
                                     CacheRefreshContext(
                                         snapshot = snapshot,

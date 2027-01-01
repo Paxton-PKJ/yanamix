@@ -15631,12 +15631,12 @@ class CachingMediaRepositoryTest {
             ),
             "陈旧刷新成功之后必须留下一条缓存元数据",
         )
-        val expectedIdentity = CacheIdentity(
+        val expectedIdentity = stableCacheLogId(
             serverId = serverId.value,
             userId = userId.value,
             kind = CachedContentKind.FavoritePeople.name,
             cacheKey = storedCacheKey,
-        ).stableLogId()
+        )
         assertEquals(
             expectedIdentity,
             extras[LogContext.EXTRA_CACHE_IDENTITY],
@@ -22276,6 +22276,440 @@ class CachingMediaRepositoryTest {
         const val SHARED_GC_COMMITS =
             "DELETE FROM CachedMediaContributionCommit WHERE commit_id NOT IN " +
                 "(SELECT DISTINCT commit_id FROM CachedMediaItemContribution)"
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightObserveCachedResourceProducesFreshRequestWithoutSupersededFailure() = runTest {
+        val oldToken = "secret-observe-resource-old"
+        val newToken = "secret-observe-resource-new"
+        val oldEntered = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val newEntered = CompletableDeferred<Unit>()
+        val releaseNew = CompletableDeferred<Unit>()
+        var oldCalls = 0
+        var newCalls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-stale"), serverId = serverId, name = "Stale Library")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-fresh"), serverId = serverId, name = "Fresh Library")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (session.accessToken) {
+                oldToken -> {
+                    oldCalls += 1
+                    oldEntered.complete(Unit)
+                    releaseOld.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                newToken -> {
+                    newCalls += 1
+                    newEntered.complete(Unit)
+                    releaseNew.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+                else -> error("Unexpected token: ${session.accessToken}")
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = oldToken)
+
+        val oldEmissions = mutableListOf<Resource<List<LibrarySummary>>>()
+        val oldJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeLibraries(LibraryQuery(serverId)).collect { oldEmissions += it }
+        }
+        oldEntered.await()
+
+        // Same-account re-login rotates session & token while old observeCachedResource is in flight.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-2", token = newToken)
+
+        val newEmissions = mutableListOf<Resource<List<LibrarySummary>>>()
+        val newJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeLibraries(LibraryQuery(serverId)).collect { newEmissions += it }
+        }
+        newEntered.await()
+
+        releaseNew.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settledNew = newEmissions.last { !it.isRevalidating }
+        assertNull(settledNew.lastFailure, "New session observeCachedResource must not receive a superseded failure")
+        assertEquals(listOf(freshLibrary), settledNew.value)
+
+        // Release old request: must not overwrite new session's committed cache.
+        releaseOld.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(1, oldCalls)
+        assertEquals(1, newCalls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(oldToken, newToken))
+        oldJob.cancel()
+        newJob.cancel()
+    }
+
+    @Test
+    fun cacheClearDuringInFlightObserveCachedResourceIsolatesByWriteEpoch() = runTest {
+        val token = "secret-observe-resource-clear"
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-pre-clear"), serverId = serverId, name = "Pre-clear Library")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-post-clear"), serverId = serverId, name = "Post-clear Library")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (++calls) {
+                1 -> {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                else -> {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = token)
+
+        val liveEmissions = mutableListOf<Resource<List<LibrarySummary>>>()
+        val liveJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeLibraries(LibraryQuery(serverId)).collect { liveEmissions += it }
+        }
+        firstEntered.await()
+
+        // Same-session cache clear bumps writeEpoch and restarts the live flow onto the new epoch.
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        secondEntered.await()
+
+        releaseSecond.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settled = liveEmissions.last { !it.isRevalidating }
+        assertNull(settled.lastFailure, "Post-clear observeCachedResource must not fail with superseded")
+        assertEquals(listOf(freshLibrary), settled.value)
+
+        // Release pre-clear fetch after post-clear commit; stale result must not overwrite fresh cache.
+        releaseFirst.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(token))
+        liveJob.cancel()
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightObserveGenresProducesFreshRequestWithoutSupersededFailure() = runTest {
+        val oldToken = "secret-observe-genres-old"
+        val newToken = "secret-observe-genres-new"
+        val query = GenreQuery(serverId = serverId, libraryId = LibraryId("lib-1"))
+        val oldEntered = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val newEntered = CompletableDeferred<Unit>()
+        val releaseNew = CompletableDeferred<Unit>()
+        var oldCalls = 0
+        var newCalls = 0
+        val staleGenre = Genre(GenreId("g-stale"), serverId, query.libraryId, "Stale Genre", emptyList())
+        val freshGenre = Genre(GenreId("g-fresh"), serverId, query.libraryId, "Fresh Genre", emptyList())
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun genres(
+                session: DatasourceAuthSession,
+                query: GenreQuery,
+            ): DatasourceResult<List<Genre>> = when (session.accessToken) {
+                oldToken -> {
+                    oldCalls += 1
+                    oldEntered.complete(Unit)
+                    releaseOld.await()
+                    DatasourceResult.Success(listOf(staleGenre))
+                }
+                newToken -> {
+                    newCalls += 1
+                    newEntered.complete(Unit)
+                    releaseNew.await()
+                    DatasourceResult.Success(listOf(freshGenre))
+                }
+                else -> error("Unexpected token: ${session.accessToken}")
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = oldToken)
+
+        val oldEmissions = mutableListOf<Resource<List<Genre>>>()
+        val oldJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeGenres(query).collect { oldEmissions += it }
+        }
+        oldEntered.await()
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-2", token = newToken)
+
+        val newEmissions = mutableListOf<Resource<List<Genre>>>()
+        val newJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeGenres(query).collect { newEmissions += it }
+        }
+        newEntered.await()
+
+        releaseNew.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settledNew = newEmissions.last { !it.isRevalidating }
+        assertNull(settledNew.lastFailure, "New session observeGenres must not receive a superseded failure")
+        assertEquals(listOf(freshGenre), settledNew.value)
+
+        releaseOld.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(1, oldCalls)
+        assertEquals(1, newCalls)
+        assertEquals(
+            listOf(freshGenre),
+            fixture.repository.observeGenres(query.copy(cachePolicy = CachePolicy.CacheOnly)).first().value,
+        )
+        assertRedactedCoordinatorEvents(events, listOf(oldToken, newToken))
+        oldJob.cancel()
+        newJob.cancel()
+    }
+
+    @Test
+    fun cacheClearDuringInFlightObserveGenresIsolatesByWriteEpoch() = runTest {
+        val token = "secret-observe-genres-clear"
+        val query = GenreQuery(serverId = serverId, libraryId = LibraryId("lib-1"))
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val staleGenre = Genre(GenreId("g-pre-clear"), serverId, query.libraryId, "Pre-clear Genre", emptyList())
+        val freshGenre = Genre(GenreId("g-post-clear"), serverId, query.libraryId, "Post-clear Genre", emptyList())
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun genres(
+                session: DatasourceAuthSession,
+                query: GenreQuery,
+            ): DatasourceResult<List<Genre>> = when (++calls) {
+                1 -> {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(listOf(staleGenre))
+                }
+                else -> {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(listOf(freshGenre))
+                }
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = token)
+
+        val liveEmissions = mutableListOf<Resource<List<Genre>>>()
+        val liveJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeGenres(query).collect { liveEmissions += it }
+        }
+        firstEntered.await()
+
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        secondEntered.await()
+
+        releaseSecond.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settled = liveEmissions.last { !it.isRevalidating }
+        assertNull(settled.lastFailure, "Post-clear observeGenres must not fail with superseded")
+        assertEquals(listOf(freshGenre), settled.value)
+
+        releaseFirst.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(freshGenre),
+            fixture.repository.observeGenres(query.copy(cachePolicy = CachePolicy.CacheOnly)).first().value,
+        )
+        assertRedactedCoordinatorEvents(events, listOf(token))
+        liveJob.cancel()
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightCachedLoadProducesFreshRequestWithoutSupersededFailure() = runTest {
+        val oldToken = "secret-cached-load-old"
+        val newToken = "secret-cached-load-new"
+        val oldEntered = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val newEntered = CompletableDeferred<Unit>()
+        val releaseNew = CompletableDeferred<Unit>()
+        var oldCalls = 0
+        var newCalls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-load-stale"), serverId = serverId, name = "Stale Load")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-load-fresh"), serverId = serverId, name = "Fresh Load")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (session.accessToken) {
+                oldToken -> {
+                    oldCalls += 1
+                    oldEntered.complete(Unit)
+                    releaseOld.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                newToken -> {
+                    newCalls += 1
+                    newEntered.complete(Unit)
+                    releaseNew.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+                else -> error("Unexpected token: ${session.accessToken}")
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = oldToken)
+
+        val oldLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        oldEntered.await()
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-2", token = newToken)
+
+        val newLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        newEntered.await()
+
+        releaseNew.complete(Unit)
+        assertEquals(listOf(freshLibrary), assertSuccess(newLoad.await()))
+
+        releaseOld.complete(Unit)
+        val oldError = assertIs<DomainError.ExternalFailure>(assertFailure(oldLoad.await()))
+        assertTrue(oldError.superseded, "Stale pre-relogin cachedLoad commit must be rejected as superseded")
+
+        assertEquals(1, oldCalls)
+        assertEquals(1, newCalls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(oldToken, newToken))
+    }
+
+    @Test
+    fun cacheClearDuringInFlightCachedLoadIsolatesByWriteEpoch() = runTest {
+        val token = "secret-cached-load-clear"
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-load-pre-clear"), serverId = serverId, name = "Pre-clear Load")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-load-post-clear"), serverId = serverId, name = "Post-clear Load")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (++calls) {
+                1 -> {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                else -> {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = token)
+
+        val preClearLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        firstEntered.await()
+
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+
+        val postClearLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        secondEntered.await()
+
+        releaseSecond.complete(Unit)
+        assertEquals(listOf(freshLibrary), assertSuccess(postClearLoad.await()))
+
+        releaseFirst.complete(Unit)
+        val preClearError = assertIs<DomainError.ExternalFailure>(assertFailure(preClearLoad.await()))
+        assertTrue(preClearError.superseded, "Pre-clear cachedLoad commit must be rejected as superseded")
+
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(token))
+    }
+
+    private fun assertRedactedCoordinatorEvents(
+        events: List<CacheCoordinationEvent>,
+        secrets: List<String>,
+    ) {
+        assertTrue(events.isNotEmpty(), "Expected coordinator events to be recorded")
+        events.forEach { event ->
+            val text = event.identity.toString()
+            secrets.forEach { secret ->
+                assertFalse(text.contains(secret), "CacheIdentity.toString() must redact secret: $text")
+            }
+            assertFalse(text.contains("WriteEpoch("), "CacheIdentity.toString() must redact WriteEpoch: $text")
+            assertFalse(text.contains("ReadGeneration("), "CacheIdentity.toString() must redact ReadGeneration: $text")
+            assertFalse(text.contains("java.lang.Object@"), "CacheIdentity.toString() must not expose epoch hash: $text")
+            assertTrue(text.contains("SessionCoordinationKey(redacted)"), "Expected redacted sessionScope: $text")
+            assertTrue(text.contains("WriteEpochCoordinationKey(redacted)"), "Expected redacted writeEpoch: $text")
+        }
     }
 }
 

@@ -223,12 +223,19 @@ internal data class CacheIdentity(
     val userId: String,
     val kind: String,
     val cacheKey: String,
-    val sessionScope: SessionCoordinationKey? = null,
-    val writeEpoch: WriteEpochCoordinationKey? = null,
+    val sessionScope: SessionCoordinationKey,
+    val writeEpoch: WriteEpochCoordinationKey?,
 )
 
+internal fun stableCacheLogId(
+    serverId: String,
+    userId: String,
+    kind: String,
+    cacheKey: String,
+): String = listOf(serverId, userId, kind, cacheKey).joinToString("\u001F").hashCode().toUInt().toString(16)
+
 internal fun CacheIdentity.stableLogId(): String =
-    listOf(serverId, userId, kind, cacheKey).joinToString("\u001F").hashCode().toUInt().toString(16)
+    stableCacheLogId(serverId, userId, kind, cacheKey)
 
 internal enum class CacheRefreshIntent {
     DefaultMiss,
