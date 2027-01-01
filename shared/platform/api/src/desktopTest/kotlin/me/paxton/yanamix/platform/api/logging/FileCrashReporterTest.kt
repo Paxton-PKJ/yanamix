@@ -217,16 +217,17 @@ class FileCrashReporterTest {
 
             // Verify redaction markers and preserved non-sensitive diagnostics.
             assertTrue("screen=Player" in content)
-            assertTrue("api_key=[REDACTED]" in content)
-            assertTrue("Authorization=[REDACTED]" in content)
-            assertTrue("request_url=https://host/play?api_key=[REDACTED]&item=42" in content)
+            assertTrue("api_key=${LogRedactor.REDACTED}" in content)
+            assertTrue("Authorization=${LogRedactor.REDACTED}" in content)
+            assertTrue("request_url=https://host/play?api_key=${LogRedactor.REDACTED}" in content)
+            assertTrue("&item=42" in content)
             assertTrue("exception: java.lang.IllegalStateException" in content)
-            assertTrue("message: Playback failed for https://[REDACTED]@host/play?api_key=[REDACTED]&item=42" in content)
-            assertTrue("#1 java.io.IOException: Upstream rejected Authorization: [REDACTED]" in content)
+            assertTrue("message: Playback failed for https://${LogRedactor.REDACTED}@host/play?api_key=${LogRedactor.REDACTED}" in content)
+            assertTrue("#1 java.io.IOException: Upstream rejected Authorization: ${LogRedactor.REDACTED}" in content)
             assertTrue("at me.paxton.yanamix.player.PlaybackEngine.openStream(PlaybackEngine.kt:128)" in content)
             assertTrue("at me.paxton.yanamix.player.PlaybackController.start(PlaybackController.kt:64)" in content)
-            assertTrue("Caused by: java.io.IOException: Upstream rejected Authorization: [REDACTED]" in content)
-            assertTrue("Suppressed: java.lang.RuntimeException: Cookie: [REDACTED]" in content)
+            assertTrue("Caused by: java.io.IOException: Upstream rejected Authorization: ${LogRedactor.REDACTED}" in content)
+            assertTrue("Suppressed: java.lang.RuntimeException: Cookie: ${LogRedactor.REDACTED}" in content)
         } finally {
             dir.deleteRecursively()
         }

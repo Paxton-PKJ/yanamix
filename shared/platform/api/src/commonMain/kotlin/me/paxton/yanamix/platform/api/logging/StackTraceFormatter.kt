@@ -34,18 +34,20 @@ object StackTraceFormatter {
         throwable: Throwable,
         maxLines: Int = DEFAULT_LOG_MAX_LINES,
         maxChars: Int = DEFAULT_LOG_MAX_CHARS,
+        alreadyRedacted: Boolean = false,
     ): String {
         require(maxLines > 0) { "maxLines must be > 0, was $maxLines" }
         require(maxChars > 0) { "maxChars must be > 0, was $maxChars" }
 
+        val target = if (alreadyRedacted) throwable else LogRedactor.redactThrowable(throwable)
         val raw = runCatching {
             val writer = StringWriter()
             PrintWriter(writer).use { printWriter ->
-                throwable.printStackTrace(printWriter)
+                target.printStackTrace(printWriter)
             }
             writer.toString()
         }.getOrElse {
-            "${throwable::class.qualifiedName ?: throwable::class.simpleName ?: "Throwable"}: ${throwable.message.orEmpty()}"
+            "${target::class.qualifiedName ?: target::class.simpleName ?: "Throwable"}: ${target.message.orEmpty()}"
         }
 
         val sanitized = CrashDiagnosticSanitizer.sanitizeText(raw)

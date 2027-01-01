@@ -55,6 +55,7 @@ import me.paxton.yanamix.diagnostics.StallTraceContext
 import me.paxton.yanamix.diagnostics.StallTraceKind
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.PlatformLogResources
 import me.paxton.yanamix.platform.api.logging.installUncaughtExceptionHandler
 import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
@@ -195,7 +196,7 @@ private fun launchDesktopApp(
         loggerProvider = { appLoggerRef.get() },
         crashReporterProvider = { crashReporterRef.get() },
     )
-    val mpvLogStore = MpvLogStore(scope = processScope)
+    val mpvLogStore = MpvLogStore(scope = processScope, redactor = LogRedactor::redact)
     val container = try {
         createYanamixApplication(
             platformModule = desktopPlatformModule(),
@@ -519,8 +520,9 @@ internal fun createDesktopProcessScope(
 }
 
 private fun reportDesktopProcessScopeFailureToStderr(failure: Throwable) {
+    val redacted = LogRedactor.redactThrowable(failure)
     System.err.println(
-        "[DesktopProcessScope] Uncaught failure in desktop process scope: ${failure::class.simpleName}: ${failure.message}",
+        "[DesktopProcessScope] Uncaught failure in desktop process scope: ${failure::class.simpleName}: ${redacted.message}",
     )
-    failure.printStackTrace(System.err)
+    redacted.printStackTrace(System.err)
 }

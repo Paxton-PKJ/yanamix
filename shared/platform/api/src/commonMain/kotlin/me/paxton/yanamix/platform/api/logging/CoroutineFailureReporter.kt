@@ -61,8 +61,8 @@ fun reportUncaughtCoroutineFailure(
 }
 
 private fun reportCoroutineFailureToStderr(message: String, cause: Throwable) {
-    val sanitizedMessage = CrashDiagnosticSanitizer.sanitizeText(message)
-    val sanitizedCauseMessage = cause.message?.let(CrashDiagnosticSanitizer::sanitizeText)
+    val sanitizedMessage = CrashDiagnosticSanitizer.sanitizeText(LogRedactor.redact(message))
+    val sanitizedCauseMessage = cause.message?.let { CrashDiagnosticSanitizer.sanitizeText(LogRedactor.redact(it)) }
     System.err.println("[CoroutineFailure] $sanitizedMessage: ${cause::class.simpleName}: $sanitizedCauseMessage")
     System.err.println(
         StackTraceFormatter.formatBounded(

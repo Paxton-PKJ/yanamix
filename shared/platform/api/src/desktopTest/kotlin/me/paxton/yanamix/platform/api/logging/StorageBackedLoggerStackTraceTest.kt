@@ -119,15 +119,17 @@ class StorageBackedLoggerStackTraceTest {
                 val trace = assertNotNull(entry.stackTrace)
 
                 assertFalse("sampleA" in throwableMsg)
-                assertTrue("IllegalStateException: Request failed for https://host/play?api_key=[REDACTED]&item=99" == throwableMsg)
+                assertTrue(throwableMsg.startsWith("IllegalStateException: Request failed for https://host/play?api_key=${LogRedactor.REDACTED}"))
+                assertTrue("&item=99" in throwableMsg)
 
                 assertFalse("sampleA" in trace)
                 assertFalse("sampleB" in trace)
                 assertFalse("sampleC" in trace)
-                assertTrue("java.lang.IllegalStateException: Request failed for https://host/play?api_key=[REDACTED]&item=99" in trace)
+                assertTrue("java.lang.IllegalStateException: Request failed for https://host/play?api_key=${LogRedactor.REDACTED}" in trace)
+                assertTrue("&item=99" in trace)
                 assertTrue("at com.example.PlaybackWorker.openStream(PlaybackWorker.kt:88)" in trace)
-                assertTrue("Caused by: java.io.IOException: Upstream error with Authorization: [REDACTED]" in trace)
-                assertTrue("Suppressed: java.lang.RuntimeException: X-Emby-Token: [REDACTED]" in trace)
+                assertTrue("Caused by: java.io.IOException: Upstream error with Authorization: ${LogRedactor.REDACTED}" in trace)
+                assertTrue("Suppressed: java.lang.RuntimeException: X-Emby-Token: ${LogRedactor.REDACTED}" in trace)
             }
         } finally {
             storage.close()

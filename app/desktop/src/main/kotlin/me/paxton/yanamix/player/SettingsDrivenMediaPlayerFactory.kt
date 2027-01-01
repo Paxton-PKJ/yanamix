@@ -11,6 +11,7 @@ import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
@@ -121,7 +122,7 @@ internal fun settingsDrivenMediaPlayerModule(
                 message = message,
                 cause = cause,
                 domain = LogDomain.Playback,
-                fallback = { msg, _ -> System.err.println("[Yanamix mediamp][error] $msg") },
+                fallback = { msg, _ -> System.err.println("[Yanamix mediamp][error] ${LogRedactor.redact(msg)}") },
             )
         }
         val resolvedFactoryFor = mediampFactoryFor ?: { cache, engine, flow, sink, volume ->
@@ -132,6 +133,7 @@ internal fun settingsDrivenMediaPlayerModule(
                 logSink = sink,
                 initialVolumeState = volume,
                 onBackgroundFailure = backgroundFailureHandler,
+                logRedactor = LogRedactor::redact,
             )
         }
         SettingsDrivenMediaPlayerFactory(
