@@ -65,7 +65,6 @@ fun ServerLoginDialog(
     var serverAddressTouched by remember { mutableStateOf(false) }
     var serverPortTouched by remember { mutableStateOf(false) }
     var usernameTouched by remember { mutableStateOf(false) }
-    var passwordTouched by remember { mutableStateOf(false) }
     var submitAttempted by remember { mutableStateOf(false) }
     val initialAlternateLineDrafts = remember(initialAlternateLines) {
         initialAlternateLines.mapIndexed { index, line ->
@@ -88,7 +87,6 @@ fun ServerLoginDialog(
         serverAddress.isBlank() ||
             serverPort.isBlank() ||
             username.isBlank() ||
-            password.isBlank() ||
             alternateLines.any { it.hasMissingRequiredFields() }
 
     YanamixDialog(
@@ -209,14 +207,13 @@ fun ServerLoginDialog(
                     submitAttempted = submitAttempted,
                     modifier = Modifier.weight(1f),
                 )
-                RequiredServerTextField(
+                YanamixTextField(
                     value = password,
                     onValueChange = { password = it },
                     label = appStringResource(AppStrings.server_login_password_label),
-                    touched = passwordTouched,
-                    onBlur = { passwordTouched = true },
-                    submitAttempted = submitAttempted,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).lockGrownHeight(),
+                    // 与同行 RequiredServerTextField（用户名）保留相同的单行 supportingText 槽位，保持底边对齐且不暴露错误语义。
+                    supportingText = " ",
                     visualTransformation = PasswordVisualTransformation(),
                 )
             }
