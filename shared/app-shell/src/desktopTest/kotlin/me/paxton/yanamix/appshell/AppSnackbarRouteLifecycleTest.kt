@@ -217,6 +217,7 @@ class AppSnackbarRouteLifecycleTest {
                             logStorage = logStorage,
                             mpvLogStore = null,
                             detachedWindowRenderer = renderer,
+                            onFailure = { _, _ -> },
                         )
                         SideEffect { detachedState.detachedState.value = true }
 
