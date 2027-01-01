@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.danmaku
 
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
+import me.paxton.yanamix.data.DataResources
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -21,6 +22,7 @@ val danmakuModule get() = module {
             providers = getAll<DanmakuProvider>(),
             settingsRepository = get(),
             logger = getOrNull(),
+            fetchScope = getOrNull<DataResources>()?.scope,
         )
     } bind DanmakuUseCase::class
 }
