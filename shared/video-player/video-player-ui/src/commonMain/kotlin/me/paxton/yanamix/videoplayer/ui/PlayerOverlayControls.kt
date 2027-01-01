@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,11 +29,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -48,6 +56,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+
+internal const val PlayerCommandErrorLiveRegionTag = "player-command-error-live-region"
 
 private enum class PlayerOptionMenu {
     Source,
@@ -100,6 +110,9 @@ internal fun PlayerOverlayControls(
     // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
+    playPauseFocusRequester: FocusRequester? = null,
+    menuDismissSignal: Int = 0,
+    onFocusActivity: () -> Unit = {},
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -121,14 +134,23 @@ internal fun PlayerOverlayControls(
             contentColor = contentColor,
             seekPreviewImageUrl = seekPreviewImageUrl,
             showSeekPreviewThumbnails = showSeekPreviewThumbnails,
+            onInteraction = onFocusActivity,
         )
-        if (commandError != null) {
-            Spacer(modifier = Modifier.height(spacingS))
-            Text(
-                text = commandError.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = errorColor,
-            )
+        Box(
+            modifier = Modifier
+                .testTag(PlayerCommandErrorLiveRegionTag)
+                .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+        ) {
+            if (commandError != null) {
+                Column {
+                    Spacer(modifier = Modifier.height(spacingS))
+                    Text(
+                        text = commandError.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = errorColor,
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(spacingM))
         PlayerControlRow(
@@ -159,6 +181,9 @@ internal fun PlayerOverlayControls(
             danmakuIconState = danmakuIconState,
             videoEnhancementMode = videoEnhancementMode,
             onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
+            playPauseFocusRequester = playPauseFocusRequester,
+            menuDismissSignal = menuDismissSignal,
+            onFocusActivity = onFocusActivity,
         )
     }
 }
@@ -192,6 +217,9 @@ private fun PlayerControlRow(
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
     videoEnhancementMode: VideoEnhancementMode? = null,
     onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
+    playPauseFocusRequester: FocusRequester? = null,
+    menuDismissSignal: Int = 0,
+    onFocusActivity: () -> Unit = {},
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -202,6 +230,17 @@ private fun PlayerControlRow(
     fun setExpandedMenu(menu: PlayerOptionMenu, expanded: Boolean) {
         expandedMenu = if (expanded) menu else null
         onMenuExpandedChange(expandedMenu != null)
+    }
+    LaunchedEffect(menuDismissSignal) {
+        if (menuDismissSignal > 0 && expandedMenu != null) {
+            expandedMenu = null
+            onMenuExpandedChange(false)
+        }
+    }
+    val focusActivityModifier = Modifier.onFocusChanged { focusState ->
+        if (focusState.isFocused) {
+            onFocusActivity()
+        }
     }
 
     Row(
@@ -217,6 +256,7 @@ private fun PlayerControlRow(
                     icon = Icons.Filled.SkipPrevious,
                     label = strings.previousEpisode,
                     contentColor = contentColor,
+                    modifier = focusActivityModifier,
                     enabled = onPlayPrevious != null,
                     onClick = { onPlayPrevious?.invoke() },
                 )
@@ -226,6 +266,15 @@ private fun PlayerControlRow(
                 icon = if (showsPauseAction) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 label = if (showsPauseAction) strings.pause else strings.play,
                 contentColor = contentColor,
+                modifier = Modifier
+                    .then(
+                        if (playPauseFocusRequester != null) {
+                            Modifier.focusRequester(playPauseFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .then(focusActivityModifier),
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
             )
@@ -234,6 +283,7 @@ private fun PlayerControlRow(
                     icon = Icons.Filled.SkipNext,
                     label = strings.nextEpisode,
                     contentColor = contentColor,
+                    modifier = focusActivityModifier,
                     enabled = onPlayNext != null,
                     onClick = { onPlayNext?.invoke() },
                 )
@@ -338,6 +388,7 @@ private fun PlayerControlRow(
                     icon = Icons.Filled.QueryStats,
                     label = strings.statsOverlay,
                     contentColor = contentColor,
+                    modifier = focusActivityModifier,
                     onClick = onToggleStats,
                 )
             }
@@ -346,6 +397,7 @@ private fun PlayerControlRow(
                     icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                     label = if (isFullscreen) strings.exitFullscreen else strings.fullscreen,
                     contentColor = contentColor,
+                    modifier = focusActivityModifier,
                     onClick = onToggleFullscreen,
                 )
             }

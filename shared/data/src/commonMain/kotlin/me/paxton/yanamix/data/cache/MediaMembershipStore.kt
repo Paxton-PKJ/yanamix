@@ -4,6 +4,7 @@ import kotlin.time.Instant
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.WatchStatus
 
 /**
@@ -22,6 +23,11 @@ data class MediaMembershipState(
 
 @JvmInline
 value class MembershipSyncWatermark(val value: Instant)
+
+internal enum class MembershipListKind {
+    Favorites,
+    WatchHistory,
+}
 
 internal enum class LocalMembershipAdmission {
     Added,
@@ -46,16 +52,16 @@ class MediaMembershipStore(
      * `MissingLibrary`/`CorruptSeriesContext`/`AmbiguousLibrary` 三种失败与
      * `cachedSeriesLibraryId` 归属回退（P5k 方案 A）随库维度一并删除。
      *
-     * P5p.5b（ADR-0069 §4.5 v1.34）：`Miss` 分支在 [materializeEpisodeSummary] 钩子非空时先
-     * 尝试**从已缓存剧集详情派生集摘要**（服务器给过的数据，非伪造）——派生成功即入成员表并
-     * 返回 [LocalMembershipAdmission.AddedFromSeriesDetail]；钩子为空（替身/未注册）或派生
-     * 不到任何详情时保持 [LocalMembershipAdmission.MissingSummary]。钩子在调用方
-     * （`PendingOperationStore.enqueue`）的同一事务内执行。
+     * P5p.5b（ADR-0069 §4.5 v1.34）：`Miss` 分支在 [materializeDetailSummary] 钩子非空时先
+     * 尝试**从已缓存详情（Self / Season / Episode）派生摘要**（服务器给过的数据，非伪造）——
+     * 派生成功即入成员表并返回 [LocalMembershipAdmission.AddedFromSeriesDetail]；钩子为空
+     * （替身/未注册）或派生不到任何有效详情时保持 [LocalMembershipAdmission.MissingSummary]。
+     * 钩子在调用方（`PendingOperationStore.enqueue`）的同一事务内执行。
      */
     internal fun admitLocalMember(
         scope: CacheScope,
         mediaId: MediaId,
-        materializeEpisodeSummary: ((CacheScope, MediaId) -> Boolean)? = null,
+        materializeDetailSummary: ((CacheScope, MediaId) -> Boolean)? = null,
     ): LocalMembershipAdmission =
         when (val read = cache.readMediaSummary(scope, mediaId)) {
             is CacheRead.Hit -> {
@@ -65,7 +71,7 @@ class MediaMembershipStore(
                 LocalMembershipAdmission.Added
             }
             CacheRead.Miss -> {
-                if (materializeEpisodeSummary != null && materializeEpisodeSummary(scope, mediaId)) {
+                if (materializeDetailSummary != null && materializeDetailSummary(scope, mediaId)) {
                     cache.cachedMediaLibraryMembershipQueries.insertOrReplaceLocal(
                         scope.serverId.value, scope.userId.value, mediaId.value,
                     )
@@ -181,6 +187,112 @@ class MediaMembershipStore(
                 media_id = batch,
             )
         }
+    }
+
+    /**
+     * 单列表刷新对账：必须在调用方已开启的刷新写入事务内、且在返回条目的摘要与用户态落库之后调用。
+     *
+     * 1. 将本次服务器返回的媒体条目准入 [CachedMediaLibraryMembership]（`insertOrIgnore`），
+     *    并按 [MediaSummaryBatchSize] 分批释放已被服务器观察到的本机所有权（`local_intent = 0`）。
+     * 2. 当 [reconcileAbsent] 为 true（完整无作用域清单）时：
+     *    - 按 [kind] 与 [mediaTypes]（非空时按 `CachedMediaItem.type` 过滤）选出
+     *      `cached_at_epoch_ms < responseReceivedAtEpochMs` 的过期 committed 行，减去本次返回集后
+     *      按 [MediaSummaryBatchSize] 分批清零对应状态列。
+     *    - 仅对本次被清零的条目中满足 `local_intent = 0`、既不再收藏也不再续播且无活跃
+     *      `PendingOperation` 的远端成员执行退休删除。
+     *    - 若当前作用域成员投影已初始化（`watermark_epoch_ms IS NOT NULL`），单调推进
+     *      `CachedMediaSyncWatermark.last_refresh_epoch_ms`；绝不初始化未就绪作用域。
+     */
+    internal fun reconcileSingleListRefresh(
+        scope: CacheScope,
+        kind: MembershipListKind,
+        returnedMediaIds: List<MediaId>,
+        reconcileAbsent: Boolean,
+        mediaTypes: Set<MediaType>,
+        responseReceivedAtEpochMs: Long,
+    ) {
+        val distinctReturnedIds = returnedMediaIds.map(MediaId::value).distinct()
+        distinctReturnedIds.forEach { mediaId ->
+            cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                media_id = mediaId,
+            )
+        }
+        distinctReturnedIds.chunked(MediaSummaryBatchSize).forEach { batch ->
+            cache.cachedMediaLibraryMembershipQueries.releaseLocallyOwnedByMediaIds(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                media_id = batch,
+            )
+        }
+        if (!reconcileAbsent) return
+        val returnedIdSet = distinctReturnedIds.toSet()
+        val mediaTypeNames = mediaTypes.map(MediaType::name)
+        val staleIds = when (kind) {
+            MembershipListKind.Favorites -> {
+                val candidates = if (mediaTypeNames.isEmpty()) {
+                    cache.cachedMediaUserStateQueries.selectFavoriteIdsForReconciliation(
+                        serverId = scope.serverId.value,
+                        userId = scope.userId.value,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    ).executeAsList()
+                } else {
+                    cache.cachedMediaUserStateQueries.selectFavoriteIdsForReconciliationByMediaTypes(
+                        serverId = scope.serverId.value,
+                        userId = scope.userId.value,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        mediaTypes = mediaTypeNames,
+                    ).executeAsList()
+                }
+                val diff = candidates.toSet() - returnedIdSet
+                diff.chunked(MediaSummaryBatchSize).forEach { batch ->
+                    cache.cachedMediaUserStateQueries.clearFavoriteByMediaIds(
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        media_id = batch,
+                    )
+                }
+                diff
+            }
+            MembershipListKind.WatchHistory -> {
+                val candidates = if (mediaTypeNames.isEmpty()) {
+                    cache.cachedMediaUserStateQueries.selectResumableIdsForReconciliation(
+                        serverId = scope.serverId.value,
+                        userId = scope.userId.value,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    ).executeAsList()
+                } else {
+                    cache.cachedMediaUserStateQueries.selectResumableIdsForReconciliationByMediaTypes(
+                        serverId = scope.serverId.value,
+                        userId = scope.userId.value,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        mediaTypes = mediaTypeNames,
+                    ).executeAsList()
+                }
+                val diff = candidates.toSet() - returnedIdSet
+                diff.chunked(MediaSummaryBatchSize).forEach { batch ->
+                    cache.cachedMediaUserStateQueries.clearResumePositionByMediaIds(
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        media_id = batch,
+                    )
+                }
+                diff
+            }
+        }
+        staleIds.chunked(MediaSummaryBatchSize).forEach { batch ->
+            cache.cachedMediaLibraryMembershipQueries.deleteInactiveRemoteByMediaIds(
+                serverId = scope.serverId.value,
+                userId = scope.userId.value,
+                mediaIds = batch,
+            )
+        }
+        cache.cachedMediaSyncWatermarkQueries.updateLastRefreshIfInitialized(
+            lastRefreshEpochMs = responseReceivedAtEpochMs,
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+        )
     }
 
     fun allMediaIds(serverId: ServerId, userId: UserId): List<MediaId> =

@@ -326,3 +326,10 @@ compose.desktop {
         }
     }
 }
+
+// Linux Debian 包声明系统 libmpv 依赖（不捆绑 GPL-3.0 聚合 mediamp-mpv-runtime，由系统包管理器提供）。
+tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
+    if (targetFormat == TargetFormat.Deb) {
+        freeArgs.addAll("--linux-package-deps", "libmpv2 | libmpv1")
+    }
+}

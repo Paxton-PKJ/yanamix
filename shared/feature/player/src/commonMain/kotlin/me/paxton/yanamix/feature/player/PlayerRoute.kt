@@ -62,6 +62,8 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.state.toUiText
@@ -927,7 +929,9 @@ private fun PlayerScreenshotNotice(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium,
                 // fill=false：允许在极窄宽度下收缩到内容以下换行，同时为右侧关闭按钮保留布局空间。
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .statusLiveRegion(StatusLiveRegionRole.Status),
             )
             IconButton(onClick = onDismiss) {
                 Icon(

@@ -60,6 +60,8 @@ import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationRecord
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -369,7 +371,7 @@ private fun DetailsContent(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
-                    modifier = horizontal,
+                    modifier = horizontal.statusLiveRegion(StatusLiveRegionRole.Status),
                 )
             }
 
@@ -389,7 +391,7 @@ private fun DetailsContent(
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
-                    modifier = horizontal,
+                    modifier = horizontal.statusLiveRegion(StatusLiveRegionRole.Status),
                 )
             }
 
@@ -403,6 +405,7 @@ private fun DetailsContent(
                             whenForegroundLight = Color(0xFFFFB4AB),
                             whenForegroundDark = Color(0xFFB3261E),
                         ),
+                        modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                         Button(onClick = { onRetryFailed(operation.id) }) {

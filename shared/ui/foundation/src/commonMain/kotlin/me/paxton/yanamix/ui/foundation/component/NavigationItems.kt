@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -179,7 +181,9 @@ internal fun BadgedNavigationIcon(
                 Badge(
                     containerColor = containerColor,
                     contentColor = contentColor,
-                    modifier = Modifier.testTag("$tagPrefix-${badge.severity.name}"),
+                    modifier = Modifier
+                        .testTag("$tagPrefix-${badge.severity.name}")
+                        .statusLiveRegion(StatusLiveRegionRole.Status),
                 ) {
                     Text(text = badge.count.toString())
                 }

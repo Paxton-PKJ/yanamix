@@ -15,13 +15,20 @@ import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.feature.synccenter.SyncCenterContent
 import me.paxton.yanamix.feature.synccenter.SyncCenterStateHolder
 import kotlinx.coroutines.CoroutineScope
+import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
+import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.component.YanamixSideSheet
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import androidx.compose.runtime.State
 import androidx.compose.runtime.MutableState
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.testTag
+
+internal const val AppSyncStatusLiveRegionTag = "app-sync-status-live-region"
 
 internal class AppSyncQueue(
     val blockedSyncServers: Set<String>,
@@ -118,6 +125,19 @@ internal fun ObserveAppSyncFeedback(
             )
         }
     }
+
+    // Non-snackbar sync queue badge status (e.g. pending/retrying count changes):
+    // announced politely via a mounted debounced live region without altering snackbar queuing.
+    val syncStatusAnnouncement = syncShellUiState?.badge?.takeIf { it.count > 0 }?.let { badge ->
+        "${strings.sync}: ${badge.count}"
+    }
+    DebouncedStatusRegion(
+        message = syncStatusAnnouncement,
+        role = StatusLiveRegionRole.Status,
+        debounceMillis = DefaultStatusDebounceMillis,
+        clearImmediatelyOnNull = true,
+        modifier = Modifier.testTag(AppSyncStatusLiveRegionTag),
+    )
 }
 
 @Composable
