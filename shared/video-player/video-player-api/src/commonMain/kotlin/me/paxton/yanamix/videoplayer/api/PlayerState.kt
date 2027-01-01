@@ -16,14 +16,15 @@ enum class PlayerState {
 }
 
 /**
- * 播放器本地可**直接 Seek** 的一段缓存区间（绝对播放时刻）。
+ * 播放器本地已缓存的一段播放区间（绝对播放时刻）。
  *
- * 语义严格对应 mpv `demuxer-cache-state/seekable-ranges` 的一项：mpv 文档明确该属性表示
- * 「the buffered data that can actually be used for cached seeking」，即拖到该区间内不会
- * 重新下载。区间可以有多段且不连续（跳着看会留下多个缓存孤岛），顺序任意、短暂可重叠。
- *
- * 刻意不用 `demuxer-cache-time`：那是 mpv 文档所称的 "guessed buffering amount"（猜测值），
- * 通常大于真正可 seek 的末端，拿它画缓冲条会承诺一段实际拖过去仍要重新拉流的区间。
+ * 不同后端按各自引擎可证明的真实缓存范围上报：
+ * - **全量可 Seek 后端（mpv / Desktop）**：对应 `demuxer-cache-state/seekable-ranges` 的一项，
+ *   表示「the buffered data that can actually be used for cached seeking」，区间可以有多段且不连续
+ *   （跳着看会留下多个缓存孤岛），顺序任意、短暂可重叠。刻意不用 `demuxer-cache-time`（猜测值）。
+ * - **前向缓冲后端（Media3 / ExoPlayer / Android）**：仅上报当前播放位置向前已缓冲的活动区间
+ *   （`currentPosition..bufferedPosition`，且仅在 `bufferedPosition > currentPosition` 时上报），
+ *   绝不虚报播放头之后可能已被驱逐的历史分段。
  */
 data class CachedRange(
     val start: Duration,
@@ -32,7 +33,8 @@ data class CachedRange(
 
 data class PlayerBufferingState(
     val isBuffering: Boolean,
-    // 本地可直接 Seek 的缓存区间（多段、可不连续）。null＝该端未上报该指标（未接入 / 本地文件），
+    // 本地已缓存区间：mpv 端为多段可不连续的 seekable-ranges；前向缓冲端（Media3）为播放头前的单段前向区间。
+    // null＝该端未上报该指标（未接入 / 本地文件 / 空闲、装载中、停播或无有效前向缓冲），
     // 显示侧据此不画缓存段，不臆造空列表——「没有缓存」与「不知道有没有缓存」是两回事。
     // 见 ADR-0037 的能力缺席即隐藏口径。
     val cachedRanges: List<CachedRange>? = null,

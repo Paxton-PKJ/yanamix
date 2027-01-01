@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -47,6 +48,7 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.GenreQuery
@@ -108,6 +110,7 @@ internal class MediaCacheSnapshots(
             mapper = ::CachedLibrarySnapshotRow,
         ).asFlow()
             .mapToList(storageContext)
+            .distinctUntilChanged()
             .map { rows -> readCachedLibraries(rows, scope) }
 
     private fun readCachedLibraries(
@@ -168,11 +171,18 @@ internal class MediaCacheSnapshots(
             serverId = scope.serverId.value,
             userId = scope.userId.value,
         )
-        // readCachedItems 经有效用户态查询叠加 PendingOperation，但快照查询本身不依赖该表：离线收藏/已看
-        // 只入队时不会重发，列表停在旧状态。这里只为登记 PendingOperation 表依赖订阅一个仅依赖该表的查询
-        // （asFlow 不执行它），表变化时重发快照；不用 selectEffectiveUserStates，以免用户态写入触发两次重读。
-        val pendingQueue = cache.pendingOperationQueries.countPending()
-        return combine(snapshot.asFlow(), pendingQueue.asFlow()) { query, _ -> query }
+        // 快照查询本身只依赖 CacheMetadata / CachedQueryResult / CachedMediaItem，不再为通知去
+        // LEFT JOIN 图片与用户态表。这里用两个与快照表集互不相交、且 asFlow() 不会实际执行的触发查询
+        // 分别登记 CachedMediaImage 和 (CachedMediaUserState, PendingOperation) 的表依赖；
+        // conflate() 在多表同一事务提交时合并并发调度器上的紧邻信号，避免重复重读快照。
+        val images = cache.cachedMediaImageQueries.countAll()
+        val effectiveUserStates = cache.cachedMediaUserStateQueries.selectEffectiveUserStates(
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+            mediaIds = emptyList(),
+        )
+        return combine(snapshot.asFlow(), images.asFlow(), effectiveUserStates.asFlow()) { query, _, _ -> query }
+            .conflate()
             .mapToList(storageContext)
             .map { rows -> readCachedItems(rows, scope, cacheKey) }
     }
@@ -426,38 +436,46 @@ internal class MediaCacheSnapshots(
     }
 
     private fun selectNextEpisodes(allItems: List<MediaItem>): Set<MediaItem> {
-        val maxWatchedEpisodeBySeries = HashMap<MediaRef, Int>()
-        val unwatchedCandidatesBySeries = HashMap<MediaRef, MutableList<MediaItem>>()
+        val maxWatchedBySeries = HashMap<MediaRef, EpisodeOrderKey>()
+        val unwatchedCandidatesBySeries = HashMap<MediaRef, MutableList<Pair<MediaItem, EpisodeOrderKey>>>()
         for (item in allItems) {
+            if (item.type != MediaType.Episode) continue
             val seriesRef = item.seriesRef ?: continue
+            val seasonNumber = item.seasonNumber
+            if (seasonNumber != null && seasonNumber <= 0) continue
+            val episodeNumber = item.episodeNumber ?: continue
+            val orderKey = EpisodeOrderKey(seasonNumber ?: 0, episodeNumber)
             val status = item.watchedState?.status
             if (status == WatchStatus.Watched) {
                 if (!item.hasResumeActivity()) {
-                    val episodeNumber = item.episodeNumber ?: Int.MIN_VALUE
-                    val previous = maxWatchedEpisodeBySeries[seriesRef]
-                    if (previous == null || episodeNumber > previous) {
-                        maxWatchedEpisodeBySeries[seriesRef] = episodeNumber
+                    val previous = maxWatchedBySeries[seriesRef]
+                    if (previous == null || orderKey > previous) {
+                        maxWatchedBySeries[seriesRef] = orderKey
                     }
                 }
             } else {
-                unwatchedCandidatesBySeries.getOrPut(seriesRef) { mutableListOf() }.add(item)
+                unwatchedCandidatesBySeries.getOrPut(seriesRef) { mutableListOf() }.add(item to orderKey)
             }
         }
-        if (maxWatchedEpisodeBySeries.isEmpty()) return emptySet()
-        val nextEpisodes = HashSet<MediaItem>(maxWatchedEpisodeBySeries.size)
-        for ((seriesRef, maxEpisode) in maxWatchedEpisodeBySeries) {
+        if (maxWatchedBySeries.isEmpty()) return emptySet()
+        val nextEpisodes = HashSet<MediaItem>(maxWatchedBySeries.size)
+        for ((seriesRef, maxWatchedKey) in maxWatchedBySeries) {
             val seriesCandidates = unwatchedCandidatesBySeries[seriesRef] ?: continue
-            var best: MediaItem? = null
-            var bestEpisodeNumber = Int.MAX_VALUE
-            for (candidate in seriesCandidates) {
-                val episodeNumber = candidate.episodeNumber ?: Int.MIN_VALUE
-                if (episodeNumber > maxEpisode && (best == null || episodeNumber < bestEpisodeNumber)) {
-                    best = candidate
-                    bestEpisodeNumber = episodeNumber
+            var bestItem: MediaItem? = null
+            var bestKey: EpisodeOrderKey? = null
+            for ((candidate, candidateKey) in seriesCandidates) {
+                if (candidateKey <= maxWatchedKey) continue
+                val currentBestKey = bestKey
+                val isBetter = currentBestKey == null ||
+                    candidateKey < currentBestKey ||
+                    (candidateKey == currentBestKey && candidate.ref.mediaId.value < bestItem!!.ref.mediaId.value)
+                if (isBetter) {
+                    bestItem = candidate
+                    bestKey = candidateKey
                 }
             }
-            if (best != null) {
-                nextEpisodes += best
+            if (bestItem != null) {
+                nextEpisodes += bestItem
             }
         }
         return nextEpisodes
@@ -638,6 +656,7 @@ internal class MediaCacheSnapshots(
             .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 if (row == null) return@flatMapLatest flowOf(CacheRead.Miss)
                 combine(
@@ -734,6 +753,7 @@ internal class MediaCacheSnapshots(
             .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedDetail(row, ref)) {
                     is CacheRead.Hit -> decoded.value.mediaIds
@@ -822,6 +842,7 @@ internal class MediaCacheSnapshots(
             .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedPersonDetail(row, ref)) {
                     is CacheRead.Hit -> if (decoded.value.mediaIds.isEmpty()) {
@@ -906,6 +927,7 @@ internal class MediaCacheSnapshots(
             .selectByKey(scope.serverId.value, scope.userId.value, cacheKey)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .map { row -> readCachedPersonList(row, scope, cacheKey) }
 
     private fun readCachedPersonList(
@@ -1044,7 +1066,7 @@ internal class MediaCacheSnapshots(
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
-    private fun applyEffectiveUserStates(
+    internal fun applyEffectiveUserStates(
         scope: CacheScope,
         detail: MediaDetail,
         userStates: Map<String, CachedMediaUserState>,
@@ -1059,20 +1081,26 @@ internal class MediaCacheSnapshots(
                 isFavorite = row.is_favorite?.let { it != 0L } ?: episode.isFavorite,
             )
         }
+        val episodesBySeasonNumber = if (detail.seasons.isEmpty()) {
+            emptyMap()
+        } else {
+            buildMap<Int, MutableList<EpisodeSummary>> {
+                for (episode in overlaidEpisodes) {
+                    val number = episode.seasonNumber ?: continue
+                    getOrPut(number) { mutableListOf() }.add(episode)
+                }
+            }
+        }
         val overlaidSeasons = detail.seasons.map { season ->
             val row = userStates[season.id.value]
             val seasonEpisodes = season.seasonNumber?.let { number ->
-                overlaidEpisodes.filter { it.seasonNumber == number }
+                episodesBySeasonNumber[number].orEmpty()
             }
-            val hasCompleteEpisodeStates = season.episodeCount != null && seasonEpisodes != null &&
-                seasonEpisodes.size == season.episodeCount &&
-                seasonEpisodes.map { it.id }.distinct().size == season.episodeCount &&
-                seasonEpisodes.all { it.watchedState != null }
-            val unplayedItemCount = if (hasCompleteEpisodeStates) {
-                requireNotNull(seasonEpisodes).count { it.watchedState?.status != WatchStatus.Watched }
-            } else {
-                row?.unplayed_item_count?.toInt() ?: season.unplayedItemCount
-            }
+            val unplayedItemCount = computeSeasonUnplayedItemCount(
+                episodeCount = season.episodeCount,
+                seasonEpisodes = seasonEpisodes,
+                fallbackUnplayedItemCount = row?.unplayed_item_count?.toInt() ?: season.unplayedItemCount,
+            )
             season.copy(
                 watchedState = row?.overlayWatchedState(scope, season.watchedState) ?: season.watchedState,
                 isFavorite = row?.is_favorite?.let { it != 0L } ?: season.isFavorite,
@@ -1085,6 +1113,27 @@ internal class MediaCacheSnapshots(
             seasons = overlaidSeasons,
             episodes = overlaidEpisodes,
         )
+    }
+
+    private fun computeSeasonUnplayedItemCount(
+        episodeCount: Int?,
+        seasonEpisodes: List<EpisodeSummary>?,
+        fallbackUnplayedItemCount: Int?,
+    ): Int? {
+        if (episodeCount == null || seasonEpisodes == null || seasonEpisodes.size != episodeCount) {
+            return fallbackUnplayedItemCount
+        }
+        if (episodeCount == 0) return 0
+        val seenIds = HashSet<MediaId>(episodeCount)
+        var unplayed = 0
+        for (episode in seasonEpisodes) {
+            val watchedState = episode.watchedState ?: return fallbackUnplayedItemCount
+            if (!seenIds.add(episode.id)) return fallbackUnplayedItemCount
+            if (watchedState.status != WatchStatus.Watched) {
+                unplayed++
+            }
+        }
+        return unplayed
     }
 
     internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {
@@ -1164,6 +1213,17 @@ internal class MediaCacheSnapshots(
         val generation: SqlCacheLifecycle.ReadGeneration,
         val entries: Map<String, CachedDecodedMediaDetail>,
     )
+
+    private data class EpisodeOrderKey(
+        val seasonNumber: Int,
+        val episodeNumber: Int,
+    ) : Comparable<EpisodeOrderKey> {
+        override fun compareTo(other: EpisodeOrderKey): Int {
+            val seasonCompare = seasonNumber.compareTo(other.seasonNumber)
+            if (seasonCompare != 0) return seasonCompare
+            return episodeNumber.compareTo(other.episodeNumber)
+        }
+    }
 
     private data class DecodedPersonDetail(
         val payload: CachedPersonDetailPayload,

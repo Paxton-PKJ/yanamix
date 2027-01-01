@@ -55,6 +55,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -79,14 +82,19 @@ internal const val PlaybackSpeedButtonBackgroundAlpha = 0.35f
 private const val PlaybackSpeedWheelVisibleTicks = 5
 // 展开轮盘中心高亮窗透明度（微弱高亮，标示当前选中档所在的中心行）。
 private const val PlaybackSpeedWheelHighlightAlpha = 0.18f
+internal const val PlaybackSpeedCapsuleTestTag = "player-speed-capsule"
+internal const val PlaybackSpeedHighlightTestTag = "player-speed-highlight"
+
 // 单档行高 / 控件列宽度。行高统一用于收起态按钮与展开轮盘每档，保证中心档与按钮视觉对齐。
-private val PlaybackSpeedTickHeight = 40.dp
+internal val PlaybackSpeedTickHeight = 40.dp
 // 控件列宽度：保方正感（收起态每分区 52×40dp 接近方正略扁），最宽档位文本「4.0×/400%」两侧各留约 6dp 不贴边。
-private val PlaybackSpeedControlWidth = 52.dp
-// 胶囊收起态总高（三分区等高：加速 / 数值 / 减速，各 PlaybackSpeedTickHeight）。
-private val PlaybackSpeedCollapsedHeight = PlaybackSpeedTickHeight * 3
-// 胶囊展开态总高（= 轮盘可见档数 × 单档行高）。比收起态更高，靠伸展制造动态感（grilling B-Q3）。
-private val PlaybackSpeedExpandedHeight = PlaybackSpeedTickHeight * PlaybackSpeedWheelVisibleTicks
+internal val PlaybackSpeedControlWidth = 52.dp
+
+internal fun playbackSpeedScaledTickHeight(fontScale: Float): Dp =
+    PlaybackSpeedTickHeight * fontScale.coerceAtLeast(1f)
+
+internal fun playbackSpeedScaledControlWidth(fontScale: Float): Dp =
+    PlaybackSpeedControlWidth * fontScale.coerceAtLeast(1f)
 // 收起 ↔ 展开的高度伸展与内容 crossfade 共用时长（grilling B-Q5）。对齐同模块选集抽屉滑动节奏
 // （EPISODE_DRAWER_SLIDE_MS=260，同属播放器 overlay 展开/收起类过渡），另立具名常量以免语义误导。
 private const val PlaybackSpeedTransitionMillis = 260
@@ -126,8 +134,14 @@ internal fun PlayerSpeedColumn(
     // 映射自洽，故轮盘零改动即随之反向。
     val wheelTicks = remember(ticks) { ticks.reversed() }
 
-    // 胶囊高度伸展：收起 120dp ↔ 展开 200dp，tween + FastOutSlowIn（B-Q4/B-Q5）。
-    val targetHeight = if (expanded) PlaybackSpeedExpandedHeight else PlaybackSpeedCollapsedHeight
+    val fontScale = LocalDensity.current.fontScale
+    val scaledTickHeight = playbackSpeedScaledTickHeight(fontScale)
+    val scaledControlWidth = playbackSpeedScaledControlWidth(fontScale)
+    val collapsedHeight = scaledTickHeight * 3
+    val expandedHeight = scaledTickHeight * PlaybackSpeedWheelVisibleTicks
+
+    // 胶囊高度伸展：收起 3 档 ↔ 展开 5 档，tween + FastOutSlowIn（B-Q4/B-Q5）。
+    val targetHeight = if (expanded) expandedHeight else collapsedHeight
     val capsuleHeight by animateDpAsState(
         targetValue = targetHeight,
         animationSpec = tween(durationMillis = PlaybackSpeedTransitionMillis, easing = FastOutSlowInEasing),
@@ -161,8 +175,9 @@ internal fun PlayerSpeedColumn(
 
     Box(
         modifier = modifier
+            .testTag(PlaybackSpeedCapsuleTestTag)
             .alpha(alpha)
-            .width(PlaybackSpeedControlWidth)
+            .width(scaledControlWidth)
             .height(capsuleHeight)
             .clip(RoundedCornerShape(cornerRadiusL))
             .background(Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha))
@@ -197,6 +212,9 @@ internal fun PlayerSpeedColumn(
                     // 过渡进行中锁点击（B-Q9）：淡入淡出叠加期两套内容重叠，点击语义歧义，落定后才响应。
                     interactive = !transitioning,
                     contentColor = contentColor,
+                    tickHeight = scaledTickHeight,
+                    controlWidth = scaledControlWidth,
+                    expandedHeight = expandedHeight,
                 )
             } else {
                 PlaybackSpeedCollapsedContent(
@@ -216,6 +234,7 @@ internal fun PlayerSpeedColumn(
                     interactive = !transitioning,
                     strings = strings,
                     contentColor = contentColor,
+                    collapsedHeight = collapsedHeight,
                     valueButtonFocusRequester = valueButtonFocusRequester,
                 )
             }
@@ -235,15 +254,16 @@ private fun PlaybackSpeedCollapsedContent(
     interactive: Boolean,
     strings: PlayerOverlayStrings,
     contentColor: Color,
+    collapsedHeight: Dp,
     valueButtonFocusRequester: FocusRequester? = null,
 ) {
     // 收起态三分区用 requiredHeight 恒定为收起态高度 + 顶部对齐锚定（B2-Q5）：与轮盘同理，Crossfade 期间
-    // 胶囊高度在 120↔200dp 伸展，若三分区 fillMaxSize 会跟着每帧重新三等分、字体上下窜动。固定 120dp 令其
+    // 胶囊高度在收起↔展开间伸展，若三分区 fillMaxSize 会跟着每帧重新三等分、字体上下窜动。固定为 collapsedHeight 令其
     // 尺寸恒定；展开动画期间超出/不足部分随 Crossfade 淡出，顶部锚定使其不窜动。
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .requiredHeight(PlaybackSpeedCollapsedHeight),
+            .requiredHeight(collapsedHeight),
     ) {
         SpeedCapsuleSegment(
             onClick = onIncrease,
@@ -308,6 +328,8 @@ private fun PlaybackSpeedCollapsedContent(
                     text = formatPlaybackSpeedPercent(percent),
                     color = contentColor,
                     style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -364,6 +386,9 @@ private fun PlaybackSpeedWheel(
     onCenterTickTapped: () -> Unit,
     interactive: Boolean,
     contentColor: Color,
+    tickHeight: Dp,
+    controlWidth: Dp,
+    expandedHeight: Dp,
 ) {
     val initialIndex = remember(ticks, centerPercent) {
         ticks.indexOf(centerPercent).coerceAtLeast(0)
@@ -406,19 +431,19 @@ private fun PlaybackSpeedWheel(
             }
     }
 
-    val edgePadding = PlaybackSpeedTickHeight * (PlaybackSpeedWheelVisibleTicks / 2)
+    val edgePadding = tickHeight * (PlaybackSpeedWheelVisibleTicks / 2)
 
     // 轮盘内容用 requiredHeight 恒定为展开态高度（B-Q1-A）：普通 height 会被外层收缩中的胶囊父约束 coerce
-    // 回收起态高度（200→120dp），导致 LazyColumn 视口仍随动画收缩、firstVisibleItemScrollOffset 抖动。
+    // 回收起态高度，导致 LazyColumn 视口仍随动画收缩、firstVisibleItemScrollOffset 抖动。
     // requiredHeight 无视父 max 约束，视口几何恒定；超出胶囊的部分由胶囊 clip 裁剪，收起淡出交给 Crossfade。
-    // 顶部对齐消抖（B3-Q4/Q5-C）：内容盒锚定胶囊顶部而非居中。居中对齐会让 200dp 内容相对收缩中的胶囊
-    // （200→120dp）每帧重算居中偏移 → 内容整体上下窜动（“胶囊带字体抖动”根因）。TopStart 令内容顶边恒锚
-    // 胶囊顶部、不随高度重算，底部溢出由 clip 裁剪 + 同步淡出，伸展动态感保留而抖动消除。展开稳态 200=200
+    // 顶部对齐消抖（B3-Q4/Q5-C）：内容盒锚定胶囊顶部而非居中。居中对齐会让内容相对收缩中的胶囊
+    // 每帧重算居中偏移 → 内容整体上下窜动（“胶囊带字体抖动”根因）。TopStart 令内容顶边恒锚
+    // 胶囊顶部、不随高度重算，底部溢出由 clip 裁剪 + 同步淡出，伸展动态感保留而抖动消除。展开稳态
     // 完全重合，高亮框仍在正中。
     Box(
         modifier = Modifier
-            .width(PlaybackSpeedControlWidth)
-            .requiredHeight(PlaybackSpeedExpandedHeight),
+            .width(controlWidth)
+            .requiredHeight(expandedHeight),
         contentAlignment = Alignment.TopStart,
     ) {
         // 中心高亮窗：标示选中档所在中心行。轮盘用 contentPadding=edgePadding（上下各 visible/2 档）
@@ -430,9 +455,10 @@ private fun PlaybackSpeedWheel(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .height(PlaybackSpeedTickHeight)
+                .height(tickHeight)
                 .clip(RoundedCornerShape(cornerRadiusS))
-                .background(contentColor.copy(alpha = PlaybackSpeedWheelHighlightAlpha)),
+                .background(contentColor.copy(alpha = PlaybackSpeedWheelHighlightAlpha))
+                .testTag(PlaybackSpeedHighlightTestTag),
         )
         LazyColumn(
             state = listState,
@@ -445,7 +471,7 @@ private fun PlaybackSpeedWheel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(PlaybackSpeedTickHeight)
+                        .height(tickHeight)
                         .clickable(enabled = interactive) {
                             if (isCentered) {
                                 onCenterTickTapped()
@@ -463,6 +489,8 @@ private fun PlaybackSpeedWheel(
                         } else {
                             MaterialTheme.typography.bodyMedium
                         },
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

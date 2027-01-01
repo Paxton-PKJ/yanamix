@@ -58,6 +58,47 @@ class MediampLoadSessionTest {
     }
 
     @Test
+    fun buildMediampLoadSessionMergesMediaLevelTracksAndClassifiesUrlSubtitlesAsExternal() {
+        val sourceVideo = me.paxton.yanamix.videoplayer.api.PlayerVideoTrack(id = "0", width = 1920)
+        val mediaVideoDuplicate = me.paxton.yanamix.videoplayer.api.PlayerVideoTrack(id = "0", width = 640)
+        val mediaAudio = me.paxton.yanamix.videoplayer.api.PlayerAudioTrack(id = "2", language = "jpn")
+        val mediaEmbeddedSub = PlayerSubtitleTrack(id = "4", language = "chi")
+        val mediaUrlOnlyExternalSub = PlayerSubtitleTrack(
+            id = "9",
+            language = "eng",
+            url = "https://example.com/sub.vtt",
+            isExternal = false,
+        )
+        val source = PlayerMediaSource(
+            id = "s1",
+            uri = "https://example.com/v.mkv",
+            delivery = me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery.Transcoded,
+            tracks = PlayerTracks(video = listOf(sourceVideo)),
+            selectedTracks = SelectedTrackState(videoTrackId = "0", audioTrackId = "2", sourceId = "s1"),
+        )
+        val media = PlayerMedia(
+            id = "m1",
+            sources = listOf(source),
+            tracks = PlayerTracks(
+                video = listOf(mediaVideoDuplicate),
+                audio = listOf(mediaAudio),
+                subtitles = listOf(mediaEmbeddedSub, mediaUrlOnlyExternalSub),
+            ),
+        )
+
+        val session = buildMediampLoadSession(media, source, startPosition = null)
+
+        assertEquals(listOf(sourceVideo), session.tracks.video)
+        assertEquals(listOf(mediaAudio), session.tracks.audio)
+        assertEquals(listOf("4", "9"), session.tracks.subtitles.map { it.id })
+        assertEquals(listOf(mediaUrlOnlyExternalSub), session.externalSubtitles)
+        assertEquals("1", session.mpvSubtitleId("4"))
+        assertNull(session.mpvSubtitleId("9"))
+        assertEquals(me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery.Transcoded, session.delivery)
+        assertEquals(session.selectedTracks, session.negotiatedTracks)
+    }
+
+    @Test
     fun windowsCapabilitiesDeclareComposeCanvasRenderPath() {
         val capabilities = mediampWindowsCapabilities()
         assertEquals(setOf(PlayerSurfaceHost.DesktopComposeCanvas), capabilities.surfaceCapabilities.supportedHosts)

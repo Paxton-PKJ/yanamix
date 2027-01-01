@@ -66,6 +66,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 // OverlayAutoHideDelay / OverlayFadeDuration 已上移到 PlayerSideActions.kt：锁定层的解除按钮需要复用
 // 同一节奏，不能各拍一份时长。
@@ -201,6 +202,9 @@ fun PlayerOverlayContent(
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
+    // Anime4K 画质增强当前模式与选择回调：两者均非空时底栏显示画质增强菜单，默认 null 不显示。
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 锁定保留视频、字幕与弹幕：整棵 overlay（顶栏、信息簇、控件条、倍速列、手势 HUD、缓冲/加载提示，
@@ -260,10 +264,10 @@ fun PlayerOverlayContent(
     var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
     val haptic = LocalHapticFeedback.current
 
-    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；倍速轮盘展开、菜单展开、任意子控件持有焦点或
-    // 用户关闭自动隐藏时暂停倒计时（WCAG 2.2 SC 2.2.1 / SC 2.4.7）。
+    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；倍速轮盘展开、菜单展开、键盘/遥控焦点停留在子控件上或
+    // 用户关闭自动隐藏时暂停倒计时（WCAG 2.2 SC 2.2.1 / SC 2.4.7）；鼠标/触屏点击后残留的焦点不阻断自动隐藏。
     val forceVisible = state != PlayerState.Playing || menuExpanded || speedWheelExpanded || speedTransitioning
-    val shouldAutoHide = !forceVisible && !visibilityController.hasDescendantFocus
+    val shouldAutoHide = !forceVisible && !visibilityController.shouldPauseAutoHideForFocus
     OverlayAutoHideEffect(
         controller = visibilityController,
         shouldAutoHide = shouldAutoHide,
@@ -338,7 +342,7 @@ fun PlayerOverlayContent(
                             consumedKeyUpKey = key
                             speedWheelExpanded = false
                             restoreSpeedValueFocusVersion += 1
-                            onUserInteraction()
+                            visibilityController.onKeyboardInteraction()
                         }
                         return@onPreviewKeyEvent true
                     }
@@ -352,7 +356,7 @@ fun PlayerOverlayContent(
                     }
                 }
                 if (event.type == KeyEventType.KeyDown && visibilityState == OverlayVisibilityState.Visible) {
-                    onUserInteraction()
+                    visibilityController.onKeyboardInteraction()
                 }
                 false
             }
@@ -377,7 +381,7 @@ fun PlayerOverlayContent(
                             when (event.type) {
                                 PointerEventType.Move,
                                 PointerEventType.Press,
-                                -> onUserInteraction()
+                                -> visibilityController.onPointerInteraction()
                             }
                         }
                     }
@@ -586,6 +590,13 @@ fun PlayerOverlayContent(
                     },
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
+                    videoEnhancementMode = videoEnhancementMode,
+                    onVideoEnhancementModeSelected = onVideoEnhancementModeSelected?.let { select ->
+                        { mode ->
+                            onUserInteraction()
+                            select(mode)
+                        }
+                    },
                     strings = strings,
                     contentColor = Color.White,
                     errorColor = MaterialTheme.colorScheme.error,

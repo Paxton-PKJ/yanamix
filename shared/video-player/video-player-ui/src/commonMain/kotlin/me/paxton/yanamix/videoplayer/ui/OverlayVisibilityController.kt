@@ -36,6 +36,12 @@ internal class OverlayVisibilityController(
     var hasDescendantFocus: Boolean by mutableStateOf(false)
         private set
 
+    var isKeyboardFocusActive: Boolean by mutableStateOf(false)
+        private set
+
+    val shouldPauseAutoHideForFocus: Boolean
+        get() = hasDescendantFocus && isKeyboardFocusActive
+
     var pendingFocus: Boolean by mutableStateOf(false)
         private set
 
@@ -48,13 +54,25 @@ internal class OverlayVisibilityController(
         }
     }
 
+    fun onPointerInteraction() {
+        isKeyboardFocusActive = false
+        onInteraction()
+    }
+
+    fun onKeyboardInteraction() {
+        isKeyboardFocusActive = true
+        onInteraction()
+    }
+
     fun wakeAndRequestFocus() {
+        isKeyboardFocusActive = true
         pendingFocus = true
         onInteraction()
     }
 
     fun hideNow() {
         pendingFocus = false
+        isKeyboardFocusActive = false
         visibilityState = OverlayVisibilityState.Hidden
     }
 

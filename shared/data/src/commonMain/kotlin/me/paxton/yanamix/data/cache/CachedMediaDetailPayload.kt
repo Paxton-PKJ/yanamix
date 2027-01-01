@@ -217,6 +217,16 @@ internal fun CachedMediaDetailPayload.toDomain(
     val mediaType = MediaType.entries.firstOrNull { it.name == type } ?: return null
     val rootUserState = userStates[mediaId.value]?.toDetailUserState(scope) ?: return null
     val restoredEpisodes = episodes.map { it.toDomain(scope, userStates) ?: return null }
+    val episodesBySeasonNumber = if (seasons.isEmpty()) {
+        emptyMap()
+    } else {
+        buildMap<Int, MutableList<EpisodeSummary>> {
+            for (episode in restoredEpisodes) {
+                val number = episode.seasonNumber ?: continue
+                getOrPut(number) { mutableListOf() }.add(episode)
+            }
+        }
+    }
     return MediaDetail(
         ref = MediaRef(scope.serverId, mediaId),
         title = title,
@@ -241,7 +251,10 @@ internal fun CachedMediaDetailPayload.toDomain(
         credits = credits.map { it.toDomain(scope) ?: return null },
         watchedState = rootUserState.watchedState,
         isFavorite = rootUserState.isFavorite,
-        seasons = seasons.map { it.toDomain(scope, userStates, restoredEpisodes) ?: return null },
+        seasons = seasons.map { season ->
+            val seasonEpisodes = season.seasonNumber?.let { number -> episodesBySeasonNumber[number].orEmpty() }
+            season.toDomain(scope, userStates, seasonEpisodes) ?: return null
+        },
         episodes = restoredEpisodes,
         chapters = chapters.map { it.toDomain() },
     )
@@ -303,22 +316,17 @@ internal fun CachedMediaUserState.toDetailUserState(scope: CacheScope): DetailUs
 private fun SeasonPayload.toDomain(
     scope: CacheScope,
     userStates: Map<String, CachedMediaUserState>,
-    restoredEpisodes: List<EpisodeSummary>,
+    seasonEpisodes: List<EpisodeSummary>?,
 ): SeasonSummary? {
     val userState = userStates[id]?.toDetailUserState(scope) ?: return null
-    val seasonEpisodes = seasonNumber?.let { number -> restoredEpisodes.filter { it.seasonNumber == number } }
     // ADR-0069 §4.3: incomplete/unknown episode context cannot prove a local season count. Keep the
     // existing server value in that case, rather than treating missing episodes/states as unwatched
     // or fabricating zero. The complete path reuses the same effective-state read, with no extra SQL.
-    val hasCompleteEpisodeStates = episodeCount != null && seasonEpisodes != null &&
-        seasonEpisodes.size == episodeCount &&
-        seasonEpisodes.map { it.id }.distinct().size == episodeCount &&
-        seasonEpisodes.all { it.watchedState != null }
-    val unplayedItemCount = if (hasCompleteEpisodeStates) {
-        requireNotNull(seasonEpisodes).count { it.watchedState?.status != WatchStatus.Watched }
-    } else {
-        userState.unplayedItemCount
-    }
+    val unplayedItemCount = computeSeasonUnplayedItemCount(
+        episodeCount = episodeCount,
+        seasonEpisodes = seasonEpisodes,
+        fallbackUnplayedItemCount = userState.unplayedItemCount,
+    )
     return SeasonSummary(
         id = MediaId(id),
         title = title,
@@ -332,6 +340,27 @@ private fun SeasonPayload.toDomain(
         isFavorite = userState.isFavorite,
         unplayedItemCount = unplayedItemCount,
     )
+}
+
+private fun computeSeasonUnplayedItemCount(
+    episodeCount: Int?,
+    seasonEpisodes: List<EpisodeSummary>?,
+    fallbackUnplayedItemCount: Int?,
+): Int? {
+    if (episodeCount == null || seasonEpisodes == null || seasonEpisodes.size != episodeCount) {
+        return fallbackUnplayedItemCount
+    }
+    if (episodeCount == 0) return 0
+    val seenIds = HashSet<MediaId>(episodeCount)
+    var unplayed = 0
+    for (episode in seasonEpisodes) {
+        val watchedState = episode.watchedState ?: return fallbackUnplayedItemCount
+        if (!seenIds.add(episode.id)) return fallbackUnplayedItemCount
+        if (watchedState.status != WatchStatus.Watched) {
+            unplayed++
+        }
+    }
+    return unplayed
 }
 
 private fun EpisodePayload.toDomain(
