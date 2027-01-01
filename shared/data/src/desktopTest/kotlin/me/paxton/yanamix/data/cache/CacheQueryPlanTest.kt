@@ -13,6 +13,7 @@ import java.nio.file.Files
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -1247,6 +1248,25 @@ class CacheQueryPlanTest {
             decodeEffectivePlaybackOverlayOrNull(
                 PendingOperationKind.ReportStop.name,
                 """{"positionMs":42000,"durationMs":60000,"lastPlayedEpochMs":9000}""",
+            ),
+        )
+
+        val allNullJson = """{"positionMs":null,"durationMs":null,"lastPlayedEpochMs":null}"""
+        assertFailsWith<IllegalArgumentException> {
+            decodeEffectivePlaybackOverlayOrNull(PendingOperationKind.SetProgress.name, allNullJson)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            decodeEffectivePlaybackOverlayOrNull(PendingOperationKind.ReportStop.name, allNullJson)
+        }
+        assertNull(decodeResumePlaybackOverlayOrNull(PendingOperationKind.SetProgress.name, allNullJson))
+        assertNull(decodeResumePlaybackOverlayOrNull(PendingOperationKind.ReportStop.name, allNullJson))
+        assertNull(decodeResumePlaybackOverlayOrNull(PendingOperationKind.SetProgress.name, """{"positionMs":12"""))
+        assertNull(decodeResumePlaybackOverlayOrNull(PendingOperationKind.ReportStop.name, "{}"))
+        assertEquals(
+            EffectivePlaybackOverlay(positionMs = 12_000L, durationMs = 60_000L, lastPlayedEpochMs = 5_000L),
+            decodeResumePlaybackOverlayOrNull(
+                PendingOperationKind.SetProgress.name,
+                """{"positionMs":12000,"durationMs":60000,"lastPlayedEpochMs":5000}""",
             ),
         )
     }

@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
-import me.paxton.yanamix.data.cache.decodeEffectivePlaybackOverlayOrNull
+import me.paxton.yanamix.data.cache.decodeResumePlaybackOverlayOrNull
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -473,7 +473,7 @@ class RealPlaybackUseCase(
             return null
         }
         if (latestProgress != null) {
-            val overlay = decodeEffectivePlaybackOverlayOrNull(latestProgress.op_kind, latestProgress.payload)
+            val overlay = decodeResumePlaybackOverlayOrNull(latestProgress.op_kind, latestProgress.payload)
             val positionMs = overlay?.positionMs
             if (positionMs != null) {
                 return PlaybackPosition(

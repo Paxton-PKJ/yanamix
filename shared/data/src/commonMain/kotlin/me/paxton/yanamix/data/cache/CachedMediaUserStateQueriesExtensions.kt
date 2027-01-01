@@ -179,6 +179,25 @@ private fun applyPendingOverlay(
 internal fun decodeEffectivePlaybackOverlayOrNull(
     progressKind: String?,
     rawPayload: String?,
+): EffectivePlaybackOverlay? = decodePlaybackOverlayOrNull(
+    progressKind = progressKind,
+    rawPayload = rawPayload,
+    requirePlaybackValue = true,
+)
+
+internal fun decodeResumePlaybackOverlayOrNull(
+    progressKind: String?,
+    rawPayload: String?,
+): EffectivePlaybackOverlay? = decodePlaybackOverlayOrNull(
+    progressKind = progressKind,
+    rawPayload = rawPayload,
+    requirePlaybackValue = false,
+)
+
+private fun decodePlaybackOverlayOrNull(
+    progressKind: String?,
+    rawPayload: String?,
+    requirePlaybackValue: Boolean,
 ): EffectivePlaybackOverlay? {
     if (rawPayload == null) return null
     return when (progressKind) {
@@ -190,8 +209,13 @@ internal fun decodeEffectivePlaybackOverlayOrNull(
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
-                "ReportStop payload must contain at least one playback value."
+            if (stop.positionMs == null && stop.durationMs == null && stop.lastPlayedEpochMs == null) {
+                if (requirePlaybackValue) {
+                    throw IllegalArgumentException(
+                        "ReportStop payload must contain at least one playback value.",
+                    )
+                }
+                return null
             }
             EffectivePlaybackOverlay(
                 positionMs = stop.positionMs,
@@ -207,8 +231,13 @@ internal fun decodeEffectivePlaybackOverlayOrNull(
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
-                "SetProgress payload must contain at least one playback value."
+            if (prog.positionMs == null && prog.durationMs == null && prog.lastPlayedEpochMs == null) {
+                if (requirePlaybackValue) {
+                    throw IllegalArgumentException(
+                        "SetProgress payload must contain at least one playback value.",
+                    )
+                }
+                return null
             }
             EffectivePlaybackOverlay(
                 positionMs = prog.positionMs,
