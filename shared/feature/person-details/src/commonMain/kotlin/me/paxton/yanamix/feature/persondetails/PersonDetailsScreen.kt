@@ -24,7 +24,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -41,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.Image
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -144,18 +148,22 @@ private fun PersonDetailsContent(
         val heroHeightPx = with(LocalDensity.current) { heroHeight.toPx() }
         val buttonAreaHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
 
-        // 顶部按钮主题判定：滚动稳定后（debounce 200ms）根据滚动位置与图片亮度决定按钮明暗。
-        LaunchedEffect(scrollState.value, heroImageLuminance) {
-            kotlinx.coroutines.delay(200)
-            val scrollPx = scrollState.value.toFloat()
-            val useLightButtons = if (scrollPx < heroHeightPx - buttonAreaHeightPx) {
-                // 按钮仍在 hero 图片上：根据图片亮度判定（亮度 < 0.5 为暗背景，需亮色按钮）
-                heroImageLuminance?.let { it < 0.5f }
-            } else {
-                // 按钮已滚出图片区域：根据主题明暗判定
-                themeLuminance < 0.5f
-            }
-            onTopButtonThemeChange(useLightButtons)
+        // 顶部按钮主题判定：滚动越过 hero 边界稳定后（debounce 200ms）根据滚动位置与图片亮度决定按钮明暗。
+        val currentOnTopButtonThemeChange by rememberUpdatedState(onTopButtonThemeChange)
+        LaunchedEffect(scrollState, heroHeightPx, buttonAreaHeightPx, heroImageLuminance, themeLuminance) {
+            snapshotFlow { scrollState.value.toFloat() < heroHeightPx - buttonAreaHeightPx }
+                .distinctUntilChanged()
+                .collectLatest { isOverHero ->
+                    kotlinx.coroutines.delay(200)
+                    val useLightButtons = if (isOverHero) {
+                        // 按钮仍在 hero 图片上：根据图片亮度判定（亮度 < 0.5 为暗背景，需亮色按钮）
+                        heroImageLuminance?.let { it < 0.5f }
+                    } else {
+                        // 按钮已滚出图片区域：根据主题明暗判定
+                        themeLuminance < 0.5f
+                    }
+                    currentOnTopButtonThemeChange(useLightButtons)
+                }
         }
 
         Column(

@@ -83,6 +83,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.toMediaItemFilterOptions
+import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeriesOrSeason
 import me.paxton.yanamix.ui.foundation.media.imageUrl
@@ -210,6 +211,12 @@ private fun LibraryBrowserBody(
     val bottomInset = contentPadding.calculateBottomPadding()
     val showToolbar = content.selectedTab == LibraryBrowserTab.All ||
         content.selectedTab == LibraryBrowserTab.Favorites
+    val filteredAll = remember(content.allItems, content.filter) {
+        content.allItems.orEmpty().applyBrowserFilter(content.filter)
+    }
+    val filteredFavorites = remember(content.favorites, content.filter) {
+        content.favorites.orEmpty().applyBrowserFilter(content.filter)
+    }
 
     Column(
         modifier = Modifier
@@ -236,9 +243,18 @@ private fun LibraryBrowserBody(
                 LibraryBrowserTab.Folders,
                 -> emptyList()
             }
-            val filtered = sourceItems.applyBrowserFilter(content.filter)
+            val resultCount = when (content.selectedTab) {
+                LibraryBrowserTab.All -> filteredAll.size
+                LibraryBrowserTab.Favorites -> filteredFavorites.size
+                LibraryBrowserTab.ContinueWatching,
+                LibraryBrowserTab.Genres,
+                LibraryBrowserTab.Tags,
+                LibraryBrowserTab.BoxSets,
+                LibraryBrowserTab.Folders,
+                -> 0
+            }
             LibraryBrowserToolbar(
-                resultCount = filtered.size,
+                resultCount = resultCount,
                 strings = strings,
                 filter = content.filter,
                 displayStyle = content.displayStyle,
@@ -271,7 +287,7 @@ private fun LibraryBrowserBody(
             }
             when (selectedTab) {
                 LibraryBrowserTab.All -> StyledMediaItems(
-                    items = content.allItems.orEmpty().applyBrowserFilter(content.filter),
+                    items = filteredAll,
                     displayStyle = content.displayStyle,
                     emptyMessage = strings.emptyAll,
                     bottomInset = bottomInset,
@@ -284,7 +300,7 @@ private fun LibraryBrowserBody(
                     onWatchHistoryClick = onWatchHistoryClick,
                 )
                 LibraryBrowserTab.Favorites -> StyledMediaItems(
-                    items = content.favorites.orEmpty().applyBrowserFilter(content.filter),
+                    items = filteredFavorites,
                     displayStyle = content.displayStyle,
                     emptyMessage = strings.emptyFavorites,
                     bottomInset = bottomInset,
@@ -351,25 +367,31 @@ private fun LibraryBrowserTabRow(
 }
 
 @Composable
-private fun LibraryBrowserTabLabel(
+internal fun LibraryBrowserTabLabel(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
-    val highlighted = isHovered || isFocused || isPressed
+    val highlighted = isHovered || isPressed
     val shape = RoundedCornerShape(spacingXS)
     val plate = when {
         highlighted -> MaterialTheme.colorScheme.cardHighlightShadow
         else -> Color.Transparent
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .background(plate, shape)
+            .yanamixFocusRing(
+                focused = isFocused,
+                shape = shape,
+                inset = true,
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -445,10 +467,11 @@ private fun LibraryBrowserToolbar(
     }
     // 筛选 / 样式弹窗：直接复用 foundation 中与收藏页同构的 sheet 组件。
     if (filterOpen) {
+        val filterOptions = remember(sourceItems) { sourceItems.toMediaItemFilterOptions() }
         YanamixModalSheet(onDismissRequest = { filterOpen = false }) {
             MediaItemFilterSheet(
                 filter = filter,
-                options = sourceItems.toMediaItemFilterOptions(),
+                options = filterOptions,
                 onApply = onFilterChange,
                 onConfirm = { filterOpen = false },
                 showPlaybackFilter = showPlaybackFilter,
@@ -745,7 +768,7 @@ private fun MediaListContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
-    val filtered = items.applyBrowserFilter(filter)
+    val filtered = remember(items, filter) { items.applyBrowserFilter(filter) }
     Column(
         modifier = Modifier
             .fillMaxSize()

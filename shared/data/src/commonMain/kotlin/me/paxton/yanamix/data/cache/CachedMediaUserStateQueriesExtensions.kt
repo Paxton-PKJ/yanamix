@@ -33,35 +33,7 @@ internal fun CachedMediaUserStateQueries.selectEffectiveUserStates(
         progressKind,
         progressPayload,
         ->
-        val progress = if (progressId != null && (watchedId == null || progressId > watchedId)) {
-            val rawPayload = requireNotNull(progressPayload) { "Playback progress/stop payload is missing." }
-            when (progressKind) {
-                PendingOperationKind.ReportStop.name -> {
-                    val stop = decodePendingStopPayload(rawPayload)
-                    require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
-                        "ReportStop payload must contain at least one playback value."
-                    }
-                    EffectivePlaybackOverlay(
-                        positionMs = stop.positionMs,
-                        durationMs = stop.durationMs,
-                        lastPlayedEpochMs = stop.lastPlayedEpochMs,
-                    )
-                }
-                else -> {
-                    val prog = decodePendingProgressPayload(rawPayload)
-                    require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
-                        "SetProgress payload must contain at least one playback value."
-                    }
-                    EffectivePlaybackOverlay(
-                        positionMs = prog.positionMs,
-                        durationMs = prog.durationMs,
-                        lastPlayedEpochMs = prog.lastPlayedEpochMs,
-                    )
-                }
-            }
-        } else {
-            null
-        }
+        val progress = decodePlaybackOverlay(watchedId, progressId, progressKind, progressPayload)
         CachedMediaUserState(
             server_id = dbServerId,
             user_id = dbUserId,
@@ -76,6 +48,92 @@ internal fun CachedMediaUserStateQueries.selectEffectiveUserStates(
         )
     },
 )
+
+/**
+ * Reads only active Pending/InFlight user-state overlays without joining confirmed
+ * [CachedMediaUserState] rows. Used for unpersisted detail fallbacks so stale confirmed rows
+ * never overwrite fresh server payloads.
+ */
+internal fun CachedMediaUserStateQueries.selectPendingUserStateOverlays(
+    serverId: String,
+    userId: String,
+    mediaIds: Collection<String>,
+): Query<CachedMediaUserState> = this.selectPendingByMediaIds(
+    server_id = serverId,
+    user_id = userId,
+    media_id = mediaIds,
+    mapper = { dbServerId,
+        dbUserId,
+        dbMediaId,
+        watchedPayload,
+        favoritePayload,
+        cachedAtEpochMs,
+        watchedId,
+        progressId,
+        progressKind,
+        progressPayload,
+        ->
+        val progress = decodePlaybackOverlay(watchedId, progressId, progressKind, progressPayload)
+        val watchedStatus = when (watchedPayload) {
+            "Watched" -> "Watched"
+            "Unwatched" -> "Unwatched"
+            else -> null
+        }
+        val favorite = when (favoritePayload) {
+            "true" -> 1L
+            "false" -> 0L
+            else -> null
+        }
+        CachedMediaUserState(
+            server_id = dbServerId,
+            user_id = dbUserId,
+            media_id = dbMediaId,
+            watched_status = watchedStatus,
+            playback_position_ms = progress?.positionMs,
+            playback_duration_ms = progress?.durationMs,
+            last_played_epoch_ms = progress?.lastPlayedEpochMs,
+            is_favorite = favorite,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = requireNotNull(cachedAtEpochMs),
+        )
+    },
+)
+
+private fun decodePlaybackOverlay(
+    watchedId: Long?,
+    progressId: Long?,
+    progressKind: String?,
+    progressPayload: String?,
+): EffectivePlaybackOverlay? {
+    if (progressId == null || (watchedId != null && progressId <= watchedId)) {
+        return null
+    }
+    val rawPayload = requireNotNull(progressPayload) { "Playback progress/stop payload is missing." }
+    return when (progressKind) {
+        PendingOperationKind.ReportStop.name -> {
+            val stop = decodePendingStopPayload(rawPayload)
+            require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
+                "ReportStop payload must contain at least one playback value."
+            }
+            EffectivePlaybackOverlay(
+                positionMs = stop.positionMs,
+                durationMs = stop.durationMs,
+                lastPlayedEpochMs = stop.lastPlayedEpochMs,
+            )
+        }
+        else -> {
+            val prog = decodePendingProgressPayload(rawPayload)
+            require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
+                "SetProgress payload must contain at least one playback value."
+            }
+            EffectivePlaybackOverlay(
+                positionMs = prog.positionMs,
+                durationMs = prog.durationMs,
+                lastPlayedEpochMs = prog.lastPlayedEpochMs,
+            )
+        }
+    }
+}
 
 private data class EffectivePlaybackOverlay(
     val positionMs: Long?,

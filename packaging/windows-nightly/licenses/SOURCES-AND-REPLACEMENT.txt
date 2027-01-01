@@ -1,0 +1,56 @@
+Yanamix · Windows x64 Nightly 开发测试版
+
+源码与构建
+
+同一 GitHub 预发布页提供独立的 Yanamix-<标签>-windows-sources.zip。
+仅运行应用无需下载源码包。请用发布页 SHA256SUMS.txt 核对下载的文件。
+本目录 sources.json 列出每个上游归档的固定地址、字节数和 SHA-256。
+使用支持 tar.gz 及 tar.zst 的解压工具，把各组件解压到独立源码目录。
+
+1. MediaMP 0.5.1 的许可证说明与构建入口见 mediamp.tar.gz 中的 README.md、
+   LICENSE、buildSrc 和 .gitmodules。将 mpv.tar.gz、ffmpeg.tar.gz、dav1d.tar.gz
+   各自去掉顶层目录，放入 mediamp-mpv/mpv、mediamp-ffmpeg/ffmpeg、
+   mediamp-ffmpeg/dav1d。也可检出以下提交并按 .gitmodules 初始化子模块。
+   https://github.com/open-ani/mediamp/tree/aef79a3d1a736cf40ecad68250a2e2f8ed92918b
+   Windows x64 的 MSYS2 UCRT64 配方、选项与打包规则分别见 buildSrc/src/main/kotlin
+   里的 mpv/MpvTargets.kt、ffmpeg/FfmpegTargets.kt 和 mpv/MpvRuntimePublishing.kt。
+   保留上游 mediamp-mpv/render_d3d11.patch 和 mediamp-ffmpeg/ 下的补丁。
+   本包使用官方 Maven Windows x64 runtime，未修改其 DLL。
+2. 六个 mingw-w64-*.src.tar.zst 包含相应源文件、PKGBUILD 和配方使用的补丁。
+   对照 player/DLLs.tsv 与 player/MSYS2.tsv 中的版本及配方摘要，在独立的
+   MSYS2 UCRT64 构建环境中按相应 PKGBUILD 重建。其他依赖来源亦见该表。
+3. corretto-21.tar.gz 对应 Amazon Corretto 21.0.13.1.2，构建说明见其 README
+   和 doc/building.md。随包 JVM 使用的模块见 runtime/release，许可见 runtime/legal/。
+   Yanamix 对应提交及 Gradle 装配任务见发行页 build-info.json。
+
+替换和恢复 LGPL 播放器库
+
+1. 完全退出程序。在 app/me.paxton.yanamix.cfg 中找到
+   mediamp-mpv-runtime-windows-x64-0.5.1-*.jar 的 app.classpath 项。
+   将原 JAR 完整备份到程序目录外，不在 app 里同时保留两个运行库。
+2. 在独立目录中用 ZIP 工具打开副本。按根目录的 mpv-natives-windows-x64.txt
+   查找 DLL，用自己信任的、接口兼容的 Windows x64 版本替换，例如 libmpv-2.dll。
+   同时提供该版本兼容的依赖，保留文件名、资源路径和清单格式。若有新增依赖，
+   也要加入解压清单。重新打包时不能多套一层目录。
+3. 以配置中的原文件名放回 JAR，重启应用再测试播放。MediaMP 在首次创建
+   播放器时将库解压至进程临时目录。运行中不能切换，旧临时目录无需清理。
+   不要修改或删除 data/。修改后文件的摘要自然会发生变化。
+4. 恢复时完全退出程序，再按原名放回备份。兼容性取决于替换库的 ABI。
+   同渠道更新可能替换自定义 JAR，升级前请单独保存副本。
+
+Library sources and replacement
+
+Download the separate windows-sources.zip asset from the same release. It
+contains the MediaMP build scripts and patches, the mpv, FFmpeg and dav1d
+submodule sources, six MSYS2 source packages and the Corretto runtime source.
+See sources.json for exact URLs and hashes. Restore the three submodules at
+the paths in .gitmodules before following the upstream build instructions.
+
+To use compatible modified LGPL libraries, quit the application completely.
+Back up the Windows x64 runtime JAR listed in app/me.paxton.yanamix.cfg outside
+the application folder. Replace the DLLs in a copy of the JAR, preserving the
+resource paths and mpv-natives-windows-x64.txt extraction list. Keep the
+original JAR name, then restart. Each process extracts a fresh copy on first
+use. No cache purge is required. Quit and restore the saved JAR to revert.
+You may modify the LGPL libraries for your own use and reverse engineer for
+debugging those modifications.

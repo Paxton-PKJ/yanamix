@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
 import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
@@ -26,6 +27,8 @@ internal data class MediampLoadSession(
     val audioOrdinals: Map<String, String>,
     val subtitleOrdinals: Map<String, String>,
     val startPosition: PlayerPosition?,
+    val delivery: PlayerMediaDelivery? = null,
+    val negotiatedTracks: SelectedTrackState = selectedTracks,
 ) {
     /** 内嵌字幕返回 mpv 序数；外挂字幕返回 null（走 sub-add 路径）。 */
     fun mpvSubtitleId(datasourceId: String): String? {
@@ -112,7 +115,8 @@ internal fun buildMediampLoadSession(
             "Playback source URI must be a valid http/https URL without userinfo, a local file:/// URI, or an av://lavfi: source.",
         )
     val checkedHeaders = validateDesktopMediampHttpHeaders(source.requiredHttpHeaders)
-    val validatedSubtitles = source.tracks.subtitles.filter { subtitle ->
+    val mergedTracks = mergeMediampTracks(media, source)
+    val validatedSubtitles = mergedTracks.subtitles.filter { subtitle ->
         val rawUrl = subtitle.url
         if (rawUrl == null) {
             true
@@ -124,28 +128,31 @@ internal fun buildMediampLoadSession(
         is DesktopMediampSourceTarget.Http -> checkedHeaders
         DesktopMediampSourceTarget.LocalFile, DesktopMediampSourceTarget.LavfiSynthetic -> emptyMap()
     }
-    val validatedTracks = source.tracks.copy(subtitles = validatedSubtitles)
-    val validatedExternalSubtitles = validatedSubtitles.filter { it.isExternal && it.url != null }
+    val validatedTracks = mergedTracks.copy(subtitles = validatedSubtitles)
+    val validatedExternalSubtitles = validatedSubtitles.filter { it.isMediampExternalSubtitle() }
     val selectedSubtitleId = source.selectedTracks.subtitleTrackId?.takeIf { selectedId ->
         validatedSubtitles.any { it.id == selectedId }
     }
+    val initialSelectedTracks = source.selectedTracks.copy(
+        sourceId = source.id,
+        subtitleTrackId = selectedSubtitleId,
+    )
     return MediampLoadSession(
         mediaId = media.id,
         sourceId = source.id,
         uri = source.uri,
         httpHeaders = validatedHeaders,
         tracks = validatedTracks,
-        selectedTracks = source.selectedTracks.copy(
-            sourceId = source.id,
-            subtitleTrackId = selectedSubtitleId,
-        ),
+        selectedTracks = initialSelectedTracks,
         externalSubtitles = validatedExternalSubtitles,
         videoOrdinals = validatedTracks.video.map { it.id }.datasourceToMpvOrdinalMap(),
         audioOrdinals = validatedTracks.audio.map { it.id }.datasourceToMpvOrdinalMap(),
         subtitleOrdinals = validatedSubtitles
-            .filterNot { it.isExternal }
+            .filterNot { it.isMediampExternalSubtitle() }
             .map { it.id }
             .datasourceToMpvOrdinalMap(),
         startPosition = startPosition,
+        delivery = source.delivery,
+        negotiatedTracks = initialSelectedTracks,
     )
 }

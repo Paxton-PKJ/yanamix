@@ -1,6 +1,7 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -35,6 +36,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
@@ -224,6 +226,8 @@ internal class DesktopMediampMediaPlayer(
     private var currentMedia: PlayerMedia? = null
     @Volatile
     private var session: MediampLoadSession? = null
+    @Volatile
+    private var activeExternalSubtitleSids: ConcurrentHashMap<String, String> = ConcurrentHashMap()
     private var activeSurfaceHandle: PlayerSurfaceHandle? = null
 
     /** 上一次装载源的归一化 origin，用于在跨 origin 或无头请求前清空全局 http-header-fields。 */
@@ -442,8 +446,8 @@ internal class DesktopMediampMediaPlayer(
                 )
             }
             setVideoEnhancementVideoSize(
-                media.tracks.video.firstOrNull()?.width,
-                media.tracks.video.firstOrNull()?.height,
+                validatedSession.tracks.video.firstOrNull()?.width,
+                validatedSession.tracks.video.firstOrNull()?.height,
             )
             SessionValidation.Valid(media, validatedSession)
         }
@@ -474,6 +478,7 @@ internal class DesktopMediampMediaPlayer(
             try {
                 currentMedia = null
                 session = null
+                activeExternalSubtitleSids = ConcurrentHashMap()
                 // 旧观察协程可能已经通过代际检查，正在发布 StateChanged。等它退出后再切换
                 // 总线，避免把旧集的 Playing 计入新集快照。日志边界仍早于 Loading 和 loadfile。
                 cancelSessionObservers()
@@ -570,11 +575,13 @@ internal class DesktopMediampMediaPlayer(
                 }
                 currentMedia = media
                 session = newSession
+                val sessionExternalSids = ConcurrentHashMap<String, String>()
+                activeExternalSubtitleSids = sessionExternalSids
                 loadEpoch.complete(epochId)
                 // setMediaData 已成功返回：上游在 open 内完成过 NetworkStats reset 并按 URI 判定了网络源，
                 // 此刻开始订阅才读得到**本媒体**的速率。失败/取消的装载不会走到这里，速率保持边界清空值。
                 startNetworkStatsCollector(epochId)
-                startSessionObservers(epochId, media, newSession, mediaData)
+                startSessionObservers(epochId, media, newSession, mediaData, sessionExternalSids)
                 // setMediaData 返回即 Ready 已提交（媒体已打开、元数据可读）。播放意图已随 open 下发，
                 // 因此这里按意图直接给出终态，无需再补一次 resume（v1 的 loadfile-on-resume 已废除）。
                 transitionTo(if (desiredPlaying) PlayerState.Playing else PlayerState.Ready)
@@ -712,6 +719,7 @@ internal class DesktopMediampMediaPlayer(
         // 既取消任何在途 openJob，又避免 stopPlayback 切回 Idle 或延迟回调向 Stopped 之后注入状态/事件。
         session = null
         currentMedia = null
+        activeExternalSubtitleSids = ConcurrentHashMap()
         lastLoadedOrigin = null
         loadEpoch.invalidate()
         cancelSessionObservers()
@@ -750,7 +758,27 @@ internal class DesktopMediampMediaPlayer(
                 PlayerError.InvalidState("Audio track $trackId is not available in the current source."),
             )
         }
-        if (!handle.setPropertyString("aid", activeSession.mpvAudioId(trackId))) {
+        val nativeAudioCount = mpvNativeTrackCount("audio")
+        if (shouldRejectTranscodedTrackSwitch(
+                delivery = activeSession.delivery,
+                requestedTrackId = trackId,
+                negotiatedTrackId = activeSession.negotiatedTracks.audioTrackId,
+                availableTrackCount = activeSession.tracks.audio.size,
+                nativeTrackCount = nativeAudioCount,
+            )
+        ) {
+            return@withLock actionFailure(
+                PlayerError.UnsupportedOperation(
+                    "Cannot switch audio track to $trackId on a single-group transcoded stream without renegotiation.",
+                ),
+            )
+        }
+        val mpvAudioId = if (activeSession.delivery == PlayerMediaDelivery.Transcoded && nativeAudioCount == 1) {
+            "1"
+        } else {
+            activeSession.mpvAudioId(trackId)
+        }
+        if (!handle.setPropertyString("aid", mpvAudioId)) {
             return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected audio track selection $trackId."))
         }
         updateSelectedTracksLocked(activeSession, activeSession.selectedTracks.copy(audioTrackId = trackId))
@@ -772,16 +800,34 @@ internal class DesktopMediampMediaPlayer(
                     PlayerError.InvalidState("Subtitle track $trackId is not available in the current source."),
                 )
             }
-            val externalUrl = activeSession.externalSubtitles.firstOrNull { it.id == trackId }?.url
-            val applied = if (externalUrl != null) {
-                val external = activeSession.externalSubtitles.first { it.id == trackId }
-                addExternalSubtitle(
-                    url = externalUrl,
-                    sourceUri = activeSession.uri,
-                    title = external.displayName ?: trackId,
-                    language = external.language,
-                    select = true,
-                )
+            val external = activeSession.externalSubtitles.firstOrNull { it.id == trackId }
+            val applied = if (external != null) {
+                val loadedSid = activeExternalSubtitleSids[trackId]
+                if (loadedSid != null) {
+                    handle.setPropertyString("sid", loadedSid)
+                } else {
+                    val externalUrl = external.url?.takeIf { it.isNotBlank() }
+                        ?: return@withLock actionFailure(
+                            PlayerError.InvalidState("External subtitle track $trackId has no valid URL."),
+                        )
+                    val beforeTrackIds = readMpvSubtitleTrackIds()
+                    addExternalSubtitle(
+                        url = externalUrl,
+                        sourceUri = activeSession.uri,
+                        title = external.displayName ?: trackId,
+                        language = external.language,
+                        select = true,
+                    ).also { added ->
+                        if (added) {
+                            activeExternalSubtitleSids[trackId] = resolveAssignedExternalSubtitleSid(
+                                beforeTrackIds = beforeTrackIds,
+                                select = true,
+                                activeSession = activeSession,
+                                loadedSids = activeExternalSubtitleSids,
+                            )
+                        }
+                    }
+                }
             } else {
                 handle.setPropertyString("sid", activeSession.mpvSubtitleId(trackId) ?: trackId)
             }
@@ -803,7 +849,27 @@ internal class DesktopMediampMediaPlayer(
                 PlayerError.InvalidState("Video track $trackId is not available in the current source."),
             )
         }
-        if (!handle.setPropertyString("vid", activeSession.mpvVideoId(trackId))) {
+        val nativeVideoCount = mpvNativeTrackCount("video")
+        if (shouldRejectTranscodedTrackSwitch(
+                delivery = activeSession.delivery,
+                requestedTrackId = trackId,
+                negotiatedTrackId = activeSession.negotiatedTracks.videoTrackId,
+                availableTrackCount = activeSession.tracks.video.size,
+                nativeTrackCount = nativeVideoCount,
+            )
+        ) {
+            return@withLock actionFailure(
+                PlayerError.UnsupportedOperation(
+                    "Cannot switch video track to $trackId on a single-group transcoded stream without renegotiation.",
+                ),
+            )
+        }
+        val mpvVideoId = if (activeSession.delivery == PlayerMediaDelivery.Transcoded && nativeVideoCount == 1) {
+            "1"
+        } else {
+            activeSession.mpvVideoId(trackId)
+        }
+        if (!handle.setPropertyString("vid", mpvVideoId)) {
             return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected video track selection $trackId."))
         }
         updateSelectedTracksLocked(activeSession, activeSession.selectedTracks.copy(videoTrackId = trackId))
@@ -1017,6 +1083,7 @@ internal class DesktopMediampMediaPlayer(
             activeSurfaceHandle = null
             currentMedia = null
             session = null
+            activeExternalSubtitleSids = ConcurrentHashMap()
             lastLoadedOrigin = null
             loadEpoch.release()
             try {
@@ -1103,11 +1170,12 @@ internal class DesktopMediampMediaPlayer(
         media: PlayerMedia,
         activeSession: MediampLoadSession,
         activeMediaData: UriMediaData,
+        sessionExternalSids: ConcurrentHashMap<String, String>,
     ) {
         sessionObserversJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             observePlayerState(epochId)
             observePlaybackEvents(epochId, media, activeMediaData)
-            observePosition(epochId, media, activeSession)
+            observePosition(epochId, media, activeSession, sessionExternalSids)
             observeBuffering(epochId)
             observeMediaProperties(epochId)
             if (me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.isEnabled) {
@@ -1217,6 +1285,7 @@ internal class DesktopMediampMediaPlayer(
         epochId: Long,
         media: PlayerMedia,
         activeSession: MediampLoadSession,
+        sessionExternalSids: ConcurrentHashMap<String, String>,
     ) {
         launch(start = CoroutineStart.UNDISPATCHED) {
             var firstFrameEmitted = false
@@ -1235,7 +1304,7 @@ internal class DesktopMediampMediaPlayer(
                 if (!firstFrameEmitted && loadEpoch.ownsActive(epochId)) {
                     firstFrameEmitted = true
                     emitForEpoch(epochId, PlayerEvent.FirstFrameRendered())
-                    applyExternalSubtitlesForSession(epochId, activeSession)
+                    applyExternalSubtitlesForSession(epochId, activeSession, sessionExternalSids)
                 }
             }
         }
@@ -1449,20 +1518,34 @@ internal class DesktopMediampMediaPlayer(
     private suspend fun applyExternalSubtitlesForSession(
         epochId: Long,
         activeSession: MediampLoadSession,
+        sessionExternalSids: ConcurrentHashMap<String, String>,
     ) {
-        val selectedId = activeSession.selectedTracks.subtitleTrackId
+        val selectedId = session?.takeIf { loadEpoch.ownsActive(epochId) }?.selectedTracks?.subtitleTrackId
+            ?: activeSession.selectedTracks.subtitleTrackId
         activeSession.externalSubtitles.forEach { subtitle ->
             if (!loadEpoch.ownsActive(epochId)) return
-            val url = subtitle.url ?: return@forEach
+            if (sessionExternalSids.containsKey(subtitle.id)) return@forEach
+            val url = subtitle.url?.takeIf { it.isNotBlank() } ?: return@forEach
+            val select = subtitle.id == selectedId
+            val beforeTrackIds = readMpvSubtitleTrackIds()
             val accepted = addExternalSubtitle(
                 url = url,
                 sourceUri = activeSession.uri,
                 title = subtitle.displayName ?: subtitle.id,
                 language = subtitle.language,
-                select = subtitle.id == selectedId,
+                select = select,
             )
-            // 原实现忽略返回值，sub-add 被拒完全不留痕。视频照常播放，属动作级失败：发 ActionFailed，不切 Error。
-            if (!accepted && loadEpoch.ownsActive(epochId)) {
+            if (accepted) {
+                if (loadEpoch.ownsActive(epochId)) {
+                    sessionExternalSids[subtitle.id] = resolveAssignedExternalSubtitleSid(
+                        beforeTrackIds = beforeTrackIds,
+                        select = select,
+                        activeSession = activeSession,
+                        loadedSids = sessionExternalSids,
+                    )
+                }
+            } else if (loadEpoch.ownsActive(epochId)) {
+                // 原实现忽略返回值，sub-add 被拒完全不留痕。视频照常播放，属动作级失败：发 ActionFailed，不切 Error。
                 emitForEpoch(
                     epochId,
                     PlayerEvent.ActionFailed(
@@ -1471,6 +1554,53 @@ internal class DesktopMediampMediaPlayer(
                 )
             }
         }
+    }
+
+    private fun mpvNativeTrackCount(mpvTrackType: String): Int {
+        val count = handle.getPropertyString("track-list/count")?.toIntOrNull()
+        if (count == null || count <= 0) return 1
+        var matches = 0
+        for (index in 0 until count) {
+            if (handle.getPropertyString("track-list/$index/type") == mpvTrackType) {
+                matches += 1
+            }
+        }
+        return if (matches > 0) matches else 1
+    }
+
+    private fun readMpvSubtitleTrackIds(): Set<String>? {
+        val count = handle.getPropertyString("track-list/count")?.toIntOrNull() ?: return null
+        if (count < 0) return null
+        val ids = LinkedHashSet<String>()
+        for (index in 0 until count) {
+            if (handle.getPropertyString("track-list/$index/type") == "sub") {
+                handle.getPropertyString("track-list/$index/id")?.takeIf { it.isNotBlank() }?.let(ids::add)
+            }
+        }
+        return ids
+    }
+
+    private fun resolveAssignedExternalSubtitleSid(
+        beforeTrackIds: Set<String>?,
+        select: Boolean,
+        activeSession: MediampLoadSession,
+        loadedSids: Map<String, String>,
+    ): String {
+        if (beforeTrackIds != null) {
+            val afterTrackIds = readMpvSubtitleTrackIds()
+            if (afterTrackIds != null) {
+                val added = afterTrackIds.firstOrNull { it !in beforeTrackIds }
+                if (added != null) return added
+            }
+        }
+        if (select) {
+            val activeSid = handle.getPropertyString("sid")
+                ?.takeIf { it.isNotBlank() && it != "no" && it != "auto" }
+            if (activeSid != null) return activeSid
+        }
+        val maxEmbeddedOrdinal = activeSession.subtitleOrdinals.values.mapNotNull { it.toIntOrNull() }.maxOrNull() ?: 0
+        val maxLoadedSid = loadedSids.values.mapNotNull { it.toIntOrNull() }.maxOrNull() ?: 0
+        return (maxOf(maxEmbeddedOrdinal, maxLoadedSid) + 1).toString()
     }
 
     internal fun addExternalSubtitle(

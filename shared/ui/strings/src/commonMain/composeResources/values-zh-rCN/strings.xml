@@ -836,6 +836,7 @@
     <string name="server_order_save_failed">服务器顺序保存失败：%1$s</string>
     <string name="server_sidebar_pin_save_failed">侧边栏钉选设置保存失败：%1$s</string>
     <string name="server_signed_out_message">已退出登录</string>
+    <string name="server_tag_editor_duplicate_tag">标签「%1$s」已存在</string>
     <string name="server_tag_editor_input_placeholder">新标签</string>
     <string name="server_tag_editor_remove_tag">删除标签 %1$s</string>
     <string name="server_tag_editor_title">编辑标签 · %1$s</string>

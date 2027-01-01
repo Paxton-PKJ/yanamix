@@ -52,6 +52,7 @@ import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
@@ -131,7 +132,7 @@ private fun Modifier.detailsHeroBottomFadeModifier(): Modifier =
 internal fun DetailsHeroBackdrop(
     detail: MediaDetail,
     heroHeight: Dp,
-    verticalParallaxScrollPx: Float,
+    verticalParallaxScrollPx: () -> Float,
     frostedPageBackgroundEnabled: Boolean,
     onGenreClick: (LibraryId?, GenreRef) -> Unit,
     modifier: Modifier = Modifier,
@@ -141,7 +142,6 @@ internal fun DetailsHeroBackdrop(
     val backdropUrl = detailsPageBackdropUrl(detail)
     val logoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
     val lightLogoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
-    val bgParallaxY = verticalParallaxScrollPx.coerceAtLeast(0f) * DetailsHeroVerticalParallaxFactor
     val gradientColor = MaterialTheme.colorScheme.background
     // 毛玻璃态：hero 图未就绪时什么都不画，透出下方整窗毛玻璃底；纯色态保留默认不透明占位。
     val heroPlaceholderSlot: (@Composable () -> Unit)? =
@@ -163,7 +163,10 @@ internal fun DetailsHeroBackdrop(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { translationY = bgParallaxY },
+                    .graphicsLayer {
+                        translationY =
+                            verticalParallaxScrollPx().coerceAtLeast(0f) * DetailsHeroVerticalParallaxFactor
+                    },
             ) {
                 if (backdropUrl != null) {
                     AsyncMediaImage(
@@ -419,9 +422,10 @@ private fun DetailsGenreRow(
  * 无填充、无描边；悬停/焦点/按压时提至全不透明并加下划线，保证在封面 hero 上可辨。
  */
 @Composable
-private fun DetailsGenreLabel(
+internal fun DetailsGenreLabel(
     name: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -437,7 +441,12 @@ private fun DetailsGenreLabel(
         textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
+        modifier = modifier
+            .yanamixFocusRing(
+                focused = isFocused,
+                shape = MaterialTheme.shapes.small,
+                inset = false,
+            )
             // padding 在 clickable/hoverable 之前：扩大可点/可悬停区域。
             .padding(horizontal = spacingXS, vertical = 2.dp)
             .hoverable(interactionSource)
