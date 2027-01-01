@@ -1,15 +1,16 @@
 package me.paxton.yanamix.danmaku.ui
 
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.PrintStream
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
 
 /**
  * 桌面原始帧探针的**导出与默认关闭**回归（desktopTest，仅 JVM）：
@@ -212,26 +213,30 @@ class DanmakuFrameTraceExportTest {
     @Test
     fun partCollision_isNotOverwritten_exportFailsVisibly_targetUntouched() {
         val dir = Files.createTempDirectory("yanamix-trace-part").toFile()
-        val captured = ByteArrayOutputStream()
-        val previousErr = System.err
-        try {
-            withProperty(dir.absolutePath) {
-                System.setErr(PrintStream(captured, true, "UTF-8"))
-                val trace = openDanmakuFrameTrace("BOTH")!! as DesktopDanmakuFrameTrace
-                // 预置同名 .part（模拟既有残留）：导出须以 CREATE_NEW **显式失败**，绝不覆盖既有字节。
-                val part = File(trace.targetFile.parentFile, trace.targetFile.name + ".part")
-                part.writeText("PRESERVED-BYTES")
-                trace.recordSyntheticTick()
-                trace.close()
-                val writer = trace.exportThread!!
-                writer.join(10_000)
-                assertFalse(writer.isAlive)
-                assertEquals("PRESERVED-BYTES", part.readText(), "既有 .part 字节不得被覆盖")
-                assertFalse(trace.targetFile.exists(), "导出失败时不得生成目标 CSV")
-            }
-        } finally {
-            System.setErr(previousErr)
+        val logged = CopyOnWriteArrayList<Triple<DanmakuDiagnosticLogLevel, String, String>>()
+        val logger = DanmakuDiagnosticLogger { level, tag, message, _ ->
+            logged += Triple(level, tag, message)
         }
-        assertTrue(captured.toString("UTF-8").contains("export FAILED"), "失败必须可见（stderr 打印 FAILED）")
+        withProperty(dir.absolutePath) {
+            val trace = openDanmakuFrameTrace("BOTH", logger = logger)!! as DesktopDanmakuFrameTrace
+            // 预置同名 .part（模拟既有残留）：导出须以 CREATE_NEW **显式失败**，绝不覆盖既有字节。
+            val part = File(trace.targetFile.parentFile, trace.targetFile.name + ".part")
+            part.writeText("PRESERVED-BYTES")
+            trace.recordSyntheticTick()
+            trace.close()
+            val writer = trace.exportThread!!
+            writer.join(10_000)
+            assertFalse(writer.isAlive)
+            assertEquals("PRESERVED-BYTES", part.readText(), "既有 .part 字节不得被覆盖")
+            assertFalse(trace.targetFile.exists(), "导出失败时不得生成目标 CSV")
+        }
+        assertTrue(
+            logged.any { (level, tag, message) ->
+                level == DanmakuDiagnosticLogLevel.Error &&
+                    tag == "DanmakuFrameTrace" &&
+                    message.contains("Frame trace export failed")
+            },
+            "失败必须可见（经 DanmakuDiagnosticLogger 记录失败）; logged=$logged",
+        )
     }
 }

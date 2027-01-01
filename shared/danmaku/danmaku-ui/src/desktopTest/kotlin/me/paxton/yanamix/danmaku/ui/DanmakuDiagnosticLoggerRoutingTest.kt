@@ -1,6 +1,8 @@
 package me.paxton.yanamix.danmaku.ui
 
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -23,16 +25,25 @@ class DanmakuDiagnosticLoggerRoutingTest {
         val logger = DanmakuDiagnosticLogger { level, tag, message, cause ->
             records += RecordedLog(level, tag, message, cause)
         }
+        val initEntered = CountDownLatch(1)
+        val allowFailure = CountDownLatch(1)
         val renderer = DesktopAtlasTextRenderer(
-            initializeCapture = { throw IllegalStateException("atlas init boom") },
+            initializeCapture = {
+                initEntered.countDown()
+                check(allowFailure.await(10, TimeUnit.SECONDS)) { "Timed out waiting for close()" }
+                throw IllegalStateException("atlas init boom")
+            },
             logger = logger,
         )
         try {
+            assertTrue(initEntered.await(10, TimeUnit.SECONDS), "Atlas initializer must start before close()")
             renderer.close()
+            allowFailure.countDown()
             assertFailsWith<IllegalStateException> {
                 renderer.awaitClosed()
             }
         } finally {
+            allowFailure.countDown()
             renderer.close()
         }
 

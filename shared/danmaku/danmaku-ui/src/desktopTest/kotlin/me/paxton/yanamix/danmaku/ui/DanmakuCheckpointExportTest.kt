@@ -1,14 +1,15 @@
 package me.paxton.yanamix.danmaku.ui
 
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.PrintStream
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
 
 /**
  * 桌面回调检查点 sidecar 的**工厂、关联与导出**回归（desktopTest，仅 JVM，**不**启动 GUI/native 媒体）：
@@ -68,6 +69,7 @@ class DanmakuCheckpointExportTest {
         checkpointsOn: Boolean = true,
         source: ThreadCpuTimeSource,
         clock: FakeClock = FakeClock(),
+        logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
     ): DesktopDanmakuFrameTrace =
         DesktopDanmakuFrameTrace(
             targetFile = File(dir, "danmaku-frame-trace-$sessionId.csv"),
@@ -76,6 +78,7 @@ class DanmakuCheckpointExportTest {
             checkpointsOn = checkpointsOn,
             cpuTimeSource = source,
             nanoClock = clock,
+            logger = logger,
         )
 
     private fun DesktopDanmakuFrameTrace.recordSyntheticTick(frameTimeNanos: Long = 100L, paused: Boolean = false) =
@@ -270,21 +273,25 @@ class DanmakuCheckpointExportTest {
     @Test
     fun existingCheckpointsFile_isNeverOverwritten_exportFailsVisibly_frameStillExports() {
         val dir = tempDir("yanamix-ck-nooverwrite")
-        val trace = newTrace(dir, source = FakeCpuSource(listOf(1L)))
-        trace.checkpointsFile.writeText("PRESERVED-CHECKPOINT-BYTES")
-        val captured = ByteArrayOutputStream()
-        val prevErr = System.err
-        try {
-            System.setErr(PrintStream(captured, true, "UTF-8"))
-            trace.recordCheckpoint(DanmakuCheckpointKind.TickAfterRecord)
-            trace.close()
-            trace.exportThread!!.join(20_000)
-            assertFalse(trace.exportThread!!.isAlive)
-        } finally {
-            System.setErr(prevErr)
+        val logged = CopyOnWriteArrayList<Triple<DanmakuDiagnosticLogLevel, String, String>>()
+        val logger = DanmakuDiagnosticLogger { level, tag, message, _ ->
+            logged += Triple(level, tag, message)
         }
+        val trace = newTrace(dir, source = FakeCpuSource(listOf(1L)), logger = logger)
+        trace.checkpointsFile.writeText("PRESERVED-CHECKPOINT-BYTES")
+        trace.recordCheckpoint(DanmakuCheckpointKind.TickAfterRecord)
+        trace.close()
+        trace.exportThread!!.join(20_000)
+        assertFalse(trace.exportThread!!.isAlive)
         assertEquals("PRESERVED-CHECKPOINT-BYTES", trace.checkpointsFile.readText(), "既有字节不得被覆盖")
-        assertTrue(captured.toString("UTF-8").contains("checkpoint sidecar export FAILED"), "失败必须可见")
+        assertTrue(
+            logged.any { (level, tag, message) ->
+                level == DanmakuDiagnosticLogLevel.Error &&
+                    tag == "DanmakuFrameTrace" &&
+                    message.contains("Checkpoint sidecar export failed")
+            },
+            "失败必须可见; logged=$logged",
+        )
         assertTrue(trace.targetFile.isFile, "帧 CSV 与检查点独立成败")
         assertTrue(trace.timelineFile.isFile, "timeline sidecar 与检查点独立成败")
     }
