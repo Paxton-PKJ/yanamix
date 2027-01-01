@@ -1,44 +1,75 @@
 package me.paxton.yanamix.feature.synccenter
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.sync.SyncQueueObservation
 import me.paxton.yanamix.data.sync.SyncQueueRow
 import me.paxton.yanamix.data.sync.SyncQueueSnapshot
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.repository.ServerRepository
 
 /**
- * 同步中心 sheet 内容的持有者：把队列快照投影成 [SyncCenterUiState]，并把用户动作原样转发给
+ * 同步中心 sheet 内容的持有者：把队列观察状态投影成 [SyncCenterUiState]，并把用户动作原样转发给
  * [SyncQueueActions]。
  *
- * **订阅只建一次。** [queue] 在 `init` 里收集一次，不随 sheet 开合重订——sheet 的开合是 app-shell 的
+ * **订阅只建一次。** [observations] 在 `init` 里收集一次，不随 sheet 开合重订——sheet 的开合是 app-shell 的
  * `syncSheetOpen` 布尔（.4），与本 holder 的生命周期无关。本模块存在「订阅建立次数失控」的结构性风险
  * （sheet 反复开合 + 状态回写），故这条由测试逐次钉住。
  *
  * **动作一律只转发，不做任何本地列表修改。** 列表变化**只能**来自上游重发射：删掉一行 Pending 后，
  * 本地值的回退由既有 SQL 派生完成（ADR-0072 决策 A），因此界面侧**不得**在动作路径上自行增删行，
- * 否则会出现第二套失效传播路径。唯一例外是 [ClearConfirm] 的显隐——它不是列表内容，而是与列表正交的
- * 对话框状态，且必须由用户动作驱动（清空按钮 / 确认 / 取消）。
+ * 否则会出现第二套失效传播路径。唯一例外是 [ClearConfirm] 与 `actionError`——它们与列表内容正交，
+ * 不改变队列行。
  *
- * **动作结果（取消是否生效、重试的去向）不进本类状态**，全部经上游重发射反映，故 [SyncQueueActions]
- * 不返回结果。
- *
- * @param queue 队列快照流。**唯一允许的生产来源是 `SyncQueueObserver.state`**（`shared/data`，
- *   `replay = 1` 的 `SharedFlow`）；.4 接线时直接传它。本类只依赖 [Flow] 形态，使测试可以用
- *   `MutableSharedFlow` 逐条驱动判据，无需构造缓存与同步器。
+ * @param observations 类型化队列观察状态流。生产来源是 `SyncQueueObserver.observation`。
  * @param serverRepository 只用于把 `serverId` 换成显示名（见 [resolveServerNames]）。
  */
 class SyncCenterStateHolder(
-    queue: Flow<SyncQueueSnapshot>,
+    observations: Flow<SyncQueueObservation>,
     private val actions: SyncQueueActions,
     private val serverRepository: ServerRepository,
     private val scope: CoroutineScope,
+    private val onRefreshQueue: () -> Unit = {},
 ) {
+    /**
+     * 兼容快照流构造：把 [Flow<SyncQueueSnapshot>] 适配为单次订阅的 [SyncQueueObservation] 流，
+     * 供既有直接驱动快照流的测试复用。
+     */
+    constructor(
+        queue: Flow<SyncQueueSnapshot>,
+        actions: SyncQueueActions,
+        serverRepository: ServerRepository,
+        scope: CoroutineScope,
+    ) : this(
+        observations = queue
+            .map<SyncQueueSnapshot, SyncQueueObservation> { SyncQueueObservation.Ready(it) }
+            .catch { cause ->
+                if (cause is CancellationException) throw cause
+                emit(
+                    SyncQueueObservation.Error(
+                        DomainError.StorageFailure(
+                            message = "Failed to observe sync queue.",
+                            cause = cause::class.simpleName ?: "Throwable",
+                            code = DomainErrorCode.SyncQueueReadFailed,
+                        ),
+                    ),
+                )
+            },
+        actions = actions,
+        serverRepository = serverRepository,
+        scope = scope,
+    )
+
     private val mutableState = MutableStateFlow<SyncCenterUiState>(SyncCenterUiState.Loading)
 
     val state: StateFlow<SyncCenterUiState> = mutableState.asStateFlow()
@@ -51,23 +82,48 @@ class SyncCenterStateHolder(
 
     init {
         scope.launch {
-            queue.collect { snapshot -> onSnapshot(snapshot) }
+            observations
+                .catch { cause ->
+                    if (cause is CancellationException) throw cause
+                    emit(
+                        SyncQueueObservation.Error(
+                            DomainError.StorageFailure(
+                                message = "Failed to observe sync queue.",
+                                cause = cause::class.simpleName ?: "Throwable",
+                                code = DomainErrorCode.SyncQueueReadFailed,
+                            ),
+                        ),
+                    )
+                }
+                .collect { observation -> onObservation(observation) }
         }
+    }
+
+    /** 手动重试读取队列（用于 [SyncCenterUiState.Error] 态恢复）。 */
+    fun retryLoad() {
+        onRefreshQueue()
+    }
+
+    /** 关闭最近一次动作失败的错误提示，不触碰队列。 */
+    fun dismissActionError() {
+        val current = mutableState.value
+        if (current !is SyncCenterUiState.Content || current.actionError == null) return
+        mutableState.value = current.copy(actionError = null)
     }
 
     /** 取消一条尚未发出的改动（InFlight 行的取消在数据层不生效，这里同样不做本地修改）。 */
     fun cancel(id: Long) {
-        scope.launch { actions.cancel(id) }
+        runAction { actions.cancel(id) }
     }
 
     /** 重发一条失败的改动。三种去向（重新排队 / 被取代 / 行已不存在）都经上游重发射反映。 */
     fun retry(id: Long) {
-        scope.launch { actions.retry(id) }
+        runAction { actions.retry(id) }
     }
 
     /** 丢弃一条失败的改动。 */
     fun discard(id: Long) {
-        scope.launch { actions.discard(id) }
+        runAction { actions.discard(id) }
     }
 
     /**
@@ -76,8 +132,10 @@ class SyncCenterStateHolder(
      */
     fun clearAll() {
         mutableState.value = when (val current = mutableState.value) {
-            // Loading 态没有可提交的清空请求（清空按钮只存在于 Content 的标题行）。
-            SyncCenterUiState.Loading -> current
+            // Loading / Error 态没有可提交的清空请求（清空按钮只存在于 Content 的标题行）。
+            SyncCenterUiState.Loading,
+            is SyncCenterUiState.Error,
+            -> current
             is SyncCenterUiState.Content -> current.copy(
                 clearConfirm = ClearConfirm.Visible(inFlightCount = current.inFlightCount),
             )
@@ -95,7 +153,7 @@ class SyncCenterStateHolder(
         val current = mutableState.value
         if (current !is SyncCenterUiState.Content || current.clearConfirm !is ClearConfirm.Visible) return
         mutableState.value = current.copy(clearConfirm = ClearConfirm.Hidden)
-        scope.launch { actions.clearQueue() }
+        runAction { actions.clearQueue() }
     }
 
     /** 取消清空：只关确认框，不触碰队列。 */
@@ -105,16 +163,53 @@ class SyncCenterStateHolder(
         mutableState.value = current.copy(clearConfirm = ClearConfirm.Hidden)
     }
 
+    private fun runAction(block: suspend () -> DomainResult<Unit>) {
+        val current = mutableState.value
+        if (current is SyncCenterUiState.Content && current.actionError != null) {
+            mutableState.value = current.copy(actionError = null)
+        }
+        scope.launch {
+            val result = try {
+                block()
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Throwable) {
+                DomainResult.Failure(
+                    DomainError.StorageFailure(
+                        message = "Sync queue action failed.",
+                        cause = cause::class.simpleName ?: "Throwable",
+                        code = DomainErrorCode.SyncQueueActionFailed,
+                    ),
+                )
+            }
+            if (result is DomainResult.Failure) {
+                val latest = mutableState.value
+                if (latest is SyncCenterUiState.Content) {
+                    mutableState.value = latest.copy(actionError = result.error)
+                }
+            }
+        }
+    }
+
+    private suspend fun onObservation(observation: SyncQueueObservation) {
+        when (observation) {
+            SyncQueueObservation.Loading -> mutableState.value = SyncCenterUiState.Loading
+            is SyncQueueObservation.Error -> mutableState.value = SyncCenterUiState.Error(observation.error)
+            is SyncQueueObservation.Ready -> onSnapshot(observation.snapshot)
+        }
+    }
+
     private suspend fun onSnapshot(snapshot: SyncQueueSnapshot) {
         resolveServerNames(snapshot.rows)
+        val previousContent = mutableState.value as? SyncCenterUiState.Content
         mutableState.value = SyncCenterUiState.Content(
             groups = groupsOf(snapshot),
             inFlightCount = snapshot.inFlightCount,
             isOnline = snapshot.isOnline,
             // 确认框的显隐与它锁定的计数**不随快照变化**：它是用户正在看的那个对话框，
             // 上游重发射只更新列表。
-            clearConfirm = (mutableState.value as? SyncCenterUiState.Content)?.clearConfirm
-                ?: ClearConfirm.Hidden,
+            clearConfirm = previousContent?.clearConfirm ?: ClearConfirm.Hidden,
+            actionError = previousContent?.actionError,
         )
     }
 

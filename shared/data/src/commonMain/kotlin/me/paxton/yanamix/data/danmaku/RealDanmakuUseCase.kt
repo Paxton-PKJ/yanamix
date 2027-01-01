@@ -1,12 +1,13 @@
 package me.paxton.yanamix.data.danmaku
 
 import java.util.Locale
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,6 +38,7 @@ class RealDanmakuUseCase(
     private val settingsRepository: DanmakuSettingsRepository,
     private val logger: AppLogger? = null,
     private val maxCachedEpisodes: Int = DEFAULT_MAX_CACHED_EPISODES,
+    private val fetchScope: CoroutineScope? = null,
 ) : DanmakuUseCase {
 
     init {
@@ -529,7 +531,13 @@ class RealDanmakuUseCase(
                     waiters = 1,
                     cacheOnSuccess = cacheOnSuccess,
                 )
-                created.runnerJob = CoroutineScope(runnerContext + SupervisorJob()).launch(start = CoroutineStart.LAZY) {
+                val parentContext = fetchScope?.coroutineContext
+                val fallbackExceptionHandler =
+                    parentContext?.get(CoroutineExceptionHandler) ?: EmptyCoroutineContext
+                val parentJob = parentContext?.get(Job) ?: EmptyCoroutineContext
+                val launchContext = fallbackExceptionHandler + runnerContext + parentJob
+                inFlightFetches[key] = created
+                val runnerJob = CoroutineScope(launchContext).launch(start = CoroutineStart.LAZY) {
                     try {
                         val fetchResult = safeProviderCall { provider.fetch(episodeId) }
                         synchronized(fetchLock) {
@@ -561,10 +569,24 @@ class RealDanmakuUseCase(
                             created.completed = true
                         }
                         created.result.completeExceptionally(error)
-                        throw error
                     }
                 }
-                inFlightFetches[key] = created
+                created.runnerJob = runnerJob
+                runnerJob.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        val cancellation = cause as? CancellationException
+                            ?: CancellationException("Danmaku fetch cancelled", cause)
+                        synchronized(fetchLock) {
+                            if (inFlightFetches[key] === created) {
+                                inFlightFetches.remove(key)
+                            }
+                            created.completed = true
+                        }
+                        if (!created.result.isCompleted) {
+                            created.result.cancel(cancellation)
+                        }
+                    }
+                }
                 entry = created
                 shouldStart = true
             }

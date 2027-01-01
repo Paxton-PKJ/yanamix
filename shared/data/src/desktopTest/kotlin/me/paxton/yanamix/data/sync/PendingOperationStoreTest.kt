@@ -44,6 +44,7 @@ import me.paxton.yanamix.data.cache.resolveEffectiveWatchStatus
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import me.paxton.yanamix.data.cache.toDetailUserState
 import me.paxton.yanamix.data.cache.toRestoredWatchedState
+import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -996,7 +997,7 @@ class PendingOperationStoreTest {
         store.markFailed(operation.id, "ResponseFailure", "404", responseReceivedAtEpochMs = now)
 
         now = 300L
-        val retried = store.retryFailed(operation.id)
+        val retried = assertIs<DomainResult.Success<PendingOperationStore.FailedRetryResult>>(store.retryFailed(operation.id)).value
         assertTrue(retried is PendingOperationStore.FailedRetryResult.Requeued)
         val record = (retried as PendingOperationStore.FailedRetryResult.Requeued).record
         assertEquals(operation.id, record.id)
@@ -1030,7 +1031,7 @@ class PendingOperationStoreTest {
         val replacement = store.enqueue(input(payload = "false", kind = PendingOperationKind.SetFavorite))
 
         assertNull(cache.pendingOperationQueries.selectById(failedFavorite.id).executeAsOneOrNull())
-        assertEquals(PendingOperationStore.FailedRetryResult.NotFound, store.retryFailed(failedFavorite.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.NotFound), store.retryFailed(failedFavorite.id))
         assertEquals(listOf(replacement.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })
         assertEquals(listOf(failedWatched.id), store.failedByBucket("server-1", "user-1", "media-1").map { it.id })
         assertEquals(
@@ -1112,7 +1113,7 @@ class PendingOperationStoreTest {
         )
         val newer = store.pendingByBucket("server-1", "user-1", "media-1").single()
 
-        val retryResult = store.retryFailed(first.id)
+        val retryResult = assertIs<DomainResult.Success<PendingOperationStore.FailedRetryResult>>(store.retryFailed(first.id)).value
         assertEquals(PendingOperationStore.FailedRetryResult.Superseded, retryResult)
         assertNull(cache.pendingOperationQueries.selectById(first.id).executeAsOneOrNull())
         assertEquals(listOf(newer.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })
@@ -1142,7 +1143,7 @@ class PendingOperationStoreTest {
         assertNull(cache.pendingOperationQueries.selectById(failedWatched.id).executeAsOneOrNull())
         assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
         now = 400L
-        assertEquals(PendingOperationStore.FailedRetryResult.NotFound, store.retryFailed(failedWatched.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.NotFound), store.retryFailed(failedWatched.id))
         assertEquals(
             listOf(pendingProgress.id),
             store.pendingByBucket("server-1", "user-1", "media-1").map { it.id },
@@ -1179,7 +1180,7 @@ class PendingOperationStoreTest {
         assertNull(cache.pendingOperationQueries.selectById(failedProgress.id).executeAsOneOrNull())
         assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
         now = 400L
-        assertEquals(PendingOperationStore.FailedRetryResult.NotFound, store.retryFailed(failedProgress.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.NotFound), store.retryFailed(failedProgress.id))
         assertEquals(
             listOf(pendingWatched.id),
             store.pendingByBucket("server-1", "user-1", "media-1").map { it.id },
@@ -1209,7 +1210,7 @@ class PendingOperationStoreTest {
         store.markInFlight(second.id)
         store.markFailed(second.id, "ResponseFailure", "404")
 
-        assertTrue(store.discardFailed(first.id))
+        assertEquals(DomainResult.Success(true), store.discardFailed(first.id))
         assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
         assertEquals(1, store.failedByBucket("server-1", "user-1", "media-2").size)
     }
@@ -1362,7 +1363,7 @@ class PendingOperationStoreTest {
         val before = cache.pendingOperationQueries.selectById(operation.id).executeAsOne()
 
         now = 500L
-        assertFalse(store.cancelPending(operation.id))
+        assertEquals(DomainResult.Success(false), store.cancelPending(operation.id))
 
         val after = cache.pendingOperationQueries.selectById(operation.id).executeAsOne()
         assertEquals(PendingOperationState.InFlight.name, after.state)
@@ -1382,7 +1383,7 @@ class PendingOperationStoreTest {
         store.markInFlight(failed.id)
         store.markFailed(failed.id, errorKind = "ResponseFailure", errorDetail = "404")
 
-        val cleared = store.clearQueue()
+        val cleared = assertIs<DomainResult.Success<Int>>(store.clearQueue()).value
 
         // 先断言不变量（InFlight 必须活下来），再看返回的删除行数：前者是语义，后者是报数。
         assertEquals(1, cache.pendingOperationQueries.selectInFlight().executeAsList().size)
@@ -1401,7 +1402,7 @@ class PendingOperationStoreTest {
         val target = store.enqueue(input(payload = "true", serverId = "server-1", entityId = "media-1"))
         val other = store.enqueue(input(payload = "true", serverId = "server-2", entityId = "media-1"))
 
-        assertEquals(1, store.clearQueue("server-1"))
+        assertEquals(DomainResult.Success(1), store.clearQueue("server-1"))
 
         assertNull(cache.pendingOperationQueries.selectById(target.id).executeAsOneOrNull())
         assertNotNull(cache.pendingOperationQueries.selectById(other.id).executeAsOneOrNull())
@@ -1412,7 +1413,7 @@ class PendingOperationStoreTest {
         val store = PendingOperationStore(YanamixCache(newDriver()))
         val operation = store.enqueue(input(payload = "true"))
 
-        assertTrue(store.cancelPending(operation.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(operation.id))
 
         var processCalls = 0
         store.drainBucket("server-1", "user-1", "media-1") {
@@ -1443,7 +1444,7 @@ class PendingOperationStoreTest {
             }
         }
         entered.await()
-        assertFalse(store.cancelPending(operation.id))
+        assertEquals(DomainResult.Success(false), store.cancelPending(operation.id))
         assertNotNull(cache.pendingOperationQueries.selectById(operation.id).executeAsOneOrNull())
 
         release.complete(Unit)
@@ -1943,7 +1944,7 @@ class PendingOperationStoreTest {
         )
 
         // Cancelling Pending ReportStop preserves SetFavorite and rolls back derived playback position.
-        assertTrue(store.cancelPending(stop.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(stop.id))
         assertEquals(listOf(fav.id), store.pendingByBucket("server-1", "user-1", "media-cancel").map { it.id })
         val effAfterCancel = cache.cachedMediaUserStateQueries
             .selectEffectiveUserStates("server-1", "user-1", listOf("media-cancel"))
@@ -1961,8 +1962,8 @@ class PendingOperationStoreTest {
             lastPlayedEpochMs = 3_000L,
         )
         store.markInFlight(stop2.id)
-        assertFalse(store.cancelPending(stop2.id))
-        assertEquals(1, store.clearQueue()) // Only fav (Pending) cleared; InFlight stop2 remains.
+        assertEquals(DomainResult.Success(false), store.cancelPending(stop2.id))
+        assertEquals(DomainResult.Success(1), store.clearQueue()) // Only fav (Pending) cleared; InFlight stop2 remains.
         assertEquals(PendingOperationState.InFlight, store.operationById(stop2.id)?.state)
     }
 
@@ -2345,25 +2346,27 @@ class PendingOperationStoreTest {
             withContext(callerExecutor.asCoroutineDispatcher()) {
                 callerThreads += Thread.currentThread().name
                 // enqueue / cancelPending
-                assertTrue(store.cancelPending(store.enqueue(input(payload = "true")).id))
+                assertEquals(DomainResult.Success(true), store.cancelPending(store.enqueue(input(payload = "true")).id))
                 // enqueue / markFailed / retryFailed
                 val retried = store.enqueue(input(payload = "true"))
                 store.markInFlight(retried.id)
                 store.markFailed(retried.id, "ResponseFailure", "404")
-                assertIs<PendingOperationStore.FailedRetryResult.Requeued>(store.retryFailed(retried.id))
+                assertIs<PendingOperationStore.FailedRetryResult.Requeued>(
+                    assertIs<DomainResult.Success<PendingOperationStore.FailedRetryResult>>(store.retryFailed(retried.id)).value,
+                )
                 // markFailed / discardFailed
                 store.markInFlight(retried.id)
                 store.markFailed(retried.id, "ResponseFailure", "404")
-                assertTrue(store.discardFailed(retried.id))
+                assertEquals(DomainResult.Success(true), store.discardFailed(retried.id))
                 // enqueue / clearBlockedByServer / failedOperations
                 val blocked = store.enqueue(input(payload = "true"))
                 store.markInFlight(blocked.id)
                 store.markFailed(blocked.id, "ResponseFailure", "404")
                 store.clearBlockedByServer("server-1")
-                assertEquals(1, store.failedOperations().size)
+                assertEquals(1, assertIs<DomainResult.Success<List<PendingOperationRecord>>>(store.failedOperations()).value.size)
                 // deleteByServer / clearQueue
                 store.deleteByServer("server-1")
-                assertEquals(0, store.clearQueue())
+                assertEquals(DomainResult.Success(0), store.clearQueue())
             }
 
             assertEquals(setOf("yanamix-ui-probe"), callerThreads)
@@ -2691,7 +2694,9 @@ class PendingOperationStoreTest {
         assertEquals(listOf(progress.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })
 
         // SetFavorite remains retryable independently of playback/watched operations.
-        assertIs<PendingOperationStore.FailedRetryResult.Requeued>(store.retryFailed(failedFavorite.id))
+        assertIs<PendingOperationStore.FailedRetryResult.Requeued>(
+            assertIs<DomainResult.Success<PendingOperationStore.FailedRetryResult>>(store.retryFailed(failedFavorite.id)).value,
+        )
     }
 
     @Test
@@ -2734,7 +2739,7 @@ class PendingOperationStoreTest {
             null,
         )
         val wakeupsBeforeSameStore = signals.enqueueEvents.get()
-        assertEquals(PendingOperationStore.FailedRetryResult.Superseded, store.retryFailed(oldStop.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.Superseded), store.retryFailed(oldStop.id))
         assertNull(store.operationById(oldStop.id))
         assertEquals(wakeupsBeforeSameStore, signals.enqueueEvents.get(), "Superseded retry must not emit synchronizer wakeup")
 
@@ -2750,7 +2755,7 @@ class PendingOperationStoreTest {
         // Simulate app restart with a fresh PendingOperationStore on the same SQLite database.
         val restartedStore = PendingOperationStore(YanamixCache(driver), clock = { 3_000L })
         val restartedSignals = collectStoreSignals(restartedStore)
-        assertEquals(PendingOperationStore.FailedRetryResult.Superseded, restartedStore.retryFailed(oldWatched.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.Superseded), restartedStore.retryFailed(oldWatched.id))
         assertNull(restartedStore.operationById(oldWatched.id))
         assertEquals(0, restartedSignals.enqueueEvents.get(), "Superseded retry after restart must not wake synchronizer")
         val confirmedS2 = cache.cachedMediaUserStateQueries
@@ -2768,7 +2773,7 @@ class PendingOperationStoreTest {
 
         val secondRestartStore = PendingOperationStore(YanamixCache(driver), clock = { 4_000L })
         val secondRestartSignals = collectStoreSignals(secondRestartStore)
-        assertEquals(PendingOperationStore.FailedRetryResult.Superseded, secondRestartStore.retryFailed(oldWatchedS3.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.Superseded), secondRestartStore.retryFailed(oldWatchedS3.id))
         assertNull(secondRestartStore.operationById(oldWatchedS3.id))
         assertEquals(0, secondRestartSignals.enqueueEvents.get())
     }
@@ -2785,7 +2790,7 @@ class PendingOperationStoreTest {
         store.markFailed(olderProgress.id, "ResponseFailure", "500", responseReceivedAtEpochMs = 1_100L)
 
         val wakeupsBefore = signals.enqueueEvents.get()
-        assertEquals(PendingOperationStore.FailedRetryResult.Superseded, store.retryFailed(olderProgress.id))
+        assertEquals(DomainResult.Success(PendingOperationStore.FailedRetryResult.Superseded), store.retryFailed(olderProgress.id))
         assertNull(store.operationById(olderProgress.id))
         assertEquals(wakeupsBefore, signals.enqueueEvents.get())
         assertEquals(listOf(newerWatched.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })

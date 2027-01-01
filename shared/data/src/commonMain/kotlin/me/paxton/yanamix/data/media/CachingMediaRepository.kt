@@ -148,11 +148,11 @@ class CachingMediaRepository internal constructor(
     )
 
     // Separate typed registries are part of reader identity; no cross-reader payload cast/replay.
-    private val libraryReads = SharedCacheReadSource<CacheReadIdentity, List<LibrarySummary>>()
-    private val browseReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>()
-    private val watchHistoryReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>()
-    private val favoriteReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>()
-    private val favoritePeopleReads = SharedCacheReadSource<CacheReadIdentity, List<PersonSearchItem>>()
+    private val libraryReads = SharedCacheReadSource<CacheReadIdentity, List<LibrarySummary>>(refreshScope)
+    private val browseReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>(refreshScope)
+    private val watchHistoryReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>(refreshScope)
+    private val favoriteReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>(refreshScope)
+    private val favoritePeopleReads = SharedCacheReadSource<CacheReadIdentity, List<PersonSearchItem>>(refreshScope)
 
     init {
         pendingOperationStore?.detailSummaryMaterializer = ::materializeSummaryFromCachedDetail

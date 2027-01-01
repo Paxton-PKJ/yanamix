@@ -4446,7 +4446,7 @@ class CachingMediaRepositoryTest {
         assertEquals(listOf(first.ref.mediaId.value, second.ref.mediaId.value), favoriteIds(listEmissions.last()))
         assertEquals(true, summaryEmissions.last().value?.isFavorite)
 
-        assertTrue(fixture.pendingOperationStore.cancelPending(firstOperation.id))
+        assertEquals(DomainResult.Success(true), fixture.pendingOperationStore.cancelPending(firstOperation.id))
         runCurrent()
 
         assertEquals(listOf(second.ref.mediaId.value), favoriteIds(listEmissions.last()))
