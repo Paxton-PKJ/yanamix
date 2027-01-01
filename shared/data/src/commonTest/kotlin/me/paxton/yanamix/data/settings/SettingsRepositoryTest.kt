@@ -52,7 +52,7 @@ class SettingsRepositoryTest {
         val parent = SupervisorJob()
         val scope = CoroutineScope(parent + UnconfinedTestDispatcher(testScheduler))
         try {
-            val repository = SettingsRepository(store, scope)
+            val repository = RealSettingsRepository(store, scope)
             assertTrue(entered.isCompleted, "Initialization must actually enter the suspended read")
             repository.close()
             runCurrent()
@@ -71,7 +71,7 @@ class SettingsRepositoryTest {
         val store = MemorySettingsStore()
         store.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, true)
 
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         assertEquals(ThemeMode.Dark, repository.themeMode.value)
         assertEquals("dark", store.readString(SettingsRepository.KeyThemeMode))
@@ -84,7 +84,7 @@ class SettingsRepositoryTest {
         val store = MemorySettingsStore()
         store.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, false)
 
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         assertEquals(ThemeMode.Light, repository.themeMode.value)
     }
@@ -93,7 +93,7 @@ class SettingsRepositoryTest {
     fun firstLaunchWithoutAnyKeyDefaultsToAuto() = runTest {
         val store = MemorySettingsStore()
 
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         assertEquals(ThemeMode.Auto, repository.themeMode.value)
         assertNull(store.readString(SettingsRepository.KeyThemeMode))
@@ -105,7 +105,7 @@ class SettingsRepositoryTest {
         store.writeString(SettingsRepository.KeyThemeMode, "light")
         store.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, true)
 
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         assertEquals(ThemeMode.Light, repository.themeMode.value)
     }
@@ -113,7 +113,7 @@ class SettingsRepositoryTest {
     @Test
     fun setThemeModePersistsAndUpdatesFlow() = runTest {
         val store = MemorySettingsStore()
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         repository.setThemeMode(ThemeMode.Dark)
 
@@ -125,7 +125,7 @@ class SettingsRepositoryTest {
     fun selectPaletteDisablesDynamicColorAndPersistsBoth() = runTest {
         val store = MemorySettingsStore()
         store.writeBoolean(SettingsRepository.KeyDynamicColorEnabled, true)
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         repository.selectPalette(ThemePalette.Green)
 
@@ -138,7 +138,7 @@ class SettingsRepositoryTest {
     @Test
     fun setAmoledBlackPersistsAndUpdatesFlow() = runTest {
         val store = MemorySettingsStore()
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         repository.setAmoledBlack(true)
 
@@ -149,7 +149,7 @@ class SettingsRepositoryTest {
     @Test
     fun mediaImageQualityDefaultsToMediumWhenNoKey() = runTest {
         val store = MemorySettingsStore()
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         assertEquals(MediaImageQuality.Medium, repository.mediaImageQuality.value)
         assertNull(store.readString(SettingsRepository.KeyMediaImageQuality))
@@ -158,7 +158,7 @@ class SettingsRepositoryTest {
     @Test
     fun setMediaImageQualityPersistsAndUpdatesFlow() = runTest {
         val store = MemorySettingsStore()
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         repository.setMediaImageQuality(MediaImageQuality.High)
 
@@ -171,7 +171,7 @@ class SettingsRepositoryTest {
         val store = MemorySettingsStore()
         store.writeBoolean(SettingsRepository.KeyAggregationEnabled, false)
 
-        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        val repository = RealSettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
 
         assertEquals(false, repository.aggregationEnabled.value)
         assertEquals(CrossServerRecommendationPreferences(), repository.crossServerRecommendationPreferences.value)
@@ -182,7 +182,7 @@ class SettingsRepositoryTest {
     fun recommendationPreferenceSnapshotSurvivesRepositoryRecreation() = runTest {
         val store = MemorySettingsStore()
         val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
-        val repository = SettingsRepository(store, scope)
+        val repository = RealSettingsRepository(store, scope)
         val detailedOrder = listOf(
             CrossServerComparisonCriterion.AudioCodec,
             CrossServerComparisonCriterion.AudioChannels,
@@ -203,7 +203,7 @@ class SettingsRepositoryTest {
         )
 
         repository.setCrossServerRecommendationPreferences(preferences)
-        val recreated = SettingsRepository(store, scope)
+        val recreated = RealSettingsRepository(store, scope)
 
         assertEquals(preferences, recreated.crossServerRecommendationPreferences.value)
         assertEquals(false, recreated.aggregationEnabled.value)
@@ -222,7 +222,7 @@ class SettingsRepositoryTest {
             }
         }
 
-        val repository = SettingsRepository(
+        val repository = RealSettingsRepository(
             store = store,
             scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
             logger = logger,
@@ -250,7 +250,7 @@ class SettingsRepositoryTest {
             }
         }
 
-        val repository = SettingsRepository(
+        val repository = RealSettingsRepository(
             store = store,
             scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
             logger = logger,
@@ -287,7 +287,7 @@ class SettingsRepositoryTest {
 
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
-            val repository = SettingsRepository(gatedStore, scope)
+            val repository = RealSettingsRepository(gatedStore, scope)
             assertTrue(enteredRead.isCompleted, "Startup load must enter suspended readString")
 
             val themeWrite = launch { repository.setThemeMode(ThemeMode.Light) }
@@ -333,7 +333,7 @@ class SettingsRepositoryTest {
 
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
-            val repository = SettingsRepository(gatedStore, scope)
+            val repository = RealSettingsRepository(gatedStore, scope)
             assertTrue(enteredRead.isCompleted)
             assertEquals(MediaImageQuality.Default, repository.mediaImageQuality.value)
 
@@ -365,7 +365,7 @@ class SettingsRepositoryTest {
 
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
-            val repository = SettingsRepository(store, scope)
+            val repository = RealSettingsRepository(store, scope)
             assertTrue(enteredRead.isCompleted)
 
             val awaited = async { repository.awaitLoaded() }
@@ -408,7 +408,7 @@ class SettingsRepositoryTest {
 
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
-            val repository = SettingsRepository(failingStore, scope, logger = logger)
+            val repository = RealSettingsRepository(failingStore, scope, logger = logger)
             repository.awaitLoaded()
 
             assertEquals(false, repository.dynamicColorEnabled.value)

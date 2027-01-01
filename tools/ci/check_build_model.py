@@ -40,7 +40,8 @@ def check_dependencies(model):
             for configuration, dependencies in module["dependencies"].items():
                 if ":shared:data" in dependencies:
                     raise ValueError(
-                        f"{name} {configuration} must not depend on :shared:data; depend on :shared:data-api instead"
+                        f"{name} {configuration} must not depend on :shared:data; "
+                        "depend on :shared:data-api, :shared:data-playback-api, or :shared:data-danmaku-api instead"
                     )
         if name in TEST_MODULES:
             continue

@@ -27,6 +27,7 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.playback.SeekPreviewProvider
+import me.paxton.yanamix.data.settings.FakeSettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.domain.repository.DataChangeBus
@@ -58,12 +59,9 @@ val dataFakeModule get() = module {
     single {
         FakeLibraryCategoryPreferenceRepository()
     } bind LibraryCategoryPreferenceRepository::class
-    single {
-        SettingsRepository(
-            store = get<SettingsStore>(),
-            scope = get<FakeDataResources>().scope,
-        )
-    } onClose { it?.close() }
+    single<SettingsRepository> {
+        FakeSettingsRepository()
+    }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
     // （datasource:emby 只依赖此抽象，不依赖 shared:data，见 ADR-0030 v1.10）。current() 读 StateFlow.value，无挂起。
     single<ImageSizeTierProvider> {
