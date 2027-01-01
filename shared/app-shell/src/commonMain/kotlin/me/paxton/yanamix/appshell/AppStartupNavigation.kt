@@ -20,6 +20,7 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.CancellationException
 import me.paxton.yanamix.appshell.image.AppImageRuntimeOwner
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.NavigationWorkObserver
@@ -34,6 +35,7 @@ internal class AppStartupNavigation(
 internal fun rememberAppStartupNavigation(
     nav: AppNavigationState,
     settingsStore: SettingsStore,
+    settingsRepository: SettingsRepository,
     serverRepo: ServerRepository,
     imageRuntimeOwner: AppImageRuntimeOwner,
     diagnosticScenario: DiagnosticPlaybackScenario?,
@@ -50,6 +52,7 @@ internal fun rememberAppStartupNavigation(
     // of image-runtime replacement. An unfinished navigation reuses this single prepared result.
     LaunchedEffect(nav) {
         startupServerResult = prepareAppImageStartup(SplashMinDisplayMs) {
+            settingsRepository.awaitLoaded()
             sideNavigationExpandedPreference = readSideNavigationExpandedPreference(settingsStore, logger)
             sideNavigationExpandedPreferenceReady = true
             serverRepo.activeServer()

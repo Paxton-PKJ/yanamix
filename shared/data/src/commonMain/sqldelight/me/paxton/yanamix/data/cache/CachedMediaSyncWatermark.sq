@@ -20,6 +20,16 @@ INSERT OR REPLACE INTO CachedMediaSyncWatermark(
 )
 VALUES (?, ?, ?, ?);
 
+updateLastRefreshIfInitialized:
+UPDATE CachedMediaSyncWatermark
+SET last_refresh_epoch_ms = CASE
+    WHEN last_refresh_epoch_ms IS NULL OR last_refresh_epoch_ms < :lastRefreshEpochMs THEN :lastRefreshEpochMs
+    ELSE last_refresh_epoch_ms
+END
+WHERE server_id = :serverId
+  AND user_id = :userId
+  AND watermark_epoch_ms IS NOT NULL;
+
 deleteByServer:
 DELETE FROM CachedMediaSyncWatermark WHERE server_id = ?;
 

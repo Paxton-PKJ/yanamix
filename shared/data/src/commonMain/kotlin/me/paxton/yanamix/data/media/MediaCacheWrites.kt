@@ -5,6 +5,7 @@ import me.paxton.yanamix.data.cache.ItemCacheSource
 import me.paxton.yanamix.data.cache.executeInBatches
 import me.paxton.yanamix.data.cache.selectInBatches
 import me.paxton.yanamix.data.cache.readMediaSummary
+import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -381,9 +382,9 @@ internal class MediaCacheWrites(
             context = LogContext(
                 domain = LogDomain.Library,
                 extras = mapOf(
-                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                    LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                         scope.serverId.value, scope.userId.value, "retirement", cacheKey,
-                    ).stableLogId(),
+                    ),
                     LogContext.EXTRA_CACHE_GC_ACTION to "retire_endpoint_family",
                     LogContext.EXTRA_CACHE_RETIRED_KEYS to retired.size.toString(),
                     LogContext.EXTRA_CACHE_GC_CANDIDATES to affectedMediaIds.size.toString(),
@@ -490,6 +491,29 @@ internal class MediaCacheWrites(
     }
 
     /**
+     * 本地无独立摘要但已缓存详情时，从详情 blob 派生摘要行并走既有 [writeCachedItems] 路径
+     * （item + contribution + image 三表一致，`readMediaSummary` 可读回非 Corrupt）。
+     *
+     * 查找顺序：
+     * 1. 先按主键查 `CachedMediaDetail`（`Self` 详情，如电影或剧集根详情）；
+     * 2. 再经 `CachedMediaDetailRef` 查 `Season` 所属剧集详情并映射 `SeasonPayload`；
+     * 3. 最后经 `CachedMediaDetailRef` 查 `Episode` 所属剧集详情并映射 `EpisodePayload`。
+     *
+     * 收藏值取既有 committed 行，且 `watchedState = null`，保证派生不得覆盖已确认的观看进度、
+     * `unplayed_item_count` 或收藏态；找不到有效可派生详情时返回 false（调用方保持 MissingSummary）。
+     */
+    internal fun materializeSummaryFromCachedDetail(scope: CacheScope, mediaId: MediaId): Boolean {
+        if (materializeSelfSummaryFromCachedDetail(scope, mediaId)) {
+            return true
+        }
+        ensureDetailRefsBackfilled(scope)
+        if (materializeSeasonSummaryFromCachedSeriesInternal(scope, mediaId)) {
+            return true
+        }
+        return materializeEpisodeSummaryFromCachedSeriesInternal(scope, mediaId)
+    }
+
+    /**
      * P5p.5b（ADR-0069 §4.5 v1.34）：本地无独立摘要但已缓存其所属剧集详情时，从详情 blob
      * 派生该集的摘要行。这是服务器给过的数据（剧集详情响应里的集清单），不是伪造；派生走
      * 既有 [writeCachedItems] 路径（item + contribution + image 三表一致，`readMediaSummary`
@@ -497,13 +521,113 @@ internal class MediaCacheWrites(
      * committed 行，派生不得回滚已确认用户态；无既有行时为 false（服务器未确认，由 pending
      * 覆盖层给出有效值）。找不到可派生详情时返回 false（调用方保持 MissingSummary）。
      *
-     * 由 `PendingOperationStore.enqueue` 在其事务内调用（经 `episodeSummaryMaterializer`
-     * 注册）；扫描代价 = 该 scope 已缓存详情数（P5k 之前 `cachedSeriesLibraryId` 同款
-     * `selectByScope` 扫描，代价已接受过）。source 取 Browse（详情派生的最近似值；图片
-     * canonical 选择偏好非 WatchHistory 来源）。
+     * 由 `PendingOperationStore.enqueue` 在其事务内调用（经 `detailSummaryMaterializer`
+     * 注册）；source 取 Browse（详情派生的最近似值；图片 canonical 选择偏好非 WatchHistory 来源）。
      */
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean {
         ensureDetailRefsBackfilled(scope)
+        return materializeEpisodeSummaryFromCachedSeriesInternal(scope, mediaId)
+    }
+
+    private fun materializeSelfSummaryFromCachedDetail(scope: CacheScope, mediaId: MediaId): Boolean {
+        val row = cache.cachedMediaDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, mediaId.value)
+            .executeAsOneOrNull()
+            ?: return false
+        if (row.payload_version != CachedMediaDetailPayload.VERSION) return false
+        val payload = decodeDetailPayloadOrNull(row.payload) ?: return false
+        if (payload.title.isBlank()) return false
+        val mediaType = MediaType.entries
+            .firstOrNull { it.name == payload.type }
+            ?.takeUnless { it == MediaType.Unknown }
+            ?: return false
+        val existingUserState = cache.cachedMediaUserStateQueries
+            .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
+            .executeAsOneOrNull()
+        val writeUserStates = shouldWriteMaterializedUserState(scope, mediaId, existingUserState)
+        val item = MediaItem(
+            ref = MediaRef(scope.serverId, mediaId),
+            title = payload.title,
+            type = mediaType,
+            libraryId = payload.libraryId?.let(::LibraryId),
+            overview = payload.overview,
+            runtime = payload.runtimeMs?.milliseconds,
+            productionYear = payload.productionYear,
+            productionEndYear = payload.productionEndYear,
+            images = payload.images.mapNotNull { it.toDomain() },
+            watchedState = null,
+            seriesRef = payload.seriesId?.let { MediaRef(scope.serverId, MediaId(it)) },
+            contentRating = payload.contentRating,
+            genres = payload.genres,
+            communityRating = payload.communityRating,
+            isFavorite = existingUserState?.is_favorite == 1L,
+        )
+        writeCachedItems(
+            scope = scope,
+            cacheKey = "detail-self:" + scope.serverId.value + ":" + scope.userId.value + ":" + row.media_id,
+            items = listOf(item),
+            source = ItemCacheSource.Browse,
+            responseReceivedAtEpochMs = row.cached_at_epoch_ms,
+            replaceSnapshot = false,
+            writeUserStates = writeUserStates,
+        )
+        return true
+    }
+
+    private fun materializeSeasonSummaryFromCachedSeriesInternal(scope: CacheScope, mediaId: MediaId): Boolean {
+        val detailMediaIds = cache.cachedMediaDetailRefQueries
+            .selectDetailMediaIdsByRef(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                payload_version = CachedMediaDetailPayload.VERSION,
+                ref_media_id = mediaId.value,
+                ref_kind = CachedMediaDetailRefKind.Season.name,
+            )
+            .executeAsList()
+        detailMediaIds.forEach { detailMediaId ->
+            val row = cache.cachedMediaDetailQueries
+                .selectById(scope.serverId.value, scope.userId.value, detailMediaId)
+                .executeAsOneOrNull()
+                ?: return@forEach
+            if (row.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
+            val payload = decodeDetailPayloadOrNull(row.payload) ?: return@forEach
+            if (payload.type != MediaType.Series.name) return@forEach
+            val season = payload.seasons.firstOrNull { it.id == mediaId.value } ?: return@forEach
+            if (season.title.isBlank()) return@forEach
+            val existingUserState = cache.cachedMediaUserStateQueries
+                .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
+                .executeAsOneOrNull()
+            val writeUserStates = shouldWriteMaterializedUserState(scope, mediaId, existingUserState)
+            val item = MediaItem(
+                ref = MediaRef(scope.serverId, mediaId),
+                title = season.title,
+                type = MediaType.Season,
+                libraryId = payload.libraryId?.let(::LibraryId),
+                overview = season.overview,
+                images = season.images.mapNotNull { it.toDomain() },
+                watchedState = null,
+                seriesRef = MediaRef(scope.serverId, MediaId(row.media_id)),
+                seriesTitle = payload.title,
+                seasonNumber = season.seasonNumber,
+                episodeCount = season.episodeCount,
+                communityRating = season.communityRating,
+                isFavorite = existingUserState?.is_favorite == 1L,
+            )
+            writeCachedItems(
+                scope = scope,
+                cacheKey = "detail-seasons:" + scope.serverId.value + ":" + scope.userId.value + ":" + row.media_id,
+                items = listOf(item),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = row.cached_at_epoch_ms,
+                replaceSnapshot = false,
+                writeUserStates = writeUserStates,
+            )
+            return true
+        }
+        return false
+    }
+
+    private fun materializeEpisodeSummaryFromCachedSeriesInternal(scope: CacheScope, mediaId: MediaId): Boolean {
         val detailMediaIds = cache.cachedMediaDetailRefQueries
             .selectDetailMediaIdsByRef(
                 server_id = scope.serverId.value,
@@ -519,18 +643,14 @@ internal class MediaCacheWrites(
                 .executeAsOneOrNull()
                 ?: return@forEach
             if (row.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
-            val payload = try {
-                json.decodeFromString<CachedMediaDetailPayload>(row.payload)
-            } catch (_: SerializationException) {
-                return@forEach
-            } catch (_: IllegalArgumentException) {
-                return@forEach
-            }
+            val payload = decodeDetailPayloadOrNull(row.payload) ?: return@forEach
             if (payload.type != MediaType.Series.name) return@forEach
             val episode = payload.episodes.firstOrNull { it.id == mediaId.value } ?: return@forEach
+            if (episode.title.isBlank()) return@forEach
             val existingUserState = cache.cachedMediaUserStateQueries
                 .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
                 .executeAsOneOrNull()
+            val writeUserStates = shouldWriteMaterializedUserState(scope, mediaId, existingUserState)
             val item = MediaItem(
                 ref = MediaRef(scope.serverId, mediaId),
                 title = episode.title,
@@ -539,6 +659,7 @@ internal class MediaCacheWrites(
                 overview = episode.overview,
                 runtime = episode.runtimeMs?.milliseconds,
                 images = episode.images.mapNotNull { it.toDomain() },
+                watchedState = null,
                 seriesRef = MediaRef(scope.serverId, MediaId(row.media_id)),
                 seriesTitle = payload.title,
                 seasonNumber = episode.seasonNumber,
@@ -552,10 +673,31 @@ internal class MediaCacheWrites(
                 source = ItemCacheSource.Browse,
                 responseReceivedAtEpochMs = row.cached_at_epoch_ms,
                 replaceSnapshot = false,
+                writeUserStates = writeUserStates,
             )
             return true
         }
         return false
+    }
+
+    private fun shouldWriteMaterializedUserState(
+        scope: CacheScope,
+        mediaId: MediaId,
+        existingUserState: CachedMediaUserState?,
+    ): Boolean {
+        if (existingUserState != null) return false
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
+            .executeAsOneOrNull()
+        return effective?.is_favorite == null
+    }
+
+    private fun decodeDetailPayloadOrNull(raw: String): CachedMediaDetailPayload? = try {
+        json.decodeFromString<CachedMediaDetailPayload>(raw)
+    } catch (_: SerializationException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     internal fun writeCachedItems(
@@ -567,6 +709,7 @@ internal class MediaCacheWrites(
         replaceSnapshot: Boolean = true,
         retireAbsentContributions: Boolean = replaceSnapshot,
         runScopeGc: Boolean = true,
+        writeUserStates: Boolean = true,
         timing: CacheCommitTiming? = null,
     ): Boolean {
         val now = responseReceivedAtEpochMs
@@ -680,7 +823,7 @@ internal class MediaCacheWrites(
             } else {
                 null
             }
-            val existingUserStatesByMediaId = if (mediaIds.isNotEmpty()) {
+            val existingUserStatesByMediaId = if (writeUserStates && mediaIds.isNotEmpty()) {
                 mediaIds.selectInBatches { batch ->
                     cache.cachedMediaUserStateQueries
                         .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
@@ -691,43 +834,6 @@ internal class MediaCacheWrites(
             }
             items.forEachIndexed { index, item ->
                 val mediaId = item.ref.mediaId.value
-                val existingUserState = existingUserStatesByMediaId[mediaId]
-                // User-state columns are confirmed server values. A response received at or after the
-                // current confirmation may replace them; an older response may still update content
-                // contributions, but must not roll back a newer confirmation.
-                val responseIsCurrent = existingUserState == null ||
-                    now >= existingUserState.cached_at_epoch_ms
-                val replaceWatched = responseIsCurrent && (item.watchedState != null || existingUserState == null)
-                val retainedUserState = if (replaceWatched) null else existingUserState
-                val watchedStatus = if (replaceWatched) {
-                    item.watchedState?.status?.name ?: existingUserState?.watched_status
-                } else {
-                    retainedUserState?.watched_status
-                }
-                val watchedPosition = if (replaceWatched) {
-                    item.watchedState?.position?.position?.inWholeMilliseconds
-                } else {
-                    retainedUserState?.playback_position_ms
-                }
-                val watchedDuration = if (replaceWatched) {
-                    item.watchedState?.position?.duration?.inWholeMilliseconds
-                } else {
-                    retainedUserState?.playback_duration_ms
-                }
-                val watchedLastPlayed = if (replaceWatched) {
-                    item.watchedState?.lastPlayedDate?.toEpochMilliseconds()
-                } else {
-                    retainedUserState?.last_played_epoch_ms
-                }
-                // 当前所有产生 MediaItem 的 Emby 查询都带 EnableUserData=true，且真实 fixture 证明
-                // UserData.IsFavorite 在稀疏 UserData 中仍显式返回；因此 Browse/Latest/WatchHistory
-                // 都是收藏值稠密来源，回源时应以本次服务器值替换，而不是保留 NULL。未带
-                // EnableUserData 的 6 个查询构造器均不产出 MediaItem，本判据不推广到那些路径。
-                val userStateFavorite = if (responseIsCurrent || existingUserState.is_favorite == null) {
-                    if (item.isFavorite) 1L else 0L
-                } else {
-                    existingUserState.is_favorite
-                }
                 cache.cachedMediaItemContributionQueries.insertOrReplace(
                     server_id = scope.serverId.value,
                     user_id = scope.userId.value,
@@ -754,32 +860,71 @@ internal class MediaCacheWrites(
                     episode_number = item.episodeNumber?.toLong(),
                     cached_at_epoch_ms = now,
                 )
-                val userStateUnplayedItemCount = existingUserState?.unplayed_item_count
-                val userStateCachedAtEpochMs = if (responseIsCurrent) now else requireNotNull(existingUserState).cached_at_epoch_ms
-                cache.cachedMediaUserStateQueries.insertOrReplace(
-                    server_id = scope.serverId.value,
-                    user_id = scope.userId.value,
-                    media_id = mediaId,
-                    watched_status = watchedStatus,
-                    playback_position_ms = watchedPosition,
-                    playback_duration_ms = watchedDuration,
-                    last_played_epoch_ms = watchedLastPlayed,
-                    is_favorite = userStateFavorite,
-                    unplayed_item_count = userStateUnplayedItemCount,
-                    cached_at_epoch_ms = userStateCachedAtEpochMs,
-                )
-                existingUserStatesByMediaId[mediaId] = CachedMediaUserState(
-                    server_id = scope.serverId.value,
-                    user_id = scope.userId.value,
-                    media_id = mediaId,
-                    watched_status = watchedStatus,
-                    playback_position_ms = watchedPosition,
-                    playback_duration_ms = watchedDuration,
-                    last_played_epoch_ms = watchedLastPlayed,
-                    is_favorite = userStateFavorite,
-                    unplayed_item_count = userStateUnplayedItemCount,
-                    cached_at_epoch_ms = userStateCachedAtEpochMs,
-                )
+                if (writeUserStates) {
+                    val existingUserState = existingUserStatesByMediaId[mediaId]
+                    // User-state columns are confirmed server values. A response received at or after the
+                    // current confirmation may replace them; an older response may still update content
+                    // contributions, but must not roll back a newer confirmation.
+                    val responseIsCurrent = existingUserState == null ||
+                        now >= existingUserState.cached_at_epoch_ms
+                    val replaceWatched = responseIsCurrent && (item.watchedState != null || existingUserState == null)
+                    val retainedUserState = if (replaceWatched) null else existingUserState
+                    val watchedStatus = if (replaceWatched) {
+                        item.watchedState?.status?.name ?: existingUserState?.watched_status
+                    } else {
+                        retainedUserState?.watched_status
+                    }
+                    val watchedPosition = if (replaceWatched) {
+                        item.watchedState?.position?.position?.inWholeMilliseconds
+                    } else {
+                        retainedUserState?.playback_position_ms
+                    }
+                    val watchedDuration = if (replaceWatched) {
+                        item.watchedState?.position?.duration?.inWholeMilliseconds
+                    } else {
+                        retainedUserState?.playback_duration_ms
+                    }
+                    val watchedLastPlayed = if (replaceWatched) {
+                        item.watchedState?.lastPlayedDate?.toEpochMilliseconds()
+                    } else {
+                        retainedUserState?.last_played_epoch_ms
+                    }
+                    // 当前所有产生 MediaItem 的 Emby 查询都带 EnableUserData=true，且真实 fixture 证明
+                    // UserData.IsFavorite 在稀疏 UserData 中仍显式返回；因此 Browse/Latest/WatchHistory
+                    // 都是收藏值稠密来源，回源时应以本次服务器值替换，而不是保留 NULL。未带
+                    // EnableUserData 的 6 个查询构造器均不产出 MediaItem，本判据不推广到那些路径。
+                    val userStateFavorite = if (responseIsCurrent || existingUserState.is_favorite == null) {
+                        if (item.isFavorite) 1L else 0L
+                    } else {
+                        existingUserState.is_favorite
+                    }
+                    val userStateUnplayedItemCount = existingUserState?.unplayed_item_count
+                    val userStateCachedAtEpochMs = if (responseIsCurrent) now else requireNotNull(existingUserState).cached_at_epoch_ms
+                    cache.cachedMediaUserStateQueries.insertOrReplace(
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        media_id = mediaId,
+                        watched_status = watchedStatus,
+                        playback_position_ms = watchedPosition,
+                        playback_duration_ms = watchedDuration,
+                        last_played_epoch_ms = watchedLastPlayed,
+                        is_favorite = userStateFavorite,
+                        unplayed_item_count = userStateUnplayedItemCount,
+                        cached_at_epoch_ms = userStateCachedAtEpochMs,
+                    )
+                    existingUserStatesByMediaId[mediaId] = CachedMediaUserState(
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        media_id = mediaId,
+                        watched_status = watchedStatus,
+                        playback_position_ms = watchedPosition,
+                        playback_duration_ms = watchedDuration,
+                        last_played_epoch_ms = watchedLastPlayed,
+                        is_favorite = userStateFavorite,
+                        unplayed_item_count = userStateUnplayedItemCount,
+                        cached_at_epoch_ms = userStateCachedAtEpochMs,
+                    )
+                }
                 val shouldInsertImages = item.images.isNotEmpty() && (
                     source != ItemCacheSource.WatchHistory ||
                         lastWatchHistoryImageIndexByMediaId[mediaId] == index
@@ -981,7 +1126,7 @@ internal class MediaCacheWrites(
                 } else {
                     existing.is_favorite
                 },
-                unplayed_item_count = if (input.replaceUnplayedItemCount) {
+                unplayed_item_count = if (responseIsCurrent && input.replaceUnplayedItemCount) {
                     input.unplayedItemCount?.toLong()
                 } else {
                     existing?.unplayed_item_count
@@ -1070,9 +1215,9 @@ internal class MediaCacheWrites(
             context = LogContext(
                 domain = LogDomain.Library,
                 extras = mapOf(
-                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                    LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                         scope.serverId.value, scope.userId.value, "gc", "reference-safe",
-                    ).stableLogId(),
+                    ),
                     LogContext.EXTRA_CACHE_GC_ACTION to "reference_safe_scope_gc",
                 ),
             ),

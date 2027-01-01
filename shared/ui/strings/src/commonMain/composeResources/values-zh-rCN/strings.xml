@@ -208,9 +208,14 @@
     <string name="common_media_seasons">季</string>
     <string name="common_media_series">剧集</string>
     <string name="common_move_down">下移</string>
+    <string name="common_move_earlier">前移</string>
+    <string name="common_move_later">后移</string>
+    <string name="common_move_left">左移</string>
+    <string name="common_move_right">右移</string>
     <string name="common_move_up">上移</string>
     <string name="common_ongoing_present">至今</string>
     <string name="common_refresh">刷新</string>
+    <string name="common_remove">移除</string>
     <string name="common_reset">重置</string>
     <string name="common_reset_defaults">恢复默认</string>
     <string name="common_retry">重试</string>
@@ -833,6 +838,7 @@
     <string name="server_order_save_failed">服务器顺序保存失败：%1$s</string>
     <string name="server_sidebar_pin_save_failed">侧边栏钉选设置保存失败：%1$s</string>
     <string name="server_signed_out_message">已退出登录</string>
+    <string name="server_tag_editor_duplicate_tag">标签「%1$s」已存在</string>
     <string name="server_tag_editor_input_placeholder">新标签</string>
     <string name="server_tag_editor_remove_tag">删除标签 %1$s</string>
     <string name="server_tag_editor_title">编辑标签 · %1$s</string>

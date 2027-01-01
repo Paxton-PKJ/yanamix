@@ -208,9 +208,14 @@
     <string name="common_media_seasons">季</string>
     <string name="common_media_series">劇集</string>
     <string name="common_move_down">下移</string>
+    <string name="common_move_earlier">前移</string>
+    <string name="common_move_later">後移</string>
+    <string name="common_move_left">左移</string>
+    <string name="common_move_right">右移</string>
     <string name="common_move_up">上移</string>
     <string name="common_ongoing_present">至今</string>
     <string name="common_refresh">重新整理</string>
+    <string name="common_remove">移除</string>
     <string name="common_reset">重設</string>
     <string name="common_reset_defaults">恢復預設</string>
     <string name="common_retry">重試</string>
@@ -833,6 +838,7 @@
     <string name="server_order_save_failed">伺服器順序儲存失敗：%1$s</string>
     <string name="server_sidebar_pin_save_failed">側邊欄釘選設定儲存失敗：%1$s</string>
     <string name="server_signed_out_message">已登出</string>
+    <string name="server_tag_editor_duplicate_tag">標籤「%1$s」已存在</string>
     <string name="server_tag_editor_input_placeholder">新標籤</string>
     <string name="server_tag_editor_remove_tag">刪除標籤 %1$s</string>
     <string name="server_tag_editor_title">編輯標籤 · %1$s</string>

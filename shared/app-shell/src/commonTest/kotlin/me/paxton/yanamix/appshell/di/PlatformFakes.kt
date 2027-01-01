@@ -88,6 +88,7 @@ class FakeAppFileSystem : AppFileSystem {
     override suspend fun delete(file: FileRef) = Unit
     override suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef) = Unit
     override suspend fun createDirectories(directory: FileRef) = Unit
+    override suspend fun moveAtomically(source: FileRef, target: FileRef) = Unit
 }
 
 class FakeAppLogger : AppLogger {

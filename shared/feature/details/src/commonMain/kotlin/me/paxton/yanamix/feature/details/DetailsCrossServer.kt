@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -192,14 +193,14 @@ private fun CrossServerPartitionCard(
     Box(
         modifier = modifier
             .width(posterWidth + cardHighlightPadding * 2)
-            .height(posterHeight + cardHighlightPadding * 2),
+            .heightIn(min = posterHeight + cardHighlightPadding * 2),
         contentAlignment = Alignment.Center,
     ) {
         val cardState = partition.crossServerCardState(evaluationState)
         AnimatedContent(
             targetState = cardState,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
             label = "crossServerPartitionCard",
         ) { displayedState ->
@@ -241,25 +242,28 @@ private fun CrossServerStatusCard(
     Box(
         modifier = Modifier
             .width(posterWidth + cardHighlightPadding * 2)
-            .height(posterHeight + cardHighlightPadding * 2),
+            .heightIn(min = posterHeight + cardHighlightPadding * 2),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .width(posterWidth)
-                .height(posterHeight)
+                .heightIn(min = posterHeight)
                 .clip(RoundedCornerShape(cornerRadiusM))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(cornerRadiusM))
                 .padding(spacingM),
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = posterHeight - spacingM * 2),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = server.name.ifBlank { server.baseUrl },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.withScalableLineHeight(),
                     // 与 CrossServerMatchCard 同为「跨服务器」卡的一种状态，主标题字重必须同口径，
                     // 否则同一 rail 内加载态与命中态的服务器名会粗细不一（见 cardTitleFontWeight）。
                     fontWeight = cardTitleFontWeight,
@@ -267,73 +271,63 @@ private fun CrossServerStatusCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when (cardState) {
-                        CrossServerCardState.Loading -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(spacingS),
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-                                Text(
-                                    text = message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
+                when (cardState) {
+                    CrossServerCardState.Loading -> {
+                        Column(
+                            modifier = Modifier.padding(vertical = spacingS),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(spacingS),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall.withScalableLineHeight(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
                         }
-                        CrossServerCardState.Missing,
-                        CrossServerCardState.Degraded,
-                        CrossServerCardState.NotFound,
-                        -> {
-                            val toneColor = if (cardState == CrossServerCardState.Degraded) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Box(
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = crossServerTerminalIcon(cardState),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(36.dp),
-                                        tint = toneColor,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    contentAlignment = Alignment.TopCenter,
-                                ) {
-                                    Text(
-                                        text = message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = toneColor,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                                YanamixIconButton(
-                                    onClick = onRetry,
-                                    contentDescription = strings.retry,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                    )
-                                }
-                            }
-                        }
-                        CrossServerCardState.Match -> Unit
+                        Spacer(Modifier.height(0.dp))
                     }
+                    CrossServerCardState.Missing,
+                    CrossServerCardState.Degraded,
+                    CrossServerCardState.NotFound,
+                    -> {
+                        val toneColor = if (cardState == CrossServerCardState.Degraded) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = spacingXS),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(spacingS),
+                        ) {
+                            Icon(
+                                imageVector = crossServerTerminalIcon(cardState),
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp),
+                                tint = toneColor,
+                            )
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall.withScalableLineHeight(),
+                                color = toneColor,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        YanamixIconButton(
+                            onClick = onRetry,
+                            contentDescription = strings.retry,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                            )
+                        }
+                    }
+                    CrossServerCardState.Match -> Unit
                 }
             }
         }
@@ -439,14 +433,14 @@ private fun CrossServerMatchCard(
     Box(
         modifier = Modifier
             .width(posterWidth + cardHighlightPadding * 2)
-            .height(posterHeight + cardHighlightPadding * 2)
+            .heightIn(min = posterHeight + cardHighlightPadding * 2)
             .hoverable(hoverInteractionSource),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .width(posterWidth)
-                .height(posterHeight)
+                .heightIn(min = posterHeight)
                 .graphicsLayer {
                     scaleX = cardScale
                     scaleY = cardScale
@@ -457,7 +451,9 @@ private fun CrossServerMatchCard(
         ) {
             YanamixHighlightableCard(
                 onClick = { onClick?.invoke() },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = posterHeight),
                 enabled = onClick != null,
                 interactionSource = cardInteractionSource,
                 shape = cardShape,
@@ -487,12 +483,16 @@ private fun CrossServerMatchCard(
                     MaterialTheme.colorScheme.error
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = posterHeight),
+                ) {
                     posterUrl?.let { url ->
                         AsyncMediaImage(
                             url = url,
                             contentDescription = "",
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.matchParentSize(),
                             contentScale = ContentScale.Crop,
                             placeholderLabel = null,
                             loadingContent = {},
@@ -505,12 +505,12 @@ private fun CrossServerMatchCard(
                     if (posterLoaded) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .matchParentSize()
                                 .background(Color.Black.copy(alpha = 0.34f)),
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .matchParentSize()
                                 .background(
                                     Brush.horizontalGradient(
                                         colorStops = arrayOf(
@@ -523,7 +523,7 @@ private fun CrossServerMatchCard(
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .matchParentSize()
                                 .background(
                                     Brush.verticalGradient(
                                         colorStops = arrayOf(
@@ -537,71 +537,78 @@ private fun CrossServerMatchCard(
                     }
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
+                            .heightIn(min = posterHeight)
                             .padding(7.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = presentation.serverName,
-                            style = MaterialTheme.typography.titleMedium.copy(lineHeight = 18.sp),
-                            color = primaryTextColor,
-                            // 原为硬写 Bold，收敛到全局卡片主标题字重，与同 rail 的 CrossServerStatusCard
-                            // 及其余卡片主标题一致（见 cardTitleFontWeight）。
-                            fontWeight = cardTitleFontWeight,
-                            // 产品要求卡片固定为海报尺寸；标题保留两行，避免异常长服务器名挤掉状态与质量信息。
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(
-                                end = when {
-                                    presentation.isCurrentServer && presentation.isRecommended -> 52.dp
-                                    presentation.isCurrentServer || presentation.isRecommended -> 26.dp
-                                    else -> 0.dp
-                                },
-                            ),
-                        )
-                        Spacer(Modifier.height(1.dp))
-                        if (presentation.episodeLabel != null || presentation.isWeakMatch) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(spacingXS),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                presentation.episodeLabel?.let { episodeLabel ->
-                                    Text(
-                                        text = episodeLabel,
-                                        style = MaterialTheme.typography.labelMedium.copy(lineHeight = 14.sp),
-                                        color = secondaryTextColor,
-                                    )
-                                }
-                                if (presentation.isWeakMatch) {
-                                    Text(
-                                        text = strings.maybeMatch,
-                                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 12.sp),
-                                        color = accentColor,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = presentation.serverName,
+                                style = MaterialTheme.typography.titleMedium.withScalableLineHeight(),
+                                color = primaryTextColor,
+                                // 原为硬写 Bold，收敛到全局卡片主标题字重，与同 rail 的 CrossServerStatusCard
+                                // 及其余卡片主标题一致（见 cardTitleFontWeight）。
+                                fontWeight = cardTitleFontWeight,
+                                // 标题保留两行，避免异常长服务器名挤掉状态与质量信息；高度允许按字号缩放扩展。
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(
+                                    end = when {
+                                        presentation.isCurrentServer && presentation.isRecommended -> 52.dp
+                                        presentation.isCurrentServer || presentation.isRecommended -> 26.dp
+                                        else -> 0.dp
+                                    },
+                                ),
+                            )
+                            Spacer(Modifier.height(1.dp))
+                            if (presentation.episodeLabel != null || presentation.isWeakMatch) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(spacingXS),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    presentation.episodeLabel?.let { episodeLabel ->
+                                        Text(
+                                            text = episodeLabel,
+                                            style = MaterialTheme.typography.labelMedium.withScalableLineHeight(),
+                                            color = secondaryTextColor,
+                                        )
+                                    }
+                                    if (presentation.isWeakMatch) {
+                                        Text(
+                                            text = strings.maybeMatch,
+                                            style = MaterialTheme.typography.labelSmall.withScalableLineHeight(),
+                                            color = accentColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(22.dp)
-                                .height(1.dp)
-                                .background(accentColor),
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        if (statusText != null && presentation.statusKind != null) {
-                            CrossServerStatusPill(
-                                label = statusText,
-                                kind = presentation.statusKind,
-                                accentColor = accentColor,
-                                errorColor = errorTextColor,
-                                textColor = primaryTextColor,
-                                posterLoaded = posterLoaded,
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(22.dp)
+                                    .height(1.dp)
+                                    .background(accentColor),
                             )
+                            Spacer(Modifier.height(5.dp))
+                            if (statusText != null && presentation.statusKind != null) {
+                                CrossServerStatusPill(
+                                    label = statusText,
+                                    kind = presentation.statusKind,
+                                    accentColor = accentColor,
+                                    errorColor = errorTextColor,
+                                    textColor = primaryTextColor,
+                                    posterLoaded = posterLoaded,
+                                )
+                            }
                         }
-                        Spacer(Modifier.weight(1f))
                         if (presentation.mediaInfoRows.isNotEmpty()) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = spacingXS),
+                            ) {
                                 presentation.mediaInfoRows.forEachIndexed { index, row ->
                                     CrossServerMediaInfo(
                                         row = row,
@@ -682,7 +689,7 @@ private fun CrossServerStatusPill(
         }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(lineHeight = 12.sp),
+            style = MaterialTheme.typography.labelSmall.withScalableLineHeight(),
             color = textColor,
             fontWeight = FontWeight.SemiBold,
         )
@@ -716,17 +723,28 @@ private fun CrossServerMediaInfo(
         Column {
             Text(
                 text = row.label.asString(),
-                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 11.sp),
+                style = MaterialTheme.typography.labelSmall.withScalableLineHeight(),
                 color = labelColor,
             )
             Text(
                 text = row.value.asString(),
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 14.sp),
+                style = MaterialTheme.typography.bodySmall.withScalableLineHeight(),
                 color = valueColor,
                 fontWeight = FontWeight.Medium,
             )
         }
     }
+}
+
+internal fun TextStyle.withScalableLineHeight(minMultiplier: Float = 1.5f): TextStyle {
+    val minLineHeight = if (fontSize.isSp) (fontSize.value * minMultiplier).sp else lineHeight
+    val resolvedLineHeight = when {
+        !lineHeight.isSp -> minLineHeight
+        !minLineHeight.isSp -> lineHeight
+        lineHeight.value < minLineHeight.value -> minLineHeight
+        else -> lineHeight
+    }
+    return if (resolvedLineHeight == lineHeight) this else copy(lineHeight = resolvedLineHeight)
 }
 
 @Composable

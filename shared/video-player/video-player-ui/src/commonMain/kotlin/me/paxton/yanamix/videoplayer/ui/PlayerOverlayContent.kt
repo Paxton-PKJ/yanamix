@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,15 +26,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
@@ -55,6 +65,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 // OverlayAutoHideDelay / OverlayFadeDuration 已上移到 PlayerSideActions.kt：锁定层的解除按钮需要复用
 // 同一节奏，不能各拍一份时长。
@@ -85,6 +96,8 @@ val LocalOverlayViewportSize = staticCompositionLocalOf { IntSize.Zero }
 // resize 变化，动态 local 仅重组真正读取它的 Popup 定位器，不牵动整棵 overlay 子树（static 会全量重组，
 // 徒增 resize 期开销）。
 internal val LocalOverlayWindowOrigin = compositionLocalOf { IntOffset.Zero }
+
+internal const val PlayerOverlayRootTestTag = "player_overlay_root"
 
 /**
  * 控件叠加层可见性状态
@@ -130,9 +143,7 @@ fun PlayerOverlayContent(
     commandError: PlayerError?,
     onPlayPause: () -> Unit,
     onSeek: (Duration) -> Unit,
-    // Stop button removed from the overlay; the command chain is kept so callers (and a future
-    // keyboard/remote Stop binding) still reach MediaPlayer.stop without re-threading every layer.
-    @Suppress("UNUSED_PARAMETER") onStop: () -> Unit,
+    onStop: () -> Unit,
     onExit: () -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
@@ -190,6 +201,9 @@ fun PlayerOverlayContent(
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
+    // Anime4K 画质增强当前模式与选择回调：两者均非空时底栏显示画质增强菜单，默认 null 不显示。
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 锁定保留视频、字幕与弹幕：整棵 overlay（顶栏、信息簇、控件条、倍速列、手势 HUD、缓冲/加载提示，
@@ -231,7 +245,12 @@ fun PlayerOverlayContent(
     val positionProviderState = rememberUpdatedState(positionProvider)
     val brightnessState = rememberUpdatedState(brightnessFraction)
     val volumeState = rememberUpdatedState(volumeFraction)
+    val stateState = rememberUpdatedState(state)
+    val onPlayPauseState = rememberUpdatedState(onPlayPause)
     val onSeekState = rememberUpdatedState(onSeek)
+    val onStopState = rememberUpdatedState(onStop)
+    val onPlayNextState = rememberUpdatedState(onPlayNext)
+    val onPlayPreviousState = rememberUpdatedState(onPlayPrevious)
     val onBrightnessState = rememberUpdatedState(onBrightnessChange)
     val onVolumeState = rememberUpdatedState(onVolumeChange)
     val optionsState = rememberUpdatedState(interactionOptions)
@@ -239,6 +258,15 @@ fun PlayerOverlayContent(
     // 长按加速的「基准倍率」来源：pointerInput(Unit) 只捕获一次 lambda，故当前倍率经 rememberUpdatedState 取最新值，
     // 避免用到首帧的陈旧值。长按期间宿主忽略 SpeedChanged 回报，故这里读到的恒为加速前基准（Q9 相对加速的原点）。
     val currentSpeedState = rememberUpdatedState(currentSpeed)
+
+    // 持久化根焦点容器与 Play/Pause 焦点恢复：隐藏态子控件卸载时由根容器承接遥控器/媒体键，
+    // 唤醒或关闭弹层/倍速轮盘后将焦点交回 Play/Pause 按钮。
+    val rootFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    var pendingPlayPauseFocus by remember { mutableStateOf(false) }
+    var overlayHadFocus by remember { mutableStateOf(false) }
+    var menuDismissSignal by remember { mutableIntStateOf(0) }
+    var swallowedKeyUpKey by remember { mutableStateOf<Key?>(null) }
 
     // 长按加速指示器当前显示倍率：非空即在 HUD 居中显示「x.x× »」；长按触发时出现、滑动调速刷新、松手清空。
     var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
@@ -284,9 +312,180 @@ fun PlayerOverlayContent(
         }
     }
 
+    // Remote 档位进入播放器时将初始焦点落到 Play/Pause，确保方向键立即可用。
+    LaunchedEffect(inputProfile) {
+        if (inputProfile == InputProfile.Remote) {
+            pendingPlayPauseFocus = true
+        }
+    }
+
+    // 自动隐藏卸载子控件后，由根容器接住焦点，避免焦点丢失导致遥控器按键无响应。
+    LaunchedEffect(visibilityState) {
+        if (visibilityState == OverlayVisibilityState.Hidden &&
+            (inputProfile == InputProfile.Remote || overlayHadFocus)
+        ) {
+            try {
+                rootFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+                // 根容器尚未附着到焦点树时忽略。
+            }
+        }
+    }
+
+    // 倍速轮盘展开时会通过 Crossfade 卸载收起态按钮；若此前焦点在该按钮上，卸载会导致叠加层失焦，
+    // 进而让 Back/Escape 无法到达 onPreviewKeyEvent。展开时由根容器接住焦点，收起后交回 Play/Pause。
+    LaunchedEffect(speedWheelExpanded) {
+        if (speedWheelExpanded && (inputProfile == InputProfile.Remote || overlayHadFocus)) {
+            try {
+                rootFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+                // 根容器尚未附着到焦点树时忽略。
+            }
+        }
+    }
+
+    // 控件重新可见后将焦点移交到 Play/Pause 按钮。
+    LaunchedEffect(pendingPlayPauseFocus, visibilityState) {
+        if (pendingPlayPauseFocus && visibilityState != OverlayVisibilityState.Hidden) {
+            try {
+                playPauseFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+                // Play/Pause 节点尚未完成附着时忽略。
+            }
+            pendingPlayPauseFocus = false
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .testTag(PlayerOverlayRootTestTag)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp && event.key == swallowedKeyUpKey) {
+                    swallowedKeyUpKey = null
+                    return@onPreviewKeyEvent true
+                }
+                if (event.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
+
+                val wasHidden = visibilityState == OverlayVisibilityState.Hidden
+                val hasOpenModal = speedWheelExpanded || menuExpanded
+                val action = mapPlayerKeyEventToAction(
+                    event = event,
+                    overlayVisible = !wasHidden,
+                    hasOpenModal = hasOpenModal,
+                )
+
+                if (action != null) {
+                    when (action) {
+                        PlayerKeyAction.WakeOverlay -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                        }
+
+                        PlayerKeyAction.TogglePlayPause -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            if (stateState.value != PlayerState.Released) {
+                                onPlayPauseState.value()
+                            }
+                        }
+
+                        PlayerKeyAction.Play -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            val currentState = stateState.value
+                            if (currentState != PlayerState.Released && !playerShowsPauseAction(currentState)) {
+                                onPlayPauseState.value()
+                            }
+                        }
+
+                        PlayerKeyAction.Pause -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            val currentState = stateState.value
+                            if (currentState != PlayerState.Released && playerShowsPauseAction(currentState)) {
+                                onPlayPauseState.value()
+                            }
+                        }
+
+                        PlayerKeyAction.Stop -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            if (stateState.value != PlayerState.Released) {
+                                onStopState.value()
+                            }
+                        }
+
+                        is PlayerKeyAction.StepSeek -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            if (stateState.value != PlayerState.Released) {
+                                val target = computeStepSeekTarget(
+                                    position = positionProviderState.value(),
+                                    delta = action.delta,
+                                )
+                                onSeekState.value(target)
+                            }
+                        }
+
+                        PlayerKeyAction.NextEpisode -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            onPlayNextState.value?.invoke()
+                        }
+
+                        PlayerKeyAction.PreviousEpisode -> {
+                            onUserInteraction()
+                            if (wasHidden) {
+                                pendingPlayPauseFocus = true
+                            }
+                            onPlayPreviousState.value?.invoke()
+                        }
+
+                        PlayerKeyAction.DismissModal -> {
+                            if (speedWheelExpanded) {
+                                speedWheelExpanded = false
+                            } else if (menuExpanded) {
+                                menuDismissSignal += 1
+                                menuExpanded = false
+                            }
+                            onUserInteraction()
+                            pendingPlayPauseFocus = true
+                        }
+                    }
+                    swallowedKeyUpKey = event.key
+                    return@onPreviewKeyEvent true
+                }
+
+                // 叠加层可见时进行方向键/Tab 导航：重置自动隐藏计时器，不消费事件以保持焦点遍历正常。
+                if (!wasHidden && isOverlayNavigationKey(event.key)) {
+                    onUserInteraction()
+                }
+                false
+            }
+            .focusRequester(rootFocusRequester)
+            .onFocusChanged { focusState ->
+                if (focusState.hasFocus) {
+                    overlayHadFocus = true
+                }
+            }
+            .focusable()
             .onSizeChanged { overlayViewportSize = it }
             // overlay 根在**宿主窗口**中的左上原点（像素）。Popup 的 PopupPositionProvider 收到的
             // windowSize/anchorBounds 均为窗口坐标系；MediaMP 路径下 overlay 处于主窗口 Compose 树内，
@@ -488,8 +687,12 @@ fun PlayerOverlayContent(
                         }
                     },
                     onMenuExpandedChange = { expanded ->
+                        val wasExpanded = menuExpanded
                         menuExpanded = expanded
                         onUserInteraction()
+                        if (wasExpanded && !expanded && inputProfile == InputProfile.Remote) {
+                            pendingPlayPauseFocus = true
+                        }
                     },
                     episodeLabel = episodeLabel,
                     showEpisodeNavigation = showEpisodeNavigation,
@@ -515,6 +718,20 @@ fun PlayerOverlayContent(
                     },
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
+                    videoEnhancementMode = videoEnhancementMode,
+                    onVideoEnhancementModeSelected = onVideoEnhancementModeSelected?.let { select ->
+                        { mode ->
+                            onUserInteraction()
+                            select(mode)
+                        }
+                    },
+                    playPauseFocusRequester = playPauseFocusRequester,
+                    menuDismissSignal = menuDismissSignal,
+                    onFocusActivity = {
+                        if (visibilityState != OverlayVisibilityState.Hidden) {
+                            onUserInteraction()
+                        }
+                    },
                     strings = strings,
                     contentColor = Color.White,
                     errorColor = MaterialTheme.colorScheme.error,

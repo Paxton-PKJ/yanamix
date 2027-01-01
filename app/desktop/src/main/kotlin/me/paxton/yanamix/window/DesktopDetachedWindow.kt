@@ -52,6 +52,8 @@ internal fun DesktopDetachedWindow(spec: DetachedWindowSpec) {
             ?: WindowPosition.PlatformDefault,
     )
 
+    val appIcon = rememberDesktopAppIconPainter()
+
     Window(
         onCloseRequest = {
             // 不在此落盘：关窗必然紧接着让本 Composable 离开组合，由下面的 onDispose 统一写一次。
@@ -61,6 +63,7 @@ internal fun DesktopDetachedWindow(spec: DetachedWindowSpec) {
         },
         state = windowState,
         title = spec.title,
+        icon = appIcon,
         alwaysOnTop = spec.alwaysOnTop,
     ) {
         window.minimumSize = DetachedWindowMinimumSize

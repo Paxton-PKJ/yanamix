@@ -138,7 +138,7 @@ internal fun rememberAppPlayerOverlayState(
         }
     }
     val fullscreenActive = playerActive && playerFullscreen
-    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏并锁横屏。
+    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏（不锁定屏幕方向）。
     LaunchedEffect(fullscreenActive) {
         onPlayerFullscreenChanged(fullscreenActive)
     }
@@ -282,14 +282,16 @@ internal fun AppPlayerOverlayHost(
             // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
             // `!syncSheetOpen`：sheet 盖在播放器之上时，一次返回应先关 sheet（顶层槽位），
             // 而不是退出播放——深层槽位注册更晚，LIFO 下会压过顶层，故显式让位（同 `!sidebarSorting`）。
-            // 锁定期间仍注册（消费系统返回），但动作是空操作：一次返回既不退出播放也不解锁，
-            // 只有解除按钮能离开锁定态。不注册会让返回穿透到底层导航。
+            // 锁定期间仍注册（消费系统返回）：一次返回既不退出播放也不解锁，而是唤醒并聚焦解除按钮，
+            // 让遥控器用户在自动隐藏后也能通过返回键找回唯一退路。不注册会让返回穿透到底层导航。
             systemBackHandler(
                 state.activeRoute != null && !presentation.sidebarSorting && !presentation.syncSheetOpen,
             ) {
-                if (!state.lockState.isLocked) {
-                    state.activeRoute?.let(state.requestExit)
-                }
+                handlePlayerOverlaySystemBack(
+                    lockState = state.lockState,
+                    activeRoute = state.activeRoute,
+                    requestExit = state.requestExit,
+                )
             }
         }
     }
@@ -309,6 +311,21 @@ internal class PlayerExitPresentationState {
 
     fun finishExit() {
         exitingRoute = null
+    }
+}
+
+/**
+ * 播放覆盖层的系统返回动作：锁定时仅唤醒并聚焦解除按钮（不退出播放、不解锁）；未锁定时退出播放页。
+ */
+internal fun handlePlayerOverlaySystemBack(
+    lockState: PlayerPageLockState,
+    activeRoute: AppRoute.Player?,
+    requestExit: (AppRoute.Player) -> Unit,
+) {
+    if (lockState.isLocked) {
+        lockState.requestUnlockFocus()
+    } else {
+        activeRoute?.let(requestExit)
     }
 }
 

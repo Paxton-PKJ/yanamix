@@ -39,6 +39,8 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
 import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -168,12 +170,13 @@ fun DanmakuSettingsScreen(
         )
     }
 
+    val isTv = LocalUiFormFactor.current == UiFormFactor.Tv
     if (showFontManager) {
         DanmakuFontManagerPanel(
             fonts = state.fonts,
             selectedFontId = state.fontId,
             fontError = state.fontError,
-            onAdd = pickFont,
+            onAdd = if (isTv) null else pickFont,
             onSelect = onSelectFont,
             onDelete = onDeleteFont,
             onDismissFontError = onDismissFontError,
@@ -361,7 +364,7 @@ private fun DanmakuFontManagerPanel(
     fonts: List<DanmakuFontEntry>,
     selectedFontId: String?,
     fontError: UiText?,
-    onAdd: () -> Unit,
+    onAdd: (() -> Unit)?,
     onSelect: (String?) -> Unit,
     onDelete: (String) -> Unit,
     onDismissFontError: () -> Unit,
@@ -470,7 +473,8 @@ private fun AddDanmakuSourceDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<UiText?>(null) }
+    var nameError by remember { mutableStateOf<UiText?>(null) }
+    var addressError by remember { mutableStateOf<UiText?>(null) }
 
     YanamixDialog(
         title = appStringResource(AppStrings.danmaku_add_source),
@@ -479,10 +483,20 @@ private fun AddDanmakuSourceDialog(
             YanamixDialogActions(
                 primaryText = appStringResource(AppStrings.common_add),
                 onPrimaryClick = {
-                    when {
-                        name.isBlank() -> error = UiText.Resource(AppStrings.danmaku_source_name_empty)
-                        address.isBlank() -> error = UiText.Resource(AppStrings.danmaku_source_address_empty)
-                        else -> onConfirm(name.trim(), address.trim())
+                    val nextNameError = if (name.isBlank()) {
+                        UiText.Resource(AppStrings.danmaku_source_name_empty)
+                    } else {
+                        null
+                    }
+                    val nextAddressError = if (address.isBlank()) {
+                        UiText.Resource(AppStrings.danmaku_source_address_empty)
+                    } else {
+                        null
+                    }
+                    nameError = nextNameError
+                    addressError = nextAddressError
+                    if (nextNameError == null && nextAddressError == null) {
+                        onConfirm(name.trim(), address.trim())
                     }
                 },
                 dismissText = appStringResource(AppStrings.common_cancel),
@@ -498,18 +512,26 @@ private fun AddDanmakuSourceDialog(
             )
             YanamixTextField(
                 value = name,
-                onValueChange = { name = it; error = null },
+                onValueChange = {
+                    name = it
+                    nameError = null
+                },
                 label = appStringResource(AppStrings.danmaku_source_display_name),
                 modifier = Modifier.fillMaxWidth(),
-                isError = error != null,
-                supportingText = error?.asString(),
+                isError = nameError != null,
+                supportingText = nameError?.asString(),
             )
             YanamixTextField(
                 value = address,
-                onValueChange = { address = it; error = null },
+                onValueChange = {
+                    address = it
+                    addressError = null
+                },
                 label = appStringResource(AppStrings.danmaku_source_address),
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = "https://example.com/your-token",
+                isError = addressError != null,
+                supportingText = addressError?.asString(),
             )
         }
     }

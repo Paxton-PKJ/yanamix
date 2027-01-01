@@ -6,6 +6,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import me.paxton.yanamix.ui.adaptive.LocalIsTv
 import org.jetbrains.compose.resources.Font
 import yanamix.shared.ui.foundation.generated.resources.Res
 import yanamix.shared.ui.foundation.generated.resources.misans_bold
@@ -34,10 +35,21 @@ fun rememberMiSansFontFamily(): FontFamily = FontFamily(
 )
 
 /**
- * 构建应用 Typography：与原有字号 / 行高 / 字重口径完全一致，仅把 fontFamily 从 [FontFamily.SansSerif]
- * 换成传入的 MiSans [fontFamily]。抽成纯函数便于测试与复用。
+ * 构建应用 Typography：非 TV 端保持既有字号 / 行高 / 字重口径不变；
+ * TV 端（[isTv] = true）采用 10-foot 客厅字号阶梯（所有样式 >= 14sp，正文 16–18sp），
+ * 同时确保侧边栏两行条目（bodyLarge 26sp + labelSmall 18sp = 44sp）在 56dp 固定行高内不裁切。
+ * 抽成纯函数便于测试与复用。
  */
-private fun buildYanamixTypography(fontFamily: FontFamily): Typography = Typography(
+internal fun buildYanamixTypography(
+    fontFamily: FontFamily,
+    isTv: Boolean = false,
+): Typography = if (isTv) {
+    buildYanamixTvTypography(fontFamily)
+} else {
+    buildYanamixDefaultTypography(fontFamily)
+}
+
+private fun buildYanamixDefaultTypography(fontFamily: FontFamily): Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Bold,
@@ -118,12 +130,97 @@ private fun buildYanamixTypography(fontFamily: FontFamily): Typography = Typogra
     ),
 )
 
+private fun buildYanamixTvTypography(fontFamily: FontFamily): Typography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 40.sp,
+        lineHeight = 48.sp,
+    ),
+    displayMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 32.sp,
+        lineHeight = 40.sp,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 36.sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 22.sp,
+        lineHeight = 30.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 20.sp,
+        lineHeight = 28.sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 18.sp,
+        lineHeight = 26.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+    ),
+)
+
 /**
  * 应用 Typography（MiSans）。因 Compose Resources 的 [Font] 加载为 @Composable，
  * 故 Typography 改由本 @Composable 在组合期构建，供 [YanamixTheme] 装配进 MaterialTheme。
+ * 当 [LocalIsTv] 为 true 时自动切换 10-foot TV 字号阶梯。
  */
 @Composable
-fun rememberYanamixTypography(): Typography = buildYanamixTypography(rememberMiSansFontFamily())
+fun rememberYanamixTypography(): Typography = buildYanamixTypography(
+    fontFamily = rememberMiSansFontFamily(),
+    isTv = LocalIsTv.current,
+)
 
 /**
  * 卡片主标题字重：海报格 / 继续观看卡 / 背景卡 / 横幅卡 / 列表行 / 库入口卡 / 详情页各卡片的

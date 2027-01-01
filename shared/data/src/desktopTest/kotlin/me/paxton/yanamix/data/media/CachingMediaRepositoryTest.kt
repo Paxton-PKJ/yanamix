@@ -15,6 +15,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1109,7 +1110,7 @@ class CachingMediaRepositoryTest {
         //   1 CachedMediaSyncWatermark 水位（derivedLastLoadedAt）+ 1 selectAllMediaIds +
         //   批量摘要 3 条（selectByIds + selectByOwnerIds + selectEffectiveUserStates）。
         //   就绪门查询不出现：observeCachedResource 在此之前已有一次 suspend favorites 读把 memo 灌好。
-        assertEquals(5, recorder.statements.count { it.isQuery }, "Derived favorites read: watermark + member IDs + 3 batched summary queries")
+        assertEquals(6, recorder.statements.count { it.isQuery }, "Derived favorites read: watermark + member IDs + 4 batched summary queries")
         assertEquals(1, recorder.statements.count { it.isQuery && "CachedMediaSyncWatermark" in it.sql })
 
         fixture.sqlCacheLifecycle.clearAll()
@@ -1129,7 +1130,7 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
         recorder.reset()
         assertEquals(listOf(item.ref), fixture.repository.observeFavorites(query).first().value?.map { (it as SearchResult.Media).item.ref })
-        assertEquals(5, recorder.statements.count { it.isQuery }, "The restored projection keeps the derived favorites read contract")
+        assertEquals(6, recorder.statements.count { it.isQuery }, "The restored projection keeps the derived favorites read contract")
         println("P5o.2 SQL: derived favorites N=1: 5; first cleared Miss: 2; repeated Miss: 1; restored projection: 5")
     }
 
@@ -3482,14 +3483,16 @@ class CachingMediaRepositoryTest {
 
         assertEquals(listOf(expected), resource.value)
         val selects = recorder.statements.filter { it.isQuery }
-        assertEquals(3, selects.size, "Reuse the item row already joined by the snapshot query")
+        assertEquals(4, selects.size, "Reuse the item row already joined by the snapshot query")
         val snapshotSql = selects.first().sql
         assertTrue("CacheMetadata" in snapshotSql)
         assertTrue("CachedQueryResult" in snapshotSql)
         assertTrue("CachedMediaItem" in snapshotSql)
-        assertTrue("CachedMediaUserState" in snapshotSql)
-        assertTrue("CachedMediaImage" in snapshotSql)
-        assertTrue(selects.any { "PendingOperation" in it.sql && "LEFT JOIN" in it.sql })
+        assertFalse("CachedMediaUserState" in snapshotSql)
+        assertFalse("CachedMediaImage" in snapshotSql)
+        assertTrue(selects.any { "CachedMediaImage" in it.sql })
+        assertTrue(selects.any { "CachedMediaUserState" in it.sql })
+        assertTrue(selects.any { "PendingOperation" in it.sql })
         assertEquals(1, selects.count { "CacheMetadata" in it.sql })
         assertFalse(selects.any { "SELECT * FROM CachedMediaItem WHERE" in it.sql })
     }
@@ -4879,7 +4882,7 @@ class CachingMediaRepositoryTest {
             assertEquals(1_801, results.size)
             val queries = statements.statements.filter { it.isQuery }
             assertEquals(
-                3 * ceilDiv(1_801, MediaSummaryBatchSize),
+                4 * ceilDiv(1_801, MediaSummaryBatchSize),
                 queries.size,
                 "批量读语句数必须是 3⌈N/B⌉（B=${MediaSummaryBatchSize}），不得退化成 N 次",
             )
@@ -4910,7 +4913,7 @@ class CachingMediaRepositoryTest {
                 }
                 val queries = statements.statements.filter { it.isQuery }
                 assertEquals(
-                    3 * ceilDiv(n, MediaSummaryBatchSize), queries.size,
+                    4 * ceilDiv(n, MediaSummaryBatchSize), queries.size,
                     "N=$n：语句数应为 3⌈N/B⌉",
                 )
             }
@@ -6253,7 +6256,7 @@ class CachingMediaRepositoryTest {
         testScheduler.runCurrent()
         recorder.reset()
         assertEquals(1, assertSuccess(fixture.repository.cachedDetail(detail.ref)).seasons.single().unplayedItemCount)
-        assertEquals(2, recorder.statements.count { it.isQuery }, "The count must reuse the already-read episode states")
+        assertEquals(4, recorder.statements.count { it.isQuery }, "The count must reuse the already-read episode states")
         assertEquals(1, emissions.last().value?.seasons?.single()?.unplayedItemCount)
         assertEquals(2, datasource.detailResult!!.seasons.single().unplayedItemCount)
         assertEquals(calls, datasource.totalCacheableCalls + datasource.detailsCalls + datasource.watchHistoryCalls + datasource.favoritesCalls)
@@ -6421,6 +6424,362 @@ class CachingMediaRepositoryTest {
             MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
         ))
         assertEquals(listOf("episode-2"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryAdvancesAcrossSeasonRollover() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-rollover"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-rollover", "Rollover Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Rollover Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s1-e12"),
+                        title = "S1E12",
+                        seasonNumber = 1,
+                        episodeNumber = 12,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e12"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1"),
+                        title = "S2E1",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e2"),
+                        title = "S2E2",
+                        seasonNumber = 2,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s2-e1"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryPrefersLaterSeasonOverHigherEarlierSeasonEpisode() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-later-season"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-later-season", "Later Season Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Later Season Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s1-e10"),
+                        title = "S1E10",
+                        seasonNumber = 1,
+                        episodeNumber = 10,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e10"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e11"),
+                        title = "S1E11",
+                        seasonNumber = 1,
+                        episodeNumber = 11,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1"),
+                        title = "S2E1",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s2-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e2"),
+                        title = "S2E2",
+                        seasonNumber = 2,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s2-e2"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryExcludesSeasonZeroWatchedAndUnwatchedSpecials() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-specials"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-specials", "Specials Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Specials Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s0-e50"),
+                        title = "OVA 50",
+                        seasonNumber = 0,
+                        episodeNumber = 50,
+                        watchedState = WatchedState(serverId, userId, MediaId("s0-e50"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s0-e2"),
+                        title = "OVA 2",
+                        seasonNumber = 0,
+                        episodeNumber = 2,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e3"),
+                        title = "S1E3",
+                        seasonNumber = 1,
+                        episodeNumber = 3,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s1-e3"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryKeepsInProgressSeasonZeroSpecialViaResumeActivity() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-inprogress-special"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-inprogress-special", "InProgress Special Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "InProgress Special Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s0-e1"),
+                        title = "OVA 1",
+                        seasonNumber = 0,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(
+                            serverId = serverId,
+                            userId = userId,
+                            mediaId = MediaId("s0-e1"),
+                            status = WatchStatus.InProgress,
+                            position = PlaybackPosition(120.seconds, 1800.seconds),
+                        ),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e2"),
+                        title = "S1E2",
+                        seasonNumber = 1,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(setOf("s0-e1", "s1-e2"), history.map { it.ref.mediaId.value }.toSet())
+    }
+
+    @Test
+    fun derivedWatchHistoryEmitsNoNextEpisodeForCompletedSeriesEvenWithUnwatchedSpecial() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-completed"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-completed", "Completed Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Completed Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s0-e1"),
+                        title = "OVA 1",
+                        seasonNumber = 0,
+                        episodeNumber = 1,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e2"),
+                        title = "S1E2",
+                        seasonNumber = 1,
+                        episodeNumber = 2,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e2"), WatchStatus.Watched),
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(emptyList(), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryIgnoresNullSeriesRefMoviesWhenSelectingNextEpisodes() = runTest {
+        val watchedMovie = mediaItem("movie-1", "Movie 1").copy(
+            type = MediaType.Movie,
+            seriesRef = null,
+            episodeNumber = 1,
+            watchedState = WatchedState(serverId, userId, MediaId("movie-1"), WatchStatus.Watched),
+        )
+        val unwatchedMovie = mediaItem("movie-2", "Movie 2").copy(
+            type = MediaType.Movie,
+            seriesRef = null,
+            episodeNumber = 2,
+            watchedState = WatchedState(serverId, userId, MediaId("movie-2"), WatchStatus.Unwatched),
+        )
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(watchedMovie, unwatchedMovie),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(emptyList(), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryBreaksNextEpisodeTiesByMediaIdAndSupportsNullSeasonFallback() = runTest {
+        val tieSeriesRef = MediaRef(serverId, MediaId("series-tie"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-tie", "Tie Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = tieSeriesRef,
+                title = "Tie Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1-b"),
+                        title = "S2E1 B",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1-a"),
+                        title = "S2E1 A",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(tieSeriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val tieHistory = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s2-e1-a"), tieHistory.map { it.ref.mediaId.value })
+
+        val nullSeasonRef = MediaRef(serverId, MediaId("series-null-season"))
+        val nullSeasonDatasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-null-season", "Null Season Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = nullSeasonRef,
+                title = "Null Season Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("ep-1"),
+                        title = "Episode 1",
+                        seasonNumber = null,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("ep-1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("ep-2"),
+                        title = "Episode 2",
+                        seasonNumber = null,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val nullSeasonFixture = fixture(datasource = nullSeasonDatasource, withSession = true)
+        assertSuccess(nullSeasonFixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(nullSeasonFixture.repository.details(nullSeasonRef))
+        assertSuccess(nullSeasonFixture.repository.synchronizeLibraryMembership(serverId))
+
+        val nullSeasonHistory = assertSuccess(nullSeasonFixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("ep-2"), nullSeasonHistory.map { it.ref.mediaId.value })
     }
 
     @Test
@@ -9507,7 +9866,7 @@ class CachingMediaRepositoryTest {
         assertEquals(callsAfterSeeding, datasource.browseCalls, "条目级读必须零网络")
         assertEquals(0, datasource.detailsCalls, "条目级读不得触发 details 回源")
         val summaryQueries = recorder.statements.filter { it.isQuery }
-        assertEquals(3, summaryQueries.size, "摘要命中必须保持条目/图片/用户态三条 SQL")
+        assertEquals(4, summaryQueries.size, "摘要命中必须保持条目/图片/用户态与队列检查四条索引 SQL")
         assertTrue(summaryQueries.any { it.sql.contains("FROM CachedMediaItem") })
         assertTrue(summaryQueries.any { it.sql.contains("FROM CachedMediaImage") })
         assertTrue(summaryQueries.any { it.sql.contains("FROM CachedMediaUserState") })
@@ -9909,7 +10268,7 @@ class CachingMediaRepositoryTest {
 
         assertEquals(expected, cached.value)
         val queries = recorder.statements.filter { it.isQuery }
-        assertEquals(2, queries.size)
+        assertEquals(3, queries.size)
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaDetail") })
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaUserState") && it.sql.contains("media_id IN") })
     }
@@ -10216,6 +10575,436 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun detailsFlowUnpersistedFallbackPreservesRemoteUserStateWithoutPendingOperations() = runTest {
+        val baseDetail = fullDetail()
+        val initial = baseDetail.copy(
+            title = "Cached Series",
+            overview = "Cached overview",
+            isFavorite = false,
+            watchedState = WatchedState(serverId, userId, baseDetail.ref.mediaId, WatchStatus.Unwatched),
+            seasons = baseDetail.seasons.mapIndexed { idx, season ->
+                if (idx == 0) season.copy(unplayedItemCount = 2) else season
+            },
+            episodes = baseDetail.episodes.mapIndexed { idx, ep ->
+                when (idx) {
+                    0 -> ep.copy(
+                        isFavorite = false,
+                        watchedState = WatchedState(serverId, userId, ep.id, WatchStatus.Unwatched),
+                    )
+                    1 -> ep.copy(
+                        isFavorite = true,
+                        watchedState = WatchedState(serverId, userId, ep.id, WatchStatus.Watched),
+                    )
+                    else -> ep
+                }
+            },
+        )
+        val refreshed = initial.copy(
+            title = "Refreshed Series",
+            overview = "Refreshed remote state",
+            isFavorite = true,
+            watchedState = WatchedState(serverId, userId, initial.ref.mediaId, WatchStatus.Watched),
+            seasons = initial.seasons.mapIndexed { idx, season ->
+                if (idx == 0) season.copy(unplayedItemCount = 1) else season
+            },
+            episodes = initial.episodes.mapIndexed { idx, ep ->
+                when (idx) {
+                    0 -> ep.copy(
+                        isFavorite = true,
+                        watchedState = WatchedState(serverId, userId, ep.id, WatchStatus.Watched),
+                    )
+                    1 -> ep.copy(
+                        isFavorite = false,
+                        watchedState = WatchedState(serverId, userId, ep.id, WatchStatus.Unwatched),
+                    )
+                    else -> ep
+                }
+            },
+        )
+        var now = 1_000L
+        var failDetailWrite = false
+        var serverDetail = initial
+        val recorder = SqlStatementRecorder(onExecute = { sql ->
+            if (failDetailWrite && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                error("Simulated detail cache write failure")
+            }
+        })
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = DatasourceResult.Success(serverDetail)
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+
+        failDetailWrite = true
+        now = 2_000L
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertEquals(true, serverEmission.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, serverEmission.value?.watchedState?.status)
+        assertEquals(true, serverEmission.value?.episodes?.get(0)?.isFavorite)
+        assertEquals(WatchStatus.Watched, serverEmission.value?.episodes?.get(0)?.watchedState?.status)
+        assertEquals(false, serverEmission.value?.episodes?.get(1)?.isFavorite)
+        assertEquals(WatchStatus.Unwatched, serverEmission.value?.episodes?.get(1)?.watchedState?.status)
+        assertEquals(1, serverEmission.value?.seasons?.first()?.unplayedItemCount)
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertEquals(true, idle.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, idle.value?.watchedState?.status)
+        assertEquals(true, idle.value?.episodes?.get(0)?.isFavorite)
+        assertEquals(WatchStatus.Watched, idle.value?.episodes?.get(0)?.watchedState?.status)
+        assertEquals(false, idle.value?.episodes?.get(1)?.isFavorite)
+        assertEquals(WatchStatus.Unwatched, idle.value?.episodes?.get(1)?.watchedState?.status)
+        assertEquals(1, idle.value?.seasons?.first()?.unplayedItemCount)
+
+        // Enqueuing a favorite toggle on root and watched toggle on episode 2 overlays only those
+        // pending fields while preserving all other fresh remote states.
+        now = 2_500L
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[1].id.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        val afterPending = emissions.last()
+        assertEquals(false, afterPending.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, afterPending.value?.watchedState?.status)
+        assertEquals(true, afterPending.value?.episodes?.get(0)?.isFavorite)
+        assertEquals(WatchStatus.Watched, afterPending.value?.episodes?.get(0)?.watchedState?.status)
+        assertEquals(false, afterPending.value?.episodes?.get(1)?.isFavorite)
+        assertEquals(WatchStatus.Watched, afterPending.value?.episodes?.get(1)?.watchedState?.status)
+        assertEquals(0, afterPending.value?.seasons?.first()?.unplayedItemCount)
+        job.cancel()
+    }
+
+    @Test
+    fun personDetailsFlowUnpersistedFallbackPreservesRemoteUserStateWithoutPendingOperations() = runTest {
+        val basePerson = fullPersonDetail()
+        val initial = basePerson.copy(
+            overview = "Cached bio",
+            movies = basePerson.movies.map { movie ->
+                movie.copy(
+                    isFavorite = false,
+                    watchedState = WatchedState(serverId, userId, movie.ref.mediaId, WatchStatus.Unwatched),
+                )
+            },
+            series = basePerson.series.map { show ->
+                show.copy(
+                    isFavorite = true,
+                    watchedState = WatchedState(serverId, userId, show.ref.mediaId, WatchStatus.Watched),
+                )
+            },
+        )
+        val refreshed = initial.copy(
+            overview = "Fresh bio",
+            movies = initial.movies.map { movie ->
+                movie.copy(
+                    isFavorite = true,
+                    watchedState = WatchedState(serverId, userId, movie.ref.mediaId, WatchStatus.Watched),
+                )
+            },
+            series = initial.series.map { show ->
+                show.copy(
+                    isFavorite = false,
+                    watchedState = WatchedState(serverId, userId, show.ref.mediaId, WatchStatus.Unwatched),
+                )
+            },
+        )
+        var now = 1_000L
+        var failPersonWrite = false
+        var serverPerson = initial
+        val recorder = SqlStatementRecorder(onExecute = { sql ->
+            if (failPersonWrite && sql.contains("INSERT OR REPLACE INTO CachedPersonDetail")) {
+                error("Simulated person detail cache write failure")
+            }
+        })
+        val base = CountingMediaDatasource(personDetailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> = DatasourceResult.Success(serverPerson)
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+
+        failPersonWrite = true
+        now = 2_000L
+        serverPerson = refreshed
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertEquals(true, serverEmission.value?.movies?.first()?.isFavorite)
+        assertEquals(WatchStatus.Watched, serverEmission.value?.movies?.first()?.watchedState?.status)
+        assertEquals(false, serverEmission.value?.series?.first()?.isFavorite)
+        assertEquals(WatchStatus.Unwatched, serverEmission.value?.series?.first()?.watchedState?.status)
+
+        now = 2_500L
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.movies.first().ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        val afterPending = emissions.last()
+        assertEquals(false, afterPending.value?.movies?.first()?.isFavorite)
+        assertEquals(WatchStatus.Watched, afterPending.value?.movies?.first()?.watchedState?.status)
+        assertEquals(false, afterPending.value?.series?.first()?.isFavorite)
+        assertEquals(WatchStatus.Unwatched, afterPending.value?.series?.first()?.watchedState?.status)
+        job.cancel()
+    }
+
+    @Test
+    fun detailsFlowUnpersistedFallbackDoesNotFabricateInProgressForZeroPositionOrClearedResumeRows() = runTest {
+        val baseDetail = fullDetail()
+        val initial = baseDetail.copy(
+            seasons = baseDetail.seasons.mapIndexed { idx, season ->
+                if (idx == 0) season.copy(unplayedItemCount = 2) else season
+            },
+            episodes = baseDetail.episodes.map { ep ->
+                ep.copy(
+                    watchedState = WatchedState(
+                        serverId = serverId,
+                        userId = userId,
+                        mediaId = ep.id,
+                        status = WatchStatus.InProgress,
+                        position = PlaybackPosition(60_000.milliseconds, 3_600_000.milliseconds),
+                    ),
+                )
+            },
+        )
+        val refreshed = initial.copy(
+            overview = "Refreshed with null watched states",
+            watchedState = null,
+            seasons = initial.seasons.mapIndexed { idx, season ->
+                if (idx == 0) season.copy(unplayedItemCount = 1) else season
+            },
+            episodes = initial.episodes.map { ep -> ep.copy(watchedState = null) },
+        )
+        var now = 1_000L
+        var failDetailWrite = false
+        var serverDetail = initial
+        val recorder = SqlStatementRecorder(onExecute = { sql ->
+            if (failDetailWrite && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                error("Simulated detail cache write failure")
+            }
+        })
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = DatasourceResult.Success(serverDetail)
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+        // Simulate resume reconciliation clearing resume positions to 0 with watched_status = NULL.
+        fixture.cache.cachedMediaUserStateQueries.clearResumePositionByMediaIds(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = initial.episodes.map { it.id.value },
+        )
+
+        failDetailWrite = true
+        now = 2_000L
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val initialFallback = emissions.last().value
+        assertNotNull(initialFallback)
+        assertEquals(null, initialFallback.episodes[0].watchedState)
+        assertEquals(null, initialFallback.episodes[1].watchedState)
+        assertEquals(1, initialFallback.seasons.first().unplayedItemCount)
+
+        // Zero-position pending ReportStop and SetProgress must not fabricate WatchStatus.InProgress
+        // or recalculate season unplayedItemCount from fabricated episode states.
+        now = 2_500L
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[0].id.value,
+                kind = PendingOperationKind.ReportStop,
+                payload = """{"positionMs":0,"durationMs":3600000,"lastPlayedEpochMs":2500}""",
+            ),
+        )
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[1].id.value,
+                kind = PendingOperationKind.SetProgress,
+                payload = """{"positionMs":0,"durationMs":3600000,"lastPlayedEpochMs":2500}""",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        val afterZeroPositionOps = emissions.last().value
+        assertNotNull(afterZeroPositionOps)
+        assertEquals(null, afterZeroPositionOps.episodes[0].watchedState)
+        assertEquals(null, afterZeroPositionOps.episodes[1].watchedState)
+        assertEquals(1, afterZeroPositionOps.seasons.first().unplayedItemCount)
+        job.cancel()
+    }
+
+    @Test
+    fun detailsFlowUnpersistedFallbackDerivesInProgressForPositivePendingProgressOverUnwatchedAndWatched() = runTest {
+        val baseDetail = fullDetail()
+        val initial = baseDetail.copy(
+            seasons = baseDetail.seasons.mapIndexed { idx, season ->
+                if (idx == 0) season.copy(unplayedItemCount = 1) else season
+            },
+            episodes = baseDetail.episodes.mapIndexed { idx, ep ->
+                when (idx) {
+                    0 -> ep.copy(
+                        watchedState = WatchedState(
+                            serverId = serverId,
+                            userId = userId,
+                            mediaId = ep.id,
+                            status = WatchStatus.Unwatched,
+                            position = PlaybackPosition(0.milliseconds, 3_600_000.milliseconds),
+                        ),
+                    )
+                    1 -> ep.copy(
+                        watchedState = WatchedState(
+                            serverId = serverId,
+                            userId = userId,
+                            mediaId = ep.id,
+                            status = WatchStatus.Watched,
+                            position = PlaybackPosition(0.milliseconds, 2_400_000.milliseconds),
+                        ),
+                    )
+                    else -> ep
+                }
+            },
+        )
+        val refreshed = initial.copy(overview = "Refreshed server states")
+        var now = 1_000L
+        var failDetailWrite = false
+        var serverDetail = initial
+        val recorder = SqlStatementRecorder(onExecute = { sql ->
+            if (failDetailWrite && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                error("Simulated detail cache write failure")
+            }
+        })
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = DatasourceResult.Success(serverDetail)
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[0].id.value,
+                kind = PendingOperationKind.SetProgress,
+                payload = """{"positionMs":45000,"durationMs":null,"lastPlayedEpochMs":2100}""",
+            ),
+        )
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[1].id.value,
+                kind = PendingOperationKind.ReportStop,
+                payload = """{"positionMs":120000,"durationMs":2400000,"lastPlayedEpochMs":2200}""",
+            ),
+        )
+
+        failDetailWrite = true
+        now = 2_000L
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val overlaid = emissions.last().value
+        assertNotNull(overlaid)
+        val ep0State = overlaid.episodes[0].watchedState
+        assertNotNull(ep0State)
+        assertEquals(WatchStatus.InProgress, ep0State.status)
+        assertEquals(45_000L, ep0State.position?.position?.inWholeMilliseconds)
+        assertEquals(3_600_000L, ep0State.position?.duration?.inWholeMilliseconds)
+        assertEquals(Instant.fromEpochMilliseconds(2_100L), ep0State.lastPlayedDate)
+
+        val ep1State = overlaid.episodes[1].watchedState
+        assertNotNull(ep1State)
+        assertEquals(WatchStatus.InProgress, ep1State.status)
+        assertEquals(120_000L, ep1State.position?.position?.inWholeMilliseconds)
+        assertEquals(2_400_000L, ep1State.position?.duration?.inWholeMilliseconds)
+        assertEquals(Instant.fromEpochMilliseconds(2_200L), ep1State.lastPlayedDate)
+
+        assertEquals(2, overlaid.seasons.first().unplayedItemCount)
+        job.cancel()
+    }
+
+    @Test
     fun detailsFlowEndsRefreshWithErrorAndRecoversWhenCacheClearedRightAfterCommit() = runTest {
         val initial = fullDetail().copy(overview = "Cached overview", isFavorite = false)
         val refreshed = initial.copy(overview = "Fresh server overview", isFavorite = false)
@@ -10225,6 +11014,7 @@ class CachingMediaRepositoryTest {
         var armedForPostCommitClear = false
         var commitObserved = false
         var clearTriggered = false
+        var observedDetailCalls = 0
         val postCommitCleared = CompletableDeferred<Unit>()
         val refreshEntered = CompletableDeferred<Unit>()
         val refreshRelease = CompletableDeferred<Unit>()
@@ -10238,6 +11028,8 @@ class CachingMediaRepositoryTest {
             onQuery = { sql ->
                 if (armedForPostCommitClear && commitObserved && !clearTriggered && sql.contains("FROM CachedMediaDetail")) {
                     clearTriggered = true
+                    now = 3_000L
+                    serverDetail = recovered
                     triggerPostCommitClear?.invoke()
                     postCommitCleared.complete(Unit)
                 }
@@ -10249,6 +11041,9 @@ class CachingMediaRepositoryTest {
                 session: DatasourceAuthSession,
                 ref: MediaRef,
             ): DatasourceResult<MediaDetail> {
+                if (armedForPostCommitClear) {
+                    observedDetailCalls += 1
+                }
                 if (armedForPostCommitClear && !refreshEntered.isCompleted) {
                     refreshEntered.complete(Unit)
                     refreshRelease.await()
@@ -10290,24 +11085,23 @@ class CachingMediaRepositoryTest {
         testScheduler.advanceUntilIdle()
 
         assertTrue(clearTriggered, "Post-commit clear signal must have fired before read-back")
-        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Cleared read-back must not emit Server success")
-        val failed = emissions.last()
-        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when cache is cleared after commit")
-        assertEquals("Cached overview", failed.value?.overview)
-        assertEquals(true, failed.value?.isFavorite)
-        assertEquals(Resource.Origin.Cache, failed.origin)
-        assertIs<DomainError.NotFound>(failed.lastFailure)
-
-        // Subsequent valid update must recover on the same live subscription.
-        armedForPostCommitClear = false
-        now = 3_000L
-        serverDetail = recovered
-        assertSuccess(fixture.repository.details(initial.ref))
-        testScheduler.advanceUntilIdle()
-
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "ADR-0069 §4.2: post-commit clear must re-subscribe instead of emitting DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Fresh server overview" },
+            "Cleared read-back must not emit Server success for the cleared write",
+        )
+        assertEquals(2, observedDetailCalls, "New read generation must automatically re-fetch after post-commit clear")
+        assertTrue(
+            emissions.any { it.origin == Resource.Origin.Server && it.value?.overview == "Recovered overview" },
+            "Post-clear generation must deliver Server success for recovered snapshot",
+        )
         val afterRecovery = emissions.last()
         assertFalse(afterRecovery.isRevalidating)
         assertEquals(null, afterRecovery.lastFailure)
+        assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered overview", afterRecovery.value?.overview)
         assertEquals(true, afterRecovery.value?.isFavorite)
         job.cancel()
@@ -10443,7 +11237,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             onQuery = { sql ->
-                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (failOverlayRead && sql.contains("FROM PendingOperation") && sql.contains("scoped_pending")) {
                     error("Simulated effective user state read failure")
                 }
             },
@@ -10848,7 +11642,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM PendingOperation") && sql.contains("LIMIT 1")) {
                     effectiveStateQueriesAfterCommit += 1
                     if (effectiveStateQueriesAfterCommit == 2) {
                         injectedAfterReadBack = true
@@ -10982,11 +11776,12 @@ class CachingMediaRepositoryTest {
         assertEquals(null, settled.lastFailure)
         assertEquals("Fresh server overview", settled.value?.overview)
 
-        // Clear cache AFTER full Server -> Cache/Idle handoff.
-        fixture.sqlCacheLifecycle.clearAll()
+        // Delete the cached detail row directly within the same active ReadGeneration (without
+        // advancing SqlCacheLifecycle) AFTER full Server -> Cache/Idle handoff.
+        fixture.cache.cachedMediaDetailQueries.deleteAll()
         testScheduler.advanceUntilIdle()
 
-        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff clearAll()")
+        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff row deletion")
         val afterClear = emissions.last()
         assertFalse(afterClear.isRevalidating)
         assertIs<DomainError.NotFound>(afterClear.lastFailure)
@@ -11005,6 +11800,291 @@ class CachingMediaRepositoryTest {
         assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered overview", afterRecovery.value?.overview)
         job.cancel()
+    }
+
+    @Test
+    fun observeDetailsPausesAndAutomaticallyRefreshesAfterScopeClears() = runTest {
+        val v1 = fullDetail().copy(overview = "Detail v1", isFavorite = false)
+        val v2 = v1.copy(overview = "Detail v2")
+        val v3 = v1.copy(overview = "Detail v3")
+        val v4 = v1.copy(overview = "Detail v4")
+        var serverDetail = v1
+        var now = 1_000L
+        var detailCalls = 0
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                detailCalls += 1
+                return DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls)
+        assertEquals("Detail v1", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 1) clearAll()
+        now = 2_000L
+        serverDetail = v2
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, detailCalls)
+        assertEquals("Detail v2", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 2) invalidateServer(serverId)
+        now = 3_000L
+        serverDetail = v3
+        fixture.sqlCacheLifecycle.invalidateServer(serverId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, detailCalls)
+        assertEquals("Detail v3", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 3) invalidateUser(serverId, userId)
+        now = 4_000L
+        serverDetail = v4
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(4, detailCalls)
+        assertEquals("Detail v4", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "observeDetails must never emit DomainError.NotFound during scope clears: $emissions",
+        )
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsCancelsInFlightRefreshOnCacheClearAndDeliversPostClearSnapshot() = runTest {
+        val cached = fullDetail().copy(overview = "Pre-clear cached", isFavorite = false)
+        val staleInFlight = cached.copy(overview = "Stale in-flight")
+        val postClear = cached.copy(overview = "Post-clear fresh")
+        var now = 1_000L
+        var detailCalls = 0
+        val firstRefreshEntered = CompletableDeferred<Unit>()
+        val firstRefreshGate = CompletableDeferred<Unit>()
+        val base = CountingMediaDatasource(detailResult = cached)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                val call = ++detailCalls
+                return when (call) {
+                    1 -> DatasourceResult.Success(cached)
+                    2 -> {
+                        firstRefreshEntered.complete(Unit)
+                        firstRefreshGate.await()
+                        DatasourceResult.Success(staleInFlight)
+                    }
+                    else -> DatasourceResult.Success(postClear)
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+        assertSuccess(fixture.repository.details(cached.ref))
+
+        now = 2_000L
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(cached.ref).collect { emissions += it }
+        }
+        firstRefreshEntered.await()
+
+        now = 3_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        firstRefreshGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "In-flight clear must not emit DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Stale in-flight" },
+            "Cleared in-flight write must not emit Server success: $emissions",
+        )
+        assertEquals(3, detailCalls)
+        val settled = emissions.last()
+        assertFalse(settled.isRevalidating)
+        assertNull(settled.lastFailure)
+        assertEquals("Post-clear fresh", settled.value?.overview)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsIgnoresUnrelatedServerInvalidation() = runTest {
+        val v1 = fullDetail().copy(overview = "Primary server detail", isFavorite = false)
+        var detailCalls = 0
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                detailCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls)
+        val countBefore = emissions.size
+
+        fixture.sqlCacheLifecycle.invalidateServer(ServerId("other-server"))
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, detailCalls, "Unrelated server invalidation must not trigger an extra datasource call")
+        assertEquals(countBefore, emissions.size, "Unrelated server invalidation must not restart the observer")
+        assertEquals("Primary server detail", emissions.last().value?.overview)
+        assertNull(emissions.last().lastFailure)
+        assertFalse(emissions.last().isRevalidating)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsEmitsUnauthorizedWithoutFetchingWhenAccountChangedBeforeClear() = runTest {
+        val v1 = fullDetail().copy(overview = "User 1 detail", isFavorite = false)
+        var detailCalls = 0
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                detailCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls)
+
+        // Switch active account before clearing cache.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, detailCalls, "Account change before clear must not call datasource in new generation")
+        val unauthorized = emissions.last()
+        assertNull(unauthorized.value)
+        assertEquals(Resource.Origin.None, unauthorized.origin)
+        assertFalse(unauthorized.isRevalidating)
+        assertIs<DomainError.Unauthorized>(unauthorized.lastFailure)
+
+        // A later clear must also respect accountInvalidated and never refresh.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls, "Already-invalidated observer must not refresh after a later clear")
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsReportsNetworkFailureWithoutStaleDataWhenOfflineAfterClearAndRecoversOnLaterWrite() = runTest {
+        val v1 = fullDetail().copy(overview = "Pre-clear detail", isFavorite = false)
+        val v2 = v1.copy(overview = "Later recovered detail")
+        var serverDetail = v1
+        var offline = false
+        var now = 1_000L
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = if (offline) {
+                DatasourceResult.Failure(DatasourceError.NetworkFailure("offline after clear"))
+            } else {
+                DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals("Pre-clear detail", emissions.last().value?.overview)
+
+        offline = true
+        now = 2_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating)
+        assertNull(failed.value, "Offline post-clear failure must not retain stale pre-clear data")
+        assertEquals(Resource.Origin.None, failed.origin)
+        assertIs<DomainError.NetworkFailure>(failed.lastFailure)
+        assertTrue(emissions.none { it.lastFailure is DomainError.NotFound })
+
+        // Recover when a later write lands.
+        offline = false
+        serverDetail = v2
+        now = 3_000L
+        assertSuccess(fixture.repository.details(v1.ref))
+        testScheduler.advanceUntilIdle()
+
+        val recovered = emissions.last()
+        assertFalse(recovered.isRevalidating)
+        assertNull(recovered.lastFailure)
+        assertEquals("Later recovered detail", recovered.value?.overview)
+        job.cancel()
+        fixture.driver.close()
     }
 
     @Test
@@ -11403,7 +12483,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("media_id IN")) {
                     staleHitDeferred = true
                     dispatcher.deferDispatches = true
                 }
@@ -11599,10 +12679,10 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.cachedDetail(ref))
 
         val queries = statementRecorder.statements.filter { it.isQuery }
-        assertEquals(2, queries.size)
+        assertEquals(3, queries.size)
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaDetail") })
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaUserState") && it.sql.contains("media_id IN") })
-        assertTrue(queries.any { it.sql.contains("PendingOperation") && it.sql.contains("LEFT JOIN") })
+        assertTrue(queries.any { it.sql.contains("PendingOperation") })
     }
 
     @Test
@@ -12074,6 +13154,102 @@ class CachingMediaRepositoryTest {
                 "SELECT unplayed_item_count FROM CachedMediaUserState WHERE media_id = 'season-1'",
             ),
         )
+    }
+
+    @Test
+    fun staleSeasonDetailResponsePreservesNewerUnplayedItemCountAndTimestamp() = runTest {
+        val staleDetail = fullDetail().let { current ->
+            current.copy(seasons = current.seasons.map { it.copy(unplayedItemCount = 12) })
+        }
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = staleDetail),
+            withSession = true,
+            clock = { 100L },
+        )
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "season-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = 3L,
+            cached_at_epoch_ms = 500L,
+        )
+
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId("series-1"))))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf("season-1"))
+            .executeAsOne()
+        assertEquals(3L, stored.unplayed_item_count)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+    }
+
+    @Test
+    fun staleSeasonDetailResponseWithNullUnplayedCountPreservesNewerCountAndTimestamp() = runTest {
+        val staleDetail = fullDetail().let { current ->
+            current.copy(seasons = current.seasons.map { it.copy(unplayedItemCount = null) })
+        }
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = staleDetail),
+            withSession = true,
+            clock = { 100L },
+        )
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "season-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = 3L,
+            cached_at_epoch_ms = 500L,
+        )
+
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId("series-1"))))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf("season-1"))
+            .executeAsOne()
+        assertEquals(3L, stored.unplayed_item_count)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+    }
+
+    @Test
+    fun staleSeasonDetailResponseDoesNotBackfillNewerClearedNullUnplayedItemCount() = runTest {
+        val staleDetail = fullDetail().let { current ->
+            current.copy(seasons = current.seasons.map { it.copy(unplayedItemCount = 5) })
+        }
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = staleDetail),
+            withSession = true,
+            clock = { 100L },
+        )
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "season-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 500L,
+        )
+
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId("series-1"))))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf("season-1"))
+            .executeAsOne()
+        assertEquals(null, stored.unplayed_item_count)
+        assertEquals(500L, stored.cached_at_epoch_ms)
     }
 
     @Test
@@ -12804,6 +13980,7 @@ class CachingMediaRepositoryTest {
         var armedForPostCommitClear = false
         var commitObserved = false
         var clearTriggered = false
+        var observedPersonCalls = 0
         val postCommitCleared = CompletableDeferred<Unit>()
         val refreshEntered = CompletableDeferred<Unit>()
         val refreshRelease = CompletableDeferred<Unit>()
@@ -12817,6 +13994,8 @@ class CachingMediaRepositoryTest {
             onQuery = { sql ->
                 if (armedForPostCommitClear && commitObserved && !clearTriggered && sql.contains("FROM CachedPersonDetail")) {
                     clearTriggered = true
+                    now = 3_000L
+                    serverPerson = recovered
                     triggerPostCommitClear?.invoke()
                     postCommitCleared.complete(Unit)
                 }
@@ -12828,6 +14007,9 @@ class CachingMediaRepositoryTest {
                 session: DatasourceAuthSession,
                 ref: PersonRef,
             ): DatasourceResult<PersonDetail> {
+                if (armedForPostCommitClear) {
+                    observedPersonCalls += 1
+                }
                 if (armedForPostCommitClear && !refreshEntered.isCompleted) {
                     refreshEntered.complete(Unit)
                     refreshRelease.await()
@@ -12870,24 +14052,23 @@ class CachingMediaRepositoryTest {
         testScheduler.advanceUntilIdle()
 
         assertTrue(clearTriggered, "Post-commit clear signal must have fired before read-back")
-        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Cleared read-back must not emit Server success")
-        val failed = emissions.last()
-        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when cache is cleared after commit")
-        assertEquals("Cached bio", failed.value?.overview)
-        assertEquals(true, failed.value?.movies?.first()?.isFavorite)
-        assertEquals(Resource.Origin.Cache, failed.origin)
-        assertIs<DomainError.NotFound>(failed.lastFailure)
-
-        // Subsequent valid update must recover on the same live subscription.
-        armedForPostCommitClear = false
-        now = 3_000L
-        serverPerson = recovered
-        assertSuccess(fixture.repository.personDetails(initial.ref))
-        testScheduler.advanceUntilIdle()
-
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "ADR-0069 §4.2: post-commit clear must re-subscribe instead of emitting DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Fresh server bio" },
+            "Cleared read-back must not emit Server success for the cleared write",
+        )
+        assertEquals(2, observedPersonCalls, "New read generation must automatically re-fetch after post-commit clear")
+        assertTrue(
+            emissions.any { it.origin == Resource.Origin.Server && it.value?.overview == "Recovered bio" },
+            "Post-clear generation must deliver Server success for recovered snapshot",
+        )
         val afterRecovery = emissions.last()
         assertFalse(afterRecovery.isRevalidating)
         assertEquals(null, afterRecovery.lastFailure)
+        assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered bio", afterRecovery.value?.overview)
         assertEquals(true, afterRecovery.value?.movies?.first()?.isFavorite)
         job.cancel()
@@ -13026,7 +14207,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             onQuery = { sql ->
-                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (failOverlayRead && sql.contains("FROM PendingOperation") && sql.contains("scoped_pending")) {
                     error("Simulated effective user state read failure")
                 }
             },
@@ -13439,7 +14620,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM PendingOperation") && sql.contains("LIMIT 1")) {
                     effectiveStateQueriesAfterCommit += 1
                     if (effectiveStateQueriesAfterCommit == 2) {
                         injectedAfterReadBack = true
@@ -13575,11 +14756,12 @@ class CachingMediaRepositoryTest {
         assertEquals(null, settled.lastFailure)
         assertEquals("Fresh server bio", settled.value?.overview)
 
-        // Clear cache AFTER full Server -> Cache/Idle handoff.
-        fixture.sqlCacheLifecycle.clearAll()
+        // Delete the cached person detail row directly within the same active ReadGeneration (without
+        // advancing SqlCacheLifecycle) AFTER full Server -> Cache/Idle handoff.
+        fixture.cache.cachedPersonDetailQueries.deleteAll()
         testScheduler.advanceUntilIdle()
 
-        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff clearAll()")
+        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff row deletion")
         val afterClear = emissions.last()
         assertFalse(afterClear.isRevalidating)
         assertIs<DomainError.NotFound>(afterClear.lastFailure)
@@ -13598,6 +14780,291 @@ class CachingMediaRepositoryTest {
         assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered bio", afterRecovery.value?.overview)
         job.cancel()
+    }
+
+    @Test
+    fun observePersonDetailsPausesAndAutomaticallyRefreshesAfterScopeClears() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "Bio v1")
+        val v2 = v1.copy(overview = "Bio v2")
+        val v3 = v1.copy(overview = "Bio v3")
+        val v4 = v1.copy(overview = "Bio v4")
+        var serverPerson = v1
+        var now = 1_000L
+        var personCalls = 0
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                personCalls += 1
+                return DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls)
+        assertEquals("Bio v1", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 1) clearAll()
+        now = 2_000L
+        serverPerson = v2
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, personCalls)
+        assertEquals("Bio v2", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 2) invalidateServer(serverId)
+        now = 3_000L
+        serverPerson = v3
+        fixture.sqlCacheLifecycle.invalidateServer(serverId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, personCalls)
+        assertEquals("Bio v3", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 3) invalidateUser(serverId, userId)
+        now = 4_000L
+        serverPerson = v4
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(4, personCalls)
+        assertEquals("Bio v4", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "observePersonDetails must never emit DomainError.NotFound during scope clears: $emissions",
+        )
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsCancelsInFlightRefreshOnCacheClearAndDeliversPostClearSnapshot() = runTest {
+        val cached = fullPersonDetail().copy(overview = "Pre-clear cached bio")
+        val staleInFlight = cached.copy(overview = "Stale in-flight bio")
+        val postClear = cached.copy(overview = "Post-clear fresh bio")
+        var now = 1_000L
+        var personCalls = 0
+        val firstRefreshEntered = CompletableDeferred<Unit>()
+        val firstRefreshGate = CompletableDeferred<Unit>()
+        val base = CountingMediaDatasource(personDetailResult = cached)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                val call = ++personCalls
+                return when (call) {
+                    1 -> DatasourceResult.Success(cached)
+                    2 -> {
+                        firstRefreshEntered.complete(Unit)
+                        firstRefreshGate.await()
+                        DatasourceResult.Success(staleInFlight)
+                    }
+                    else -> DatasourceResult.Success(postClear)
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+        assertSuccess(fixture.repository.personDetails(cached.ref))
+
+        now = 2_000L
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(cached.ref).collect { emissions += it }
+        }
+        firstRefreshEntered.await()
+
+        now = 3_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        firstRefreshGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "In-flight clear must not emit DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Stale in-flight bio" },
+            "Cleared in-flight write must not emit Server success: $emissions",
+        )
+        assertEquals(3, personCalls)
+        val settled = emissions.last()
+        assertFalse(settled.isRevalidating)
+        assertNull(settled.lastFailure)
+        assertEquals("Post-clear fresh bio", settled.value?.overview)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsIgnoresUnrelatedServerInvalidation() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "Primary server bio")
+        var personCalls = 0
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                personCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls)
+        val countBefore = emissions.size
+
+        fixture.sqlCacheLifecycle.invalidateServer(ServerId("other-server"))
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, personCalls, "Unrelated server invalidation must not trigger an extra datasource call")
+        assertEquals(countBefore, emissions.size, "Unrelated server invalidation must not restart the observer")
+        assertEquals("Primary server bio", emissions.last().value?.overview)
+        assertNull(emissions.last().lastFailure)
+        assertFalse(emissions.last().isRevalidating)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsEmitsUnauthorizedWithoutFetchingWhenAccountChangedBeforeClear() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "User 1 bio")
+        var personCalls = 0
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                personCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls)
+
+        // Switch active account before clearing cache.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, personCalls, "Account change before clear must not call datasource in new generation")
+        val unauthorized = emissions.last()
+        assertNull(unauthorized.value)
+        assertEquals(Resource.Origin.None, unauthorized.origin)
+        assertFalse(unauthorized.isRevalidating)
+        assertIs<DomainError.Unauthorized>(unauthorized.lastFailure)
+
+        // A later clear must also respect accountInvalidated and never refresh.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls, "Already-invalidated observer must not refresh after a later clear")
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsReportsNetworkFailureWithoutStaleDataWhenOfflineAfterClearAndRecoversOnLaterWrite() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "Pre-clear bio")
+        val v2 = v1.copy(overview = "Later recovered bio")
+        var serverPerson = v1
+        var offline = false
+        var now = 1_000L
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> = if (offline) {
+                DatasourceResult.Failure(DatasourceError.NetworkFailure("offline after clear"))
+            } else {
+                DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals("Pre-clear bio", emissions.last().value?.overview)
+
+        offline = true
+        now = 2_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating)
+        assertNull(failed.value, "Offline post-clear failure must not retain stale pre-clear data")
+        assertEquals(Resource.Origin.None, failed.origin)
+        assertIs<DomainError.NetworkFailure>(failed.lastFailure)
+        assertTrue(emissions.none { it.lastFailure is DomainError.NotFound })
+
+        // Recover when a later write lands.
+        offline = false
+        serverPerson = v2
+        now = 3_000L
+        assertSuccess(fixture.repository.personDetails(v1.ref))
+        testScheduler.advanceUntilIdle()
+
+        val recovered = emissions.last()
+        assertFalse(recovered.isRevalidating)
+        assertNull(recovered.lastFailure)
+        assertEquals("Later recovered bio", recovered.value?.overview)
+        job.cancel()
+        fixture.driver.close()
     }
 
     @Test
@@ -13995,7 +15462,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("media_id IN")) {
                     staleHitDeferred = true
                     dispatcher.deferDispatches = true
                 }
@@ -15656,12 +17123,12 @@ class CachingMediaRepositoryTest {
             ),
             "陈旧刷新成功之后必须留下一条缓存元数据",
         )
-        val expectedIdentity = CacheIdentity(
+        val expectedIdentity = stableCacheLogId(
             serverId = serverId.value,
             userId = userId.value,
             kind = CachedContentKind.FavoritePeople.name,
             cacheKey = storedCacheKey,
-        ).stableLogId()
+        )
         assertEquals(
             expectedIdentity,
             extras[LogContext.EXTRA_CACHE_IDENTITY],
@@ -21864,6 +23331,183 @@ class CachingMediaRepositoryTest {
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '${episodeId.value}'"))
     }
 
+    @Test
+    fun seasonFavoritedFromCachedSeriesDetailIsAdmittedObservedAndReclaimedWhenRootsCleared() = runTest {
+        val logger = RecordingAppLogger()
+        val baseDetail = fullDetail()
+        val season = baseDetail.seasons.first().copy(isFavorite = false, unplayedItemCount = 2)
+        val detail = baseDetail.copy(seasons = listOf(season))
+        val seasonId = season.id
+        val seasonRef = MediaRef(serverId, seasonId)
+        val detailSeasonsKey = "detail-seasons:${serverId.value}:${userId.value}:${detail.ref.mediaId.value}"
+        val scope = CacheScope(serverId, userId)
+        val datasource = CountingMediaDatasource(
+            detailResult = detail,
+            favoriteResults = emptyList(),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+        MediaMembershipStore(fixture.cache).replaceMembersAndWatermark(
+            serverId, userId, emptyList(),
+            MediaSyncWatermark(MembershipSyncWatermark(Instant.fromEpochMilliseconds(1_000L))), 1_000L,
+        )
+
+        assertSuccess(fixture.repository.details(detail.ref))
+        assertEquals(
+            0,
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(seasonId.value)).executeAsList().size,
+            "details() must not pre-write CachedMediaItem for seasons",
+        )
+        val networkCallsBeforeFavorite = datasource.networkCalls()
+
+        assertSuccess(fixture.repository.setFavorite(seasonRef, favorite = true))
+
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership WHERE media_id = '${seasonId.value}'"),
+            "Favorited season from cached series detail must be admitted to membership",
+        )
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = '${seasonId.value}'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$detailSeasonsKey'"),
+            "Season materialization must not insert CachedQueryResult rows",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$detailSeasonsKey'"),
+            "Season materialization must not insert CacheMetadata rows",
+        )
+        assertEquals(
+            2L,
+            fixture.driver.singleLong("SELECT unplayed_item_count FROM CachedMediaUserState WHERE media_id = '${seasonId.value}'"),
+            "Season materialization must preserve existing unplayed_item_count",
+        )
+        val summaryRead = fixture.cache.readMediaSummary(scope, seasonId)
+        assertIs<CacheRead.Hit<MediaItem>>(summaryRead)
+        assertEquals(MediaType.Season, summaryRead.value.type)
+        assertEquals(detail.ref, summaryRead.value.seriesRef)
+        assertEquals(detail.title, summaryRead.value.seriesTitle)
+        assertEquals(season.seasonNumber, summaryRead.value.seasonNumber)
+        assertEquals(season.episodeCount, summaryRead.value.episodeCount)
+
+        val observedSeasons = fixture.repository.observeFavorites(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Season), cachePolicy = CachePolicy.CacheOnly),
+        ).first().value.orEmpty().map { (it as SearchResult.Media).item }
+        assertEquals(listOf(seasonRef), observedSeasons.map { it.ref })
+        assertTrue(observedSeasons.single().isFavorite)
+        assertEquals(networkCallsBeforeFavorite, datasource.networkCalls(), "Season materialization must not hit network")
+        assertTrue(
+            logger.entries.none { it.tag == "PendingOperationStore" && it.level == LogLevel.Warning },
+            "Season materialization must not emit MissingSummary warning",
+        )
+
+        // Remove membership and pending op while series detail + CachedMediaDetailRef still exist -> GC keeps season alive.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaLibraryMembership WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM PendingOperation WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${seasonId.value}'"))
+
+        // Clear series detail and ref index -> GC reclaims materialized season rows.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetailRef WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${seasonId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '${seasonId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '${seasonId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '${seasonId.value}'"))
+    }
+
+    @Test
+    fun detailOnlyMovieAndSeriesFavoritesAreAdmittedObservedAndReclaimedWhenRootsCleared() = runTest {
+        val logger = RecordingAppLogger()
+        val seriesDetail = fullDetail().copy(isFavorite = false)
+        val movieRef = MediaRef(serverId, MediaId("movie-detail-only"))
+        val movieDetail = fullDetail().copy(
+            ref = movieRef,
+            title = "Detail Only Movie",
+            type = MediaType.Movie,
+            isFavorite = false,
+            seasons = emptyList(),
+            episodes = emptyList(),
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = movieRef.mediaId,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(30.seconds, 45.seconds),
+                lastPlayedDate = Instant.fromEpochMilliseconds(1_700_000_500_000L),
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            detailResult = movieDetail,
+            favoriteResults = emptyList(),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+        MediaMembershipStore(fixture.cache).replaceMembersAndWatermark(
+            serverId, userId, emptyList(),
+            MediaSyncWatermark(MembershipSyncWatermark(Instant.fromEpochMilliseconds(1_000L))), 1_000L,
+        )
+
+        assertSuccess(fixture.repository.details(movieRef))
+        datasource.detailResult = seriesDetail
+        assertSuccess(fixture.repository.details(seriesDetail.ref))
+        assertEquals(
+            0,
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(movieRef.mediaId.value, seriesDetail.ref.mediaId.value))
+                .executeAsList().size,
+        )
+        val networkCallsBeforeFavorite = datasource.networkCalls()
+
+        assertSuccess(fixture.repository.setFavorite(movieRef, favorite = true))
+        assertSuccess(fixture.repository.setFavorite(seriesDetail.ref, favorite = true))
+
+        val movieSelfKey = "detail-self:${serverId.value}:${userId.value}:${movieRef.mediaId.value}"
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$movieSelfKey'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$movieSelfKey'"))
+
+        val observedMovies = fixture.repository.observeFavorites(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie), cachePolicy = CachePolicy.CacheOnly),
+        ).first().value.orEmpty().map { (it as SearchResult.Media).item }
+        assertEquals(listOf(movieRef), observedMovies.map { it.ref })
+        assertTrue(observedMovies.single().isFavorite)
+        assertEquals(WatchStatus.InProgress, observedMovies.single().watchedState?.status)
+        assertEquals(30.seconds, observedMovies.single().watchedState?.position?.position)
+
+        val observedSeries = fixture.repository.observeFavorites(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Series), cachePolicy = CachePolicy.CacheOnly),
+        ).first().value.orEmpty().map { (it as SearchResult.Media).item }
+        assertEquals(listOf(seriesDetail.ref), observedSeries.map { it.ref })
+        assertTrue(observedSeries.single().isFavorite)
+        assertEquals(WatchStatus.InProgress, observedSeries.single().watchedState?.status)
+
+        assertEquals(networkCallsBeforeFavorite, datasource.networkCalls(), "Self detail materialization must not hit network")
+        assertTrue(
+            logger.entries.none { it.tag == "PendingOperationStore" && it.level == LogLevel.Warning },
+            "Self detail materialization must not emit MissingSummary warning",
+        )
+
+        // Clear all roots and verify GC reclaims both Self materialized summaries.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaLibraryMembership WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM PendingOperation WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetailRef WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        listOf(movieRef.mediaId.value, seriesDetail.ref.mediaId.value).forEach { id ->
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '$id'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '$id'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '$id'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '$id'"))
+        }
+    }
+
     /** 记录总线事件，用于验证后台刷新的回传（ADR-0041 Amendment / ADR-0052 Decision 5）。 */
     private class RecordingDataChangeBus(
         // 事件发出时的额外动作。取消时机 (c) 的用例用它取消调用方：`emit` 现在位于存储块内、
@@ -21882,6 +23526,309 @@ class CachingMediaRepositoryTest {
             onEmit(event)
             delegate.emit(event)
         }
+    }
+
+    @Test
+    fun favoritesRefreshReconcilesRemoteAdditionsRemovalsAndLastLoadedAtAfterMembershipInit() = runTest {
+        val movie1 = mediaItem("fav-m1", "Favorite One").copy(isFavorite = true)
+        val movie2 = mediaItem("fav-m2", "Favorite Two").copy(isFavorite = true)
+        var now = 1_000L
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(SearchResult.Media(movie1)),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(
+            listOf("fav-m1"),
+            assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+                .map { (it as SearchResult.Media).item.ref.mediaId.value },
+        )
+
+        // Remote device unfavorites movie1 and favorites movie2.
+        datasource.favoriteResults = listOf(SearchResult.Media(movie2))
+        now = 2_500L
+        val refreshed = fixture.repository.observeFavorites(
+            MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh),
+        ).first { !it.isRevalidating }
+        assertNull(refreshed.lastFailure)
+        assertEquals(Instant.fromEpochMilliseconds(2_500L), refreshed.lastLoadedAt)
+        assertEquals(
+            listOf("fav-m2"),
+            refreshed.value.orEmpty().map { (it as SearchResult.Media).item.ref.mediaId.value },
+        )
+
+        // Derived CacheOnly read reflects the reconciled membership with zero extra network calls.
+        val callsBeforeCacheOnly = datasource.favoritesCalls
+        val cached = assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(listOf("fav-m2"), cached.map { (it as SearchResult.Media).item.ref.mediaId.value })
+        assertEquals(callsBeforeCacheOnly, datasource.favoritesCalls)
+        assertEquals(listOf(MediaId("fav-m2")), MediaMembershipStore(fixture.cache).allMediaIds(serverId, userId))
+    }
+
+    @Test
+    fun watchHistoryRefreshReconcilesRemoteAdditionsRemovalsAndLastLoadedAtAfterMembershipInit() = runTest {
+        val movie1 = mediaItem("hist-m1", "History One").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId,
+                userId,
+                MediaId("hist-m1"),
+                WatchStatus.InProgress,
+                PlaybackPosition(30.seconds, 120.seconds),
+            ),
+        )
+        val movie2 = mediaItem("hist-m2", "History Two").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId,
+                userId,
+                MediaId("hist-m2"),
+                WatchStatus.InProgress,
+                PlaybackPosition(45.seconds, 120.seconds),
+            ),
+        )
+        var now = 1_000L
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(movie1),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Remote device finishes movie1 and starts movie2.
+        datasource.watchHistoryItems = listOf(movie2)
+        now = 3_000L
+        val refreshed = fixture.repository.observeWatchHistory(
+            MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh),
+        ).first { !it.isRevalidating }
+        assertNull(refreshed.lastFailure)
+        assertEquals(Instant.fromEpochMilliseconds(3_000L), refreshed.lastLoadedAt)
+        assertEquals(listOf("hist-m2"), refreshed.value.orEmpty().map { it.ref.mediaId.value })
+
+        val cached = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(listOf("hist-m2"), cached.map { it.ref.mediaId.value })
+        assertEquals(listOf(MediaId("hist-m2")), MediaMembershipStore(fixture.cache).allMediaIds(serverId, userId))
+    }
+
+    @Test
+    fun singleTabFavoritesRefreshClearsOnlyMatchingMediaTypeAndPreservesOtherTabs() = runTest {
+        val movie = mediaItem("tab-movie", "Tab Movie").copy(type = MediaType.Movie, isFavorite = true)
+        val series = mediaItem("tab-series", "Tab Series").copy(type = MediaType.Series, isFavorite = true)
+        val season = mediaItem("tab-season", "Tab Season").copy(type = MediaType.Season, isFavorite = true)
+        var now = 1_000L
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(
+                SearchResult.Media(movie),
+                SearchResult.Media(series),
+                SearchResult.Media(season),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Remote unfavorites the movie; user refreshes only the Movie tab.
+        datasource.favoriteResults = listOf(SearchResult.Media(series), SearchResult.Media(season))
+        now = 2_000L
+        val moviesAfter = assertSuccess(
+            fixture.repository.favoritesOnce(
+                MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie), cachePolicy = CachePolicy.ForceRefresh),
+            ),
+        )
+        assertEquals(emptyList(), moviesAfter)
+
+        // Series and Season favorites remain intact.
+        val allCached = assertSuccess(
+            fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        ).map { (it as SearchResult.Media).item.ref.mediaId.value }.toSet()
+        assertEquals(setOf("tab-series", "tab-season"), allCached)
+    }
+
+    @Test
+    fun paginatedFilteredOrLibraryScopedRefreshDoesNotClearAbsentUserStates() = runTest {
+        val movie1 = mediaItem("page-m1", "Page One").copy(isFavorite = true)
+        val movie2 = mediaItem("page-m2", "Page Two").copy(isFavorite = true)
+        val resumeMovie = mediaItem("page-r1", "Resume One").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId,
+                userId,
+                MediaId("page-r1"),
+                WatchStatus.InProgress,
+                PlaybackPosition(25.seconds, 100.seconds),
+            ),
+        )
+        var now = 1_000L
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(SearchResult.Media(movie1), SearchResult.Media(movie2)),
+            watchHistoryItems = listOf(resumeMovie),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val partialFavoriteQueries = listOf(
+            MediaQuery(serverId, libraryId = libraryId, cachePolicy = CachePolicy.ForceRefresh),
+            MediaQuery(serverId, genreId = GenreId("genre-1"), cachePolicy = CachePolicy.ForceRefresh),
+            MediaQuery(serverId, genreName = "Action", cachePolicy = CachePolicy.ForceRefresh),
+            MediaQuery(serverId, tagId = me.paxton.yanamix.domain.media.TagId("tag-1"), cachePolicy = CachePolicy.ForceRefresh),
+            MediaQuery(serverId, page = PageRequest(offset = 1), cachePolicy = CachePolicy.ForceRefresh),
+            MediaQuery(serverId, page = PageRequest(limit = 1), cachePolicy = CachePolicy.ForceRefresh),
+        )
+        datasource.favoriteResults = listOf(SearchResult.Media(movie1))
+        partialFavoriteQueries.forEach { query ->
+            now += 100L
+            assertSuccess(fixture.repository.favoritesOnce(query))
+            val cachedFavs = assertSuccess(
+                fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+            ).map { (it as SearchResult.Media).item.ref.mediaId.value }.toSet()
+            assertEquals(setOf("page-m1", "page-m2"), cachedFavs, "Query $query must not clear absent favorites")
+        }
+
+        // Truncated totalRecordCount and nextPage cursor must also skip absent clearing.
+        datasource.favoritesHandler = {
+            DatasourceResult.Success(
+                PagedResult(listOf(SearchResult.Media(movie1)), totalRecordCount = 2),
+                serverDate = datasource.activityServerDate,
+            )
+        }
+        now += 100L
+        assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertEquals(
+            setOf("page-m1", "page-m2"),
+            assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+                .map { (it as SearchResult.Media).item.ref.mediaId.value }.toSet(),
+        )
+
+        datasource.favoritesHandler = {
+            DatasourceResult.Success(
+                PagedResult(listOf(SearchResult.Media(movie1)), nextPage = me.paxton.yanamix.datasource.api.PageCursor("1")),
+                serverDate = datasource.activityServerDate,
+            )
+        }
+        now += 100L
+        assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertEquals(
+            setOf("page-m1", "page-m2"),
+            assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+                .map { (it as SearchResult.Media).item.ref.mediaId.value }.toSet(),
+        )
+
+        // Paginated watch history refresh returning empty must not clear resumeMovie.
+        datasource.watchHistoryItems = emptyList()
+        now += 100L
+        assertSuccess(
+            fixture.repository.watchHistoryOnce(
+                MediaQuery(serverId, page = PageRequest(limit = 1), cachePolicy = CachePolicy.ForceRefresh),
+            ),
+        )
+        assertEquals(
+            listOf("page-r1"),
+            assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+                .map { it.ref.mediaId.value },
+        )
+    }
+
+    @Test
+    fun pendingOfflineOperationsAndLocalMembershipSurviveListRefreshes() = runTest {
+        val movieFav = mediaItem("pending-fav", "Pending Fav").copy(isFavorite = false)
+        val movieProgress = mediaItem("pending-progress", "Pending Progress").copy(isFavorite = false)
+        val movieWatched = mediaItem("pending-watched", "Pending Watched").copy(isFavorite = false)
+        var now = 1_000L
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(movieFav, movieProgress, movieWatched),
+            favoriteResults = emptyList(),
+            watchHistoryItems = emptyList(),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Enqueue offline SetFavorite, SetProgress, and SetWatched mutations.
+        assertSuccess(fixture.repository.setFavorite(movieFav.ref, favorite = true))
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieProgress.ref.mediaId.value,
+                kind = PendingOperationKind.SetProgress,
+                payload = """{"positionMs":60000,"durationMs":120000,"lastPlayedEpochMs":1500}""",
+            ),
+        )
+        assertSuccess(fixture.userDataUseCase().markWatched(movieWatched.ref))
+
+        // Server still returns empty lists for both Favorites and WatchHistory.
+        now = 2_000L
+        val favs = assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+
+        assertEquals(listOf("pending-fav"), favs.map { (it as SearchResult.Media).item.ref.mediaId.value })
+        assertEquals(listOf("pending-progress"), history.map { it.ref.mediaId.value })
+        assertEquals(
+            setOf("pending-fav", "pending-progress", "pending-watched"),
+            fixture.pendingOperationStore.pendingOperations().map { it.entityId }.toSet(),
+        )
+        assertEquals(
+            setOf("pending-fav", "pending-progress", "pending-watched"),
+            fixture.cache.cachedMediaLibraryMembershipQueries.selectLocallyOwnedMediaIds(
+                serverId.value,
+                userId.value,
+            ).executeAsList().toSet(),
+        )
+    }
+
+    @Test
+    fun olderFavoritesRefreshDoesNotClearNewerConfirmedUserState() = runTest {
+        val movie = mediaItem("newer-m1", "Newer Confirm").copy(isFavorite = true)
+        var now = 1_000L
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(SearchResult.Media(movie)),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Simulate a newer confirmed user-state write at t = 5_000L.
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = movie.ref.mediaId.value,
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 1L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 5_000L,
+        )
+
+        // An older refresh response arriving at t = 2_000L does not contain movie.
+        datasource.favoriteResults = emptyList()
+        now = 2_000L
+        val refreshed = assertSuccess(
+            fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+        assertEquals(listOf("newer-m1"), refreshed.map { (it as SearchResult.Media).item.ref.mediaId.value })
+    }
+
+    @Test
+    fun singleListRefreshBeforeMembershipSyncDoesNotInitializeMembershipProjection() = runTest {
+        val movie = mediaItem("uninit-m1", "Uninit Movie").copy(isFavorite = true)
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(SearchResult.Media(movie)),
+            watchHistoryItems = listOf(movie),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+
+        val state = MediaMembershipStore(fixture.cache).state(serverId, userId)
+        assertNull(state.watermark.watermark)
+        assertNull(state.lastRefreshEpochMs)
     }
 
     private class CountingMediaDatasource(
@@ -22063,6 +24010,9 @@ class CachingMediaRepositoryTest {
                 )
         }
 
+        var watchHistoryHandler: (suspend (MediaQuery) -> DatasourceResult<PagedResult<MediaItem>>)? = null
+        var favoritesHandler: (suspend (MediaQuery) -> DatasourceResult<PagedResult<SearchResult>>)? = null
+
         override suspend fun watchHistory(
             session: DatasourceAuthSession,
             query: MediaQuery,
@@ -22070,6 +24020,7 @@ class CachingMediaRepositoryTest {
             watchHistoryCalls += 1
             watchHistoryQueries += query
             watchHistoryTraceId = currentTraceId()
+            watchHistoryHandler?.let { return it(query) }
             val filteredItems = watchHistoryItems.filterByMediaTypes(query.mediaTypes)
             return DatasourceResult.Success(PagedResult(filteredItems, totalRecordCount = filteredItems.size), serverDate = activityServerDate)
         }
@@ -22090,6 +24041,7 @@ class CachingMediaRepositoryTest {
             favoritesCalls += 1
             favoriteQueries += query
             favoritesTraceId = currentTraceId()
+            favoritesHandler?.let { return it(query) }
             val filteredResults = if (query.mediaTypes.isEmpty()) favoriteResults else favoriteResults.filter { result ->
                 result is SearchResult.Media && result.item.type in query.mediaTypes
             }
@@ -22345,6 +24297,440 @@ class CachingMediaRepositoryTest {
         const val SHARED_GC_COMMITS =
             "DELETE FROM CachedMediaContributionCommit WHERE commit_id NOT IN " +
                 "(SELECT DISTINCT commit_id FROM CachedMediaItemContribution)"
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightObserveCachedResourceProducesFreshRequestWithoutSupersededFailure() = runTest {
+        val oldToken = "secret-observe-resource-old"
+        val newToken = "secret-observe-resource-new"
+        val oldEntered = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val newEntered = CompletableDeferred<Unit>()
+        val releaseNew = CompletableDeferred<Unit>()
+        var oldCalls = 0
+        var newCalls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-stale"), serverId = serverId, name = "Stale Library")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-fresh"), serverId = serverId, name = "Fresh Library")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (session.accessToken) {
+                oldToken -> {
+                    oldCalls += 1
+                    oldEntered.complete(Unit)
+                    releaseOld.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                newToken -> {
+                    newCalls += 1
+                    newEntered.complete(Unit)
+                    releaseNew.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+                else -> error("Unexpected token: ${session.accessToken}")
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = oldToken)
+
+        val oldEmissions = mutableListOf<Resource<List<LibrarySummary>>>()
+        val oldJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeLibraries(LibraryQuery(serverId)).collect { oldEmissions += it }
+        }
+        oldEntered.await()
+
+        // Same-account re-login rotates session & token while old observeCachedResource is in flight.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-2", token = newToken)
+
+        val newEmissions = mutableListOf<Resource<List<LibrarySummary>>>()
+        val newJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeLibraries(LibraryQuery(serverId)).collect { newEmissions += it }
+        }
+        newEntered.await()
+
+        releaseNew.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settledNew = newEmissions.last { !it.isRevalidating }
+        assertNull(settledNew.lastFailure, "New session observeCachedResource must not receive a superseded failure")
+        assertEquals(listOf(freshLibrary), settledNew.value)
+
+        // Release old request: must not overwrite new session's committed cache.
+        releaseOld.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(1, oldCalls)
+        assertEquals(1, newCalls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(oldToken, newToken))
+        oldJob.cancel()
+        newJob.cancel()
+    }
+
+    @Test
+    fun cacheClearDuringInFlightObserveCachedResourceIsolatesByWriteEpoch() = runTest {
+        val token = "secret-observe-resource-clear"
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-pre-clear"), serverId = serverId, name = "Pre-clear Library")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-post-clear"), serverId = serverId, name = "Post-clear Library")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (++calls) {
+                1 -> {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                else -> {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = token)
+
+        val liveEmissions = mutableListOf<Resource<List<LibrarySummary>>>()
+        val liveJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeLibraries(LibraryQuery(serverId)).collect { liveEmissions += it }
+        }
+        firstEntered.await()
+
+        // Same-session cache clear bumps writeEpoch and restarts the live flow onto the new epoch.
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        secondEntered.await()
+
+        releaseSecond.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settled = liveEmissions.last { !it.isRevalidating }
+        assertNull(settled.lastFailure, "Post-clear observeCachedResource must not fail with superseded")
+        assertEquals(listOf(freshLibrary), settled.value)
+
+        // Release pre-clear fetch after post-clear commit; stale result must not overwrite fresh cache.
+        releaseFirst.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(token))
+        liveJob.cancel()
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightObserveGenresProducesFreshRequestWithoutSupersededFailure() = runTest {
+        val oldToken = "secret-observe-genres-old"
+        val newToken = "secret-observe-genres-new"
+        val query = GenreQuery(serverId = serverId, libraryId = LibraryId("lib-1"))
+        val oldEntered = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val newEntered = CompletableDeferred<Unit>()
+        val releaseNew = CompletableDeferred<Unit>()
+        var oldCalls = 0
+        var newCalls = 0
+        val staleGenre = Genre(GenreId("g-stale"), serverId, query.libraryId, "Stale Genre", emptyList())
+        val freshGenre = Genre(GenreId("g-fresh"), serverId, query.libraryId, "Fresh Genre", emptyList())
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun genres(
+                session: DatasourceAuthSession,
+                query: GenreQuery,
+            ): DatasourceResult<List<Genre>> = when (session.accessToken) {
+                oldToken -> {
+                    oldCalls += 1
+                    oldEntered.complete(Unit)
+                    releaseOld.await()
+                    DatasourceResult.Success(listOf(staleGenre))
+                }
+                newToken -> {
+                    newCalls += 1
+                    newEntered.complete(Unit)
+                    releaseNew.await()
+                    DatasourceResult.Success(listOf(freshGenre))
+                }
+                else -> error("Unexpected token: ${session.accessToken}")
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = oldToken)
+
+        val oldEmissions = mutableListOf<Resource<List<Genre>>>()
+        val oldJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeGenres(query).collect { oldEmissions += it }
+        }
+        oldEntered.await()
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-2", token = newToken)
+
+        val newEmissions = mutableListOf<Resource<List<Genre>>>()
+        val newJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeGenres(query).collect { newEmissions += it }
+        }
+        newEntered.await()
+
+        releaseNew.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settledNew = newEmissions.last { !it.isRevalidating }
+        assertNull(settledNew.lastFailure, "New session observeGenres must not receive a superseded failure")
+        assertEquals(listOf(freshGenre), settledNew.value)
+
+        releaseOld.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(1, oldCalls)
+        assertEquals(1, newCalls)
+        assertEquals(
+            listOf(freshGenre),
+            fixture.repository.observeGenres(query.copy(cachePolicy = CachePolicy.CacheOnly)).first().value,
+        )
+        assertRedactedCoordinatorEvents(events, listOf(oldToken, newToken))
+        oldJob.cancel()
+        newJob.cancel()
+    }
+
+    @Test
+    fun cacheClearDuringInFlightObserveGenresIsolatesByWriteEpoch() = runTest {
+        val token = "secret-observe-genres-clear"
+        val query = GenreQuery(serverId = serverId, libraryId = LibraryId("lib-1"))
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val staleGenre = Genre(GenreId("g-pre-clear"), serverId, query.libraryId, "Pre-clear Genre", emptyList())
+        val freshGenre = Genre(GenreId("g-post-clear"), serverId, query.libraryId, "Post-clear Genre", emptyList())
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun genres(
+                session: DatasourceAuthSession,
+                query: GenreQuery,
+            ): DatasourceResult<List<Genre>> = when (++calls) {
+                1 -> {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(listOf(staleGenre))
+                }
+                else -> {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(listOf(freshGenre))
+                }
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = token)
+
+        val liveEmissions = mutableListOf<Resource<List<Genre>>>()
+        val liveJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeGenres(query).collect { liveEmissions += it }
+        }
+        firstEntered.await()
+
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        secondEntered.await()
+
+        releaseSecond.complete(Unit)
+        testScheduler.runCurrent()
+
+        val settled = liveEmissions.last { !it.isRevalidating }
+        assertNull(settled.lastFailure, "Post-clear observeGenres must not fail with superseded")
+        assertEquals(listOf(freshGenre), settled.value)
+
+        releaseFirst.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(freshGenre),
+            fixture.repository.observeGenres(query.copy(cachePolicy = CachePolicy.CacheOnly)).first().value,
+        )
+        assertRedactedCoordinatorEvents(events, listOf(token))
+        liveJob.cancel()
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightCachedLoadProducesFreshRequestWithoutSupersededFailure() = runTest {
+        val oldToken = "secret-cached-load-old"
+        val newToken = "secret-cached-load-new"
+        val oldEntered = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val newEntered = CompletableDeferred<Unit>()
+        val releaseNew = CompletableDeferred<Unit>()
+        var oldCalls = 0
+        var newCalls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-load-stale"), serverId = serverId, name = "Stale Load")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-load-fresh"), serverId = serverId, name = "Fresh Load")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (session.accessToken) {
+                oldToken -> {
+                    oldCalls += 1
+                    oldEntered.complete(Unit)
+                    releaseOld.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                newToken -> {
+                    newCalls += 1
+                    newEntered.complete(Unit)
+                    releaseNew.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+                else -> error("Unexpected token: ${session.accessToken}")
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = oldToken)
+
+        val oldLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        oldEntered.await()
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-2", token = newToken)
+
+        val newLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        newEntered.await()
+
+        releaseNew.complete(Unit)
+        assertEquals(listOf(freshLibrary), assertSuccess(newLoad.await()))
+
+        releaseOld.complete(Unit)
+        val oldError = assertIs<DomainError.ExternalFailure>(assertFailure(oldLoad.await()))
+        assertTrue(oldError.superseded, "Stale pre-relogin cachedLoad commit must be rejected as superseded")
+
+        assertEquals(1, oldCalls)
+        assertEquals(1, newCalls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(oldToken, newToken))
+    }
+
+    @Test
+    fun cacheClearDuringInFlightCachedLoadIsolatesByWriteEpoch() = runTest {
+        val token = "secret-cached-load-clear"
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val staleLibrary = LibrarySummary(id = LibraryId("lib-load-pre-clear"), serverId = serverId, name = "Pre-clear Load")
+        val freshLibrary = LibrarySummary(id = LibraryId("lib-load-post-clear"), serverId = serverId, name = "Post-clear Load")
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (++calls) {
+                1 -> {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(listOf(staleLibrary))
+                }
+                else -> {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(listOf(freshLibrary))
+                }
+            }
+        }
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { events += it }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            inFlightCoordinator = coordinator,
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, sessionId = "session-1", token = token)
+
+        val preClearLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        firstEntered.await()
+
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+
+        val postClearLoad = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        secondEntered.await()
+
+        releaseSecond.complete(Unit)
+        assertEquals(listOf(freshLibrary), assertSuccess(postClearLoad.await()))
+
+        releaseFirst.complete(Unit)
+        val preClearError = assertIs<DomainError.ExternalFailure>(assertFailure(preClearLoad.await()))
+        assertTrue(preClearError.superseded, "Pre-clear cachedLoad commit must be rejected as superseded")
+
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(freshLibrary),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertRedactedCoordinatorEvents(events, listOf(token))
+    }
+
+    private fun assertRedactedCoordinatorEvents(
+        events: List<CacheCoordinationEvent>,
+        secrets: List<String>,
+    ) {
+        assertTrue(events.isNotEmpty(), "Expected coordinator events to be recorded")
+        events.forEach { event ->
+            val text = event.identity.toString()
+            secrets.forEach { secret ->
+                assertFalse(text.contains(secret), "CacheIdentity.toString() must redact secret: $text")
+            }
+            assertFalse(text.contains("WriteEpoch("), "CacheIdentity.toString() must redact WriteEpoch: $text")
+            assertFalse(text.contains("ReadGeneration("), "CacheIdentity.toString() must redact ReadGeneration: $text")
+            assertFalse(text.contains("java.lang.Object@"), "CacheIdentity.toString() must not expose epoch hash: $text")
+            assertTrue(text.contains("SessionCoordinationKey(redacted)"), "Expected redacted sessionScope: $text")
+            assertTrue(text.contains("WriteEpochCoordinationKey(redacted)"), "Expected redacted writeEpoch: $text")
+        }
     }
 }
 

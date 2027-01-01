@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.playback
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -16,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.media.CacheCoordinationEvent
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -514,7 +516,8 @@ class RealPlaybackUseCaseTest {
         writeStoredSession(settingsStore, tokenStore, sessionId = "session-2", userId = "user-2", token = "token-2")
         gate.complete(Unit)
 
-        assertIs<DomainResult.Success<*>>(result.await())
+        val failure = assertIs<DomainResult.Failure>(result.await())
+        assertIs<PlaybackError.AuthenticationExpired>(failure.error)
         assertTrue(cache.writes.isEmpty(), "旧账号请求不得写入播放轨道缓存")
     }
 
@@ -540,8 +543,108 @@ class RealPlaybackUseCaseTest {
         tokenStore.write(RealServerRepository.tokenKey(serverId), null)
         gate.complete(Unit)
 
-        assertIs<DomainResult.Success<*>>(result.await())
+        val failure = assertIs<DomainResult.Failure>(result.await())
+        assertIs<PlaybackError.AuthenticationExpired>(failure.error)
         assertTrue(cache.writes.isEmpty(), "登出后的旧请求不得写入播放轨道缓存")
+    }
+
+    @Test
+    fun sameAccountReLoginDuringInFlightResolvePlaybackIsolatesSessionsAndNeverReturnsRevokedUrls() = runTest {
+        val oldToken = "secret-playback-token-old"
+        val newToken = "secret-playback-token-new"
+        for (withCache in listOf(true, false)) {
+            val oldEntered = CompletableDeferred<Unit>()
+            val releaseOld = CompletableDeferred<Unit>()
+            val newEntered = CompletableDeferred<Unit>()
+            val releaseNew = CompletableDeferred<Unit>()
+            var oldCalls = 0
+            var newCalls = 0
+            val base = FakePlaybackDatasource()
+            val datasource = object : MediaDatasource by base {
+                override suspend fun playback(
+                    session: DatasourceAuthSession,
+                    request: DatasourcePlaybackRequest,
+                ): DatasourceResult<DatasourcePlayback> = when (session.accessToken) {
+                    oldToken -> {
+                        oldCalls += 1
+                        oldEntered.complete(Unit)
+                        releaseOld.await()
+                        DatasourceResult.Success(
+                            datasourcePlaybackFixture(
+                                sources = listOf(
+                                    directPlaybackSourceFixture(
+                                        uri = "https://stream.example.test/old/video.mkv?api_key=$oldToken",
+                                    ),
+                                ),
+                                playSessionId = "play-session-old",
+                            ),
+                        )
+                    }
+                    newToken -> {
+                        newCalls += 1
+                        newEntered.complete(Unit)
+                        releaseNew.await()
+                        DatasourceResult.Success(
+                            datasourcePlaybackFixture(
+                                sources = listOf(
+                                    directPlaybackSourceFixture(
+                                        uri = "https://stream.example.test/new/video.mkv?api_key=$newToken",
+                                    ),
+                                ),
+                                playSessionId = "play-session-new",
+                            ),
+                        )
+                    }
+                    else -> error("Unexpected token: ${session.accessToken}")
+                }
+            }
+            val settingsStore = MemorySettingsStore()
+            val tokenStore = MemoryTokenStore()
+            writeStoredSession(settingsStore, tokenStore, sessionId = "session-1", userId = "user-1", token = oldToken)
+            val cache = if (withCache) RecordingPlaybackTracksCache() else null
+            val events = mutableListOf<CacheCoordinationEvent>()
+            val coordinator = CacheInFlightCoordinator { events += it }
+            val useCase = useCase(
+                datasource = datasource,
+                writeSession = false,
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                playbackTracksCache = cache,
+                playbackCacheCoordinator = coordinator,
+            )
+
+            val oldCall = async { useCase.resolvePlayback(mediaRef) }
+            oldEntered.await()
+
+            // Same-account re-login rotates session & token while old resolvePlayback is suspended.
+            writeStoredSession(settingsStore, tokenStore, sessionId = "session-2", userId = "user-1", token = newToken)
+
+            val newCall = async { useCase.resolvePlayback(mediaRef) }
+            newEntered.await()
+
+            // Release the new session first: it must succeed with fresh URLs without coalescing onto oldCall.
+            releaseNew.complete(Unit)
+            val newSuccess = assertIs<DomainResult.Success<me.paxton.yanamix.videoplayer.api.PlayerMedia>>(newCall.await())
+            assertTrue(newSuccess.value.sources.single().uri.contains("/new/"), "New session must receive fresh playback URL")
+
+            // Release the old session: it must fail with AuthenticationExpired and never return revoked URLs.
+            releaseOld.complete(Unit)
+            val oldFailure = assertIs<DomainResult.Failure>(oldCall.await())
+            assertIs<PlaybackError.AuthenticationExpired>(oldFailure.error)
+
+            assertEquals(1, oldCalls, "withCache=$withCache")
+            assertEquals(1, newCalls, "withCache=$withCache: new session must not coalesce onto old session")
+            if (cache != null) {
+                assertEquals(1, cache.writes.size, "Only the valid new session may write playback tracks cache")
+                assertTrue(cache.writes.single().second.sources.single().uri.contains("/new/"))
+            }
+            events.forEach { event ->
+                val text = event.identity.toString()
+                assertFalse(text.contains(oldToken), "CacheIdentity.toString() must redact old token: $text")
+                assertFalse(text.contains(newToken), "CacheIdentity.toString() must redact new token: $text")
+                assertFalse(text.contains("java.lang.Object@"), "CacheIdentity.toString() must not expose epoch hash: $text")
+            }
+        }
     }
 
     /**

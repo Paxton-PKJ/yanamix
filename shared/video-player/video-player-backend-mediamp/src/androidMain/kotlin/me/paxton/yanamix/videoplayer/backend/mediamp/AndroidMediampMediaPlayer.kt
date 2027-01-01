@@ -4,7 +4,9 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import android.content.Context
 import android.util.Log
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -18,6 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +65,10 @@ import org.openani.mediamp.source.UriMediaData
  * Android MediaMP transport adapter. Constructed on Main; every subsequent native access is
  * confined to Main as well. The injected ExoPlayerMediampPlayerSurface owns the video output.
  * A load opens eagerly with playback intent, independently of surface marker notifications.
+ *
+ * Desktop-only optional interfaces (`PlayerScreenshotSupport`, `PlayerStatsOverlayVisibilitySupport`,
+ * and `VideoEnhancementSupport`) are intentionally omitted on Android and remain gated by
+ * [PlayerCapabilities] / runtime interface checks rather than stub implementations.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class AndroidMediampMediaPlayer(
@@ -82,7 +90,11 @@ internal class AndroidMediampMediaPlayer(
         isReleased = { epoch.released },
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
-    internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(context.applicationContext, scope.coroutineContext)
+    internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(
+        context = context.applicationContext,
+        parentCoroutineContext = scope.coroutineContext,
+        configurePlayerBuilder = ::configureAndroidMediampExoPlayerBuilder,
+    )
     private val native get() = delegate.impl
     private val tracks = AndroidMediampTracks(delegate)
     private val commandMutex = Mutex()
@@ -94,6 +106,7 @@ internal class AndroidMediampMediaPlayer(
 
     private var session: Session? = null
     private val attachments = AndroidMediampAttachments<AnalyticsListener>()
+    private val bufferingTracker = AndroidMediampBufferingTracker()
     private var desiredPlaying = true
     private var downloadRate: Long? = null
     private var releaseResult: PlayerResult<Unit>? = null
@@ -175,6 +188,9 @@ internal class AndroidMediampMediaPlayer(
                 val timeline = native.currentTimeline
                 val periods = (0 until timeline.periodCount).mapTo(mutableSetOf()) { timeline.getUidOfPeriod(it) }
                 val firstFrame = epoch.ready(next.epoch, periods)
+                if (!desiredPlaying && delegate.state.value.playWhenReady) {
+                    delegate.pause()
+                }
                 transition(androidMediampState(delegate.state.value), next.epoch)
                 emitForSession(next.epoch, PlayerEvent.SourceChanged(source.id))
                 // Publish selection only after the engine accepted it. A rejected preselection
@@ -240,7 +256,7 @@ internal class AndroidMediampMediaPlayer(
         delegate.pause()
         // Emit the latest position before Paused so exit/pause checkpoints persist the final offset.
         emitFinalPositionIfActive()
-        updateState()
+        updateState(emitPositionBeforePause = false)
         PlayerResult.Success(Unit)
     }
 
@@ -347,6 +363,7 @@ internal class AndroidMediampMediaPlayer(
                     // Close the gate first so late callbacks never read the released player.
                     epoch.release()
                     eventDispatcher.endSession()
+                    bufferingTracker.reset()
                     emitBuffering()
                     delegate.close()
                 }
@@ -379,7 +396,20 @@ internal class AndroidMediampMediaPlayer(
                         is PlaybackEvent.SeekCompleted -> if (!epoch.loading) {
                             emitForSession(active.epoch, PlayerEvent.SeekCompleted(position(event.positionMillis)))
                         }
-                        is PlaybackEvent.ExternalPlayWhenReadyChanged -> desiredPlaying = event.value
+                        is PlaybackEvent.ExternalPlayWhenReadyChanged -> {
+                            val outcome = handleExternalPlayWhenReadyChanged(
+                                playWhenReady = event.value,
+                                isLoading = epoch.loading,
+                                currentState = mutableState.value,
+                            )
+                            desiredPlaying = outcome.desiredPlaying
+                            if (outcome.shouldEmitPausePosition) {
+                                emitPosition(active.epoch)
+                            }
+                            if (outcome.shouldSyncState) {
+                                updateState(active.epoch, emitPositionBeforePause = false)
+                            }
+                        }
                         is PlaybackEvent.ErrorOccurred -> if (!epoch.loading) {
                             fail(PlayerError.PlaybackFailed("MediaMP playback failed.", event.error.message))
                         }
@@ -396,7 +426,20 @@ internal class AndroidMediampMediaPlayer(
             }
             launch(start = CoroutineStart.UNDISPATCHED) {
                 combine(delegate.currentPositionMillis, delegate.mediaProperties) { position, _ -> position }.collect {
-                    if (epoch.owns(active.epoch) && !epoch.loading) emitPosition(active.epoch)
+                    if (epoch.owns(active.epoch) && !epoch.loading) {
+                        emitPosition(active.epoch)
+                        emitBufferingIfChanged(active.epoch)
+                    }
+                }
+            }
+            // Refresh forward bufferedPosition on Main.immediate so timeline buffer progress
+            // advances smoothly even while paused (cancelled automatically on session detach).
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                while (currentCoroutineContext().isActive && epoch.owns(active.epoch)) {
+                    delay(ANDROID_BUFFER_POLL_INTERVAL_MILLIS)
+                    if (epoch.owns(active.epoch) && !epoch.loading) {
+                        emitBufferingIfChanged(active.epoch)
+                    }
                 }
             }
             delegate.features[MediampPlaybackSpeed.Key]?.let { feature ->
@@ -447,6 +490,7 @@ internal class AndroidMediampMediaPlayer(
         eventDispatcher.endSession()
         session = null
         downloadRate = null
+        bufferingTracker.reset()
         attachments.detach { native.removeAnalyticsListener(it) }
     }
 
@@ -458,10 +502,17 @@ internal class AndroidMediampMediaPlayer(
         emitForSession(active.epoch, PlayerEvent.PlaybackCompleted())
     }
 
-    private fun updateState(sessionEpoch: Long? = session?.epoch) {
+    private fun updateState(
+        sessionEpoch: Long? = session?.epoch,
+        emitPositionBeforePause: Boolean = true,
+    ) {
         val activeEpoch = sessionEpoch ?: return
         if (epoch.owns(activeEpoch) && !epoch.loading) {
-            transition(androidMediampState(delegate.state.value), activeEpoch)
+            val next = androidMediampState(delegate.state.value)
+            if (emitPositionBeforePause && shouldEmitPositionBeforeStateTransition(mutableState.value, next)) {
+                emitPosition(activeEpoch)
+            }
+            transition(next, activeEpoch)
         }
     }
 
@@ -482,16 +533,45 @@ internal class AndroidMediampMediaPlayer(
     private fun emitPosition(sessionEpoch: Long) =
         emitForSession(sessionEpoch, PlayerEvent.PositionChanged(position(delegate.currentPositionMillis.value)))
 
-    private fun emitBuffering(sessionEpoch: Long? = null, allowEndedSession: Boolean = false) {
-        val event = PlayerEvent.BufferingChanged(
-            PlayerBufferingState(
-                isBuffering = epoch.loading || (epoch.current != null && delegate.state.value.isBuffering),
-                // ExoPlayer's bufferedPosition is only a forward extent; it does not prove the
-                // public API's locally seekable ranges (evicted data must not be advertised).
-                cachedRanges = null,
-                downloadRateBytesPerSec = downloadRate,
-            ),
+    private fun currentBufferingState(
+        sessionEpoch: Long?,
+        allowEndedSession: Boolean,
+    ): PlayerBufferingState {
+        val isLoaded = !allowEndedSession &&
+            sessionEpoch != null &&
+            epoch.owns(sessionEpoch) &&
+            loaded()
+        val currentPos = if (isLoaded) native.currentPosition else C.TIME_UNSET
+        val bufferedPos = if (isLoaded) native.bufferedPosition else C.TIME_UNSET
+        return bufferingTracker.buildState(
+            isLoading = epoch.loading,
+            hasActiveEpoch = epoch.current != null,
+            isLoaded = isLoaded,
+            engineIsBuffering = epoch.current != null && delegate.state.value.isBuffering,
+            currentPositionMillis = currentPos,
+            bufferedPositionMillis = bufferedPos,
+            downloadRateBytesPerSec = downloadRate,
         )
+    }
+
+    private fun emitBuffering(sessionEpoch: Long? = null, allowEndedSession: Boolean = false) {
+        val state = currentBufferingState(sessionEpoch, allowEndedSession)
+        bufferingTracker.record(state)
+        dispatchBuffering(state, sessionEpoch, allowEndedSession)
+    }
+
+    private fun emitBufferingIfChanged(sessionEpoch: Long) {
+        val state = currentBufferingState(sessionEpoch, allowEndedSession = false)
+        val changed = bufferingTracker.takeIfChanged(state) ?: return
+        dispatchBuffering(changed, sessionEpoch, allowEndedSession = false)
+    }
+
+    private fun dispatchBuffering(
+        state: PlayerBufferingState,
+        sessionEpoch: Long?,
+        allowEndedSession: Boolean,
+    ) {
+        val event = PlayerEvent.BufferingChanged(state)
         when {
             sessionEpoch != null && allowEndedSession -> eventDispatcher.emitTerminalForSession(sessionEpoch, event)
             sessionEpoch != null -> emitForSession(sessionEpoch, event)
@@ -567,6 +647,67 @@ internal class AndroidMediampMediaPlayer(
 }
 
 private const val ANDROID_MEDIAMP_LOG_TAG = "YanamixMediamp"
+
+/** UI refresh cadence for forward bufferedPosition sampling on Main.immediate (matches desktop 1s cadence). */
+private const val ANDROID_BUFFER_POLL_INTERVAL_MILLIS = 1_000L
+
+internal data class AndroidMediampAudioConfiguration(
+    val audioAttributes: AudioAttributes,
+    val handleAudioFocus: Boolean,
+    val handleAudioBecomingNoisy: Boolean,
+)
+
+internal fun androidMediampAudioConfiguration(): AndroidMediampAudioConfiguration =
+    AndroidMediampAudioConfiguration(
+        audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build(),
+        handleAudioFocus = true,
+        handleAudioBecomingNoisy = true,
+    )
+
+internal fun configureAndroidMediampExoPlayerBuilder(
+    setAudioAttributes: (AudioAttributes, Boolean) -> Unit,
+    setHandleAudioBecomingNoisy: (Boolean) -> Unit,
+) {
+    val audio = androidMediampAudioConfiguration()
+    setAudioAttributes(audio.audioAttributes, audio.handleAudioFocus)
+    setHandleAudioBecomingNoisy(audio.handleAudioBecomingNoisy)
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun configureAndroidMediampExoPlayerBuilder(builder: ExoPlayer.Builder) {
+    configureAndroidMediampExoPlayerBuilder(
+        setAudioAttributes = { attributes, handleAudioFocus ->
+            builder.setAudioAttributes(attributes, handleAudioFocus)
+        },
+        setHandleAudioBecomingNoisy = { handleAudioBecomingNoisy ->
+            builder.setHandleAudioBecomingNoisy(handleAudioBecomingNoisy)
+        },
+    )
+}
+
+internal data class ExternalPlayWhenReadyOutcome(
+    val desiredPlaying: Boolean,
+    val shouldEmitPausePosition: Boolean,
+    val shouldSyncState: Boolean,
+)
+
+internal fun handleExternalPlayWhenReadyChanged(
+    playWhenReady: Boolean,
+    isLoading: Boolean,
+    currentState: PlayerState,
+): ExternalPlayWhenReadyOutcome = ExternalPlayWhenReadyOutcome(
+    desiredPlaying = playWhenReady,
+    shouldEmitPausePosition = !playWhenReady && !isLoading && currentState != PlayerState.Paused,
+    shouldSyncState = !playWhenReady && !isLoading,
+)
+
+internal fun shouldEmitPositionBeforeStateTransition(
+    current: PlayerState,
+    next: PlayerState,
+): Boolean = next == PlayerState.Paused && current != PlayerState.Paused
 
 private fun logAndroidMediampBackgroundError(message: String, cause: Throwable) {
     try {

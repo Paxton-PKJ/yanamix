@@ -18,4 +18,11 @@ interface AppFileSystem {
     suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef)
 
     suspend fun createDirectories(directory: FileRef)
+
+    /**
+     * Moves [source] (file or directory) to [target] on the same filesystem volume, atomically
+     * replacing [target] when supported by the underlying platform. Creates [target]'s parent
+     * directory if needed.
+     */
+    suspend fun moveAtomically(source: FileRef, target: FileRef)
 }

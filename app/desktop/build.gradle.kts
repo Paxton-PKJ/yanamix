@@ -323,6 +323,23 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "me.paxton.yanamix"
             packageVersion = libs.versions.yanamix.app.get()
+
+            macOS {
+                iconFile.set(project.file("src/main/resources/icons/yanamix.icns"))
+            }
+            windows {
+                iconFile.set(project.file("src/main/resources/icons/yanamix.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/main/resources/icons/yanamix.png"))
+            }
         }
+    }
+}
+
+// Linux Debian 包声明系统 libmpv 依赖（不捆绑 GPL-3.0 聚合 mediamp-mpv-runtime，由系统包管理器提供）。
+tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
+    if (targetFormat == TargetFormat.Deb) {
+        freeArgs.addAll("--linux-package-deps", "libmpv2 | libmpv1")
     }
 }

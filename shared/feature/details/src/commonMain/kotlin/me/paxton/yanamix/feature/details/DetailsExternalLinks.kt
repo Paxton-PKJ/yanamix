@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -43,10 +44,13 @@ import yanamix.shared.feature.details.generated.resources.logo_trakt
 import yanamix.shared.feature.details.generated.resources.logo_tvdb
 import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
@@ -92,6 +96,7 @@ internal fun ExternalLinksSection(
                 text = message.asString(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
             )
         }
     }
@@ -164,11 +169,11 @@ private fun ExternalLinkButton(link: ExternalLink, onClick: (String) -> Unit) {
     val outline = MaterialTheme.colorScheme.outline
     Row(
         modifier = Modifier
-            .height(externalLinkPillHeight)
+            .heightIn(min = externalLinkPillHeight)
             .clip(CircleShape)
             .border(width = 1.dp, color = outline, shape = CircleShape)
             .clickable { onClick(link.url) }
-            .padding(horizontal = spacingM),
+            .padding(horizontal = spacingM, vertical = spacingXS),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {

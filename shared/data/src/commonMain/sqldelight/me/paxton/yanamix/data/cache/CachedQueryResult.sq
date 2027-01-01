@@ -19,9 +19,10 @@ WHERE cache_key = ? AND server_id = ? AND user_id = ?
 ORDER BY position ASC;
 
 selectReactiveSnapshotByKey:
--- The item primary key matches the scoped result member. Its fields are identical across
--- the image/user-state join fanout within each member group; return them here rather than
--- opening another connection to select the same item rows afterwards.
+-- The item primary key matches the scoped result member (1:1 per cache_key, media_id, scope).
+-- Return item columns directly here rather than opening another connection afterwards.
+-- Image, user-state, and pending-operation invalidation are tracked via disjoint non-executing
+-- trigger flows in MediaCacheSnapshots.observeCachedItems instead of unused joins + GROUP BY.
 SELECT
     metadata.last_refresh_epoch_ms AS metadata_last_refresh_epoch_ms,
     result.media_id AS result_media_id,
@@ -57,20 +58,9 @@ LEFT JOIN CachedMediaItem AS item
     ON item.server_id = result.server_id
     AND item.user_id = result.user_id
     AND item.media_id = result.media_id
-LEFT JOIN CachedMediaUserState AS user_state
-    ON user_state.server_id = result.server_id
-    AND user_state.user_id = result.user_id
-    AND user_state.media_id = result.media_id
-LEFT JOIN CachedMediaImage AS image
-    ON image.server_id = result.server_id
-    AND image.user_id = result.user_id
-    AND image.owner_kind = 'Media'
-    AND image.owner_id = result.media_id
-    AND image.source_key = result.cache_key
 WHERE metadata.cache_key = :cacheKey
     AND metadata.server_id = :serverId
     AND metadata.user_id = :userId
-GROUP BY result.position, result.media_id, result.server_id, metadata.last_refresh_epoch_ms
 ORDER BY result.position ASC;
 
 insertOrReplace:

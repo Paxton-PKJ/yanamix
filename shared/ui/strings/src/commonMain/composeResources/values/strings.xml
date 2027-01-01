@@ -208,9 +208,14 @@
     <string name="common_media_seasons">Seasons</string>
     <string name="common_media_series">Series</string>
     <string name="common_move_down">Move down</string>
+    <string name="common_move_earlier">Move earlier</string>
+    <string name="common_move_later">Move later</string>
+    <string name="common_move_left">Move left</string>
+    <string name="common_move_right">Move right</string>
     <string name="common_move_up">Move up</string>
     <string name="common_ongoing_present">Present</string>
     <string name="common_refresh">Refresh</string>
+    <string name="common_remove">Remove</string>
     <string name="common_reset">Reset</string>
     <string name="common_reset_defaults">Reset defaults</string>
     <string name="common_retry">Retry</string>
@@ -833,6 +838,7 @@
     <string name="server_order_save_failed">Failed to save server order: %1$s</string>
     <string name="server_sidebar_pin_save_failed">Failed to save sidebar pin setting: %1$s</string>
     <string name="server_signed_out_message">Signed out</string>
+    <string name="server_tag_editor_duplicate_tag">Tag \"%1$s\" already exists.</string>
     <string name="server_tag_editor_input_placeholder">New tag</string>
     <string name="server_tag_editor_remove_tag">Remove tag %1$s</string>
     <string name="server_tag_editor_title">Edit tags · %1$s</string>

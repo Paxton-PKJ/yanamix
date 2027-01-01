@@ -560,7 +560,7 @@ class MembershipSyncConcurrencyTest {
         assertIs<DomainResult.Success<Unit>>(fixture.repository.synchronizeLibraryMembership(SERVER_ID))
         assertEquals(0, fixture.recorder.queryCount("FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id = ?"))
         assertEquals(2, fixture.recorder.queryCount("FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id IN"))
-        assertEquals(2, fixture.recorder.queryCount("candidate_outer.media_id IN"))
+        assertEquals(2, fixture.recorder.queryCount("state IN ('Pending', 'InFlight')"))
 
         // Corrupt 1 cached episode detail (malformed JSON), delete 1 episode detail (Miss),
         // corrupt 1 cached series detail (malformed JSON), and make 1 series detail incomplete (missing ep-3-1).
@@ -599,7 +599,7 @@ class MembershipSyncConcurrencyTest {
 
         // Hydration itself uses exactly 2 batched selectByIds queries (1 episodes + 1 series) and 2 batched user-state queries.
         assertEquals(2, fixture.recorder.queryCount("FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id IN"))
-        assertEquals(2, fixture.recorder.queryCount("candidate_outer.media_id IN"))
+        assertEquals(2, fixture.recorder.queryCount("state IN ('Pending', 'InFlight')"))
     }
 
     @Test

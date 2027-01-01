@@ -16,6 +16,10 @@ import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
+import me.paxton.yanamix.data.media.SessionCoordinationKey
+import me.paxton.yanamix.data.media.SessionFingerprint
+import me.paxton.yanamix.data.media.WriteEpochCoordinationKey
+import me.paxton.yanamix.data.media.fingerprint
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
@@ -92,7 +96,7 @@ class RealPlaybackUseCase(
             if (!authSessionLifecycle.isCurrent(request.ref.serverId, authVersion)) {
                 return@withStorageErrorMapping unauthorized(request.ref.serverId)
             }
-            val sessionFingerprint = session.cacheFingerprint()
+            val sessionFingerprint = session.fingerprint()
             val seriesCacheGeneration = seriesDetailCache?.captureCacheGeneration(request.ref.serverId, session.user.id)
             val capabilities = playerFactory.resolveCapabilities()
             val playbackRequest = DatasourcePlaybackRequest(
@@ -206,15 +210,17 @@ class RealPlaybackUseCase(
         // （datasource 的 `withNewTrace` 是「有则复用」，不会另开）。
         withNewTrace {
             val session = readSession(ref.serverId) ?: return@withNewTrace unauthorized(ref.serverId)
-            val sessionFingerprint = session.cacheFingerprint()
+            val sessionFingerprint = session.fingerprint()
+            val writeEpoch = sqlCacheLifecycle?.currentWriteEpoch(CacheScope(ref.serverId, session.user.id))
             val identity = CacheIdentity(
                 serverId = ref.serverId.value,
                 userId = session.user.id.value,
                 kind = playbackTracksCacheKind,
                 cacheKey = ref.mediaId.value,
+                sessionScope = SessionCoordinationKey.of(sessionFingerprint),
+                writeEpoch = writeEpoch?.let(WriteEpochCoordinationKey::of),
             )
             playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
-                val writeEpoch = sqlCacheLifecycle?.currentWriteEpoch(CacheScope(ref.serverId, session.user.id))
                 val capabilities = playerFactory.resolveCapabilities()
                 val playbackRequest = DatasourcePlaybackRequest(
                     ref = ref,
@@ -237,6 +243,7 @@ class RealPlaybackUseCase(
                     )
                 ) {
                     is DomainResult.Success -> {
+                        var sessionValid = true
                         if (playbackTracksCache != null) {
                             commitIfCurrent {
                                 if (playbackTracksCache is PlaybackTracksCacheStore) {
@@ -247,12 +254,15 @@ class RealPlaybackUseCase(
                                         media = result.value,
                                         expectedWriteEpoch = writeEpoch,
                                         validateSession = {
-                                            readSession(ref.serverId)?.cacheFingerprint() == sessionFingerprint
+                                            val current = readSession(ref.serverId)?.fingerprint() == sessionFingerprint
+                                            if (!current) sessionValid = false
+                                            current
                                         },
                                     )
                                 } else {
-                                    val currentSession = readSession(ref.serverId)
-                                    if (currentSession?.cacheFingerprint() != sessionFingerprint) {
+                                    val current = readSession(ref.serverId)?.fingerprint() == sessionFingerprint
+                                    if (!current) {
+                                        sessionValid = false
                                         false
                                     } else {
                                         playbackTracksCache.write(ref, session.user.id, playback, result.value)
@@ -261,7 +271,15 @@ class RealPlaybackUseCase(
                                 }
                             }
                         }
-                        DomainResult.Success(result.value)
+                        if (!sessionValid || readSession(ref.serverId)?.fingerprint() != sessionFingerprint) {
+                            DomainResult.Failure(
+                                PlaybackError.AuthenticationExpired(
+                                    "Active Emby session changed before playback resolution completed for server: ${ref.serverId.value}",
+                                ),
+                            )
+                        } else {
+                            DomainResult.Success(result.value)
+                        }
                     }
                     is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
                 }
@@ -423,29 +441,46 @@ class RealPlaybackUseCase(
         remotePosition: PlaybackPosition?,
     ): PlaybackPosition? {
         val localCache = cache ?: return remotePosition
-        val effective = withContext(storageContext) {
-            localCache.cachedMediaUserStateQueries
-                .selectEffectiveByMediaIds(
+        val activeOps = withContext(storageContext) {
+            localCache.pendingOperationQueries
+                .selectActiveUserStateOperationsByMediaIds(
                     server_id = serverId.value,
                     user_id = userId.value,
-                    media_id = listOf(mediaId.value),
+                    entity_id = listOf(mediaId.value),
                 )
-                .executeAsOneOrNull()
-        } ?: return remotePosition
-        val watchedId = effective.watched_id
-        val progressId = effective.progress_id
-        if (watchedId != null && (progressId == null || watchedId > progressId)) {
+                .executeAsList()
+        }
+        if (activeOps.isEmpty()) return remotePosition
+        var latestWatchedId: Long? = null
+        var latestProgress: me.paxton.yanamix.data.cache.SelectActiveUserStateOperationsByMediaIds? = null
+        for (op in activeOps) {
+            when (op.op_kind) {
+                PendingOperationKind.SetWatched.name -> {
+                    if (latestWatchedId == null || op.id > latestWatchedId) {
+                        latestWatchedId = op.id
+                    }
+                }
+                PendingOperationKind.SetProgress.name,
+                PendingOperationKind.ReportStop.name,
+                -> {
+                    if (latestProgress == null || op.id > latestProgress.id) {
+                        latestProgress = op
+                    }
+                }
+            }
+        }
+        val progressId = latestProgress?.id
+        if (latestWatchedId != null && (progressId == null || latestWatchedId > progressId)) {
             return null
         }
-        if (progressId != null) {
-            val rawPayload = effective.progress_payload ?: return remotePosition
-            val (positionMs, durationMs) = when (effective.progress_kind) {
+        if (latestProgress != null) {
+            val (positionMs, durationMs) = when (latestProgress.op_kind) {
                 PendingOperationKind.ReportStop.name -> {
-                    val stop = decodePendingStopPayload(rawPayload)
+                    val stop = decodePendingStopPayload(latestProgress.payload)
                     stop.positionMs to stop.durationMs
                 }
                 else -> {
-                    val prog = decodePendingProgressPayload(rawPayload)
+                    val prog = decodePendingProgressPayload(latestProgress.payload)
                     prog.positionMs to prog.durationMs
                 }
             }
@@ -468,11 +503,11 @@ class RealPlaybackUseCase(
 
     private suspend fun validateSessionForInstall(
         ref: MediaRef,
-        expectedFingerprint: PlaybackCacheSessionFingerprint,
+        expectedFingerprint: SessionFingerprint,
         expectedAuthVersion: Long,
         prepareSequence: Long,
     ): PlaybackError? {
-        if (readSession(ref.serverId)?.cacheFingerprint() != expectedFingerprint) {
+        if (readSession(ref.serverId)?.fingerprint() != expectedFingerprint) {
             return PlaybackError.AuthenticationExpired(
                 "Active Emby session changed before playback session installation for server: ${ref.serverId.value}",
             )
@@ -546,17 +581,6 @@ class RealPlaybackUseCase(
         const val playbackTracksCacheKind = "PlaybackTracks"
     }
 }
-
-private data class PlaybackCacheSessionFingerprint(
-    val sessionId: String?,
-    val serverUrl: String,
-    val userId: UserId,
-    val authState: me.paxton.yanamix.datasource.api.DatasourceAuthState,
-    val accessToken: String?,
-)
-
-private fun DatasourceAuthSession.cacheFingerprint(): PlaybackCacheSessionFingerprint =
-    PlaybackCacheSessionFingerprint(sessionId, serverUrl, user.id, authState, accessToken)
 
 // Overlay logo for the player top-left. Prefers the standard (dark) logo, falling back to the light
 // variant so a media with only one variant still shows one. Null when neither exists.

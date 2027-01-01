@@ -217,6 +217,251 @@ class MediaCacheDetailRefIndexTest {
     }
 
     @Test
+    fun materializeSummaryFromCachedDetailMaterializesSelfViaPrimaryKeyLookupAndPreservesUserState() {
+        val directory = Files.createTempDirectory("detail-ref-materialize-self-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+
+            val movieId = MediaId("movie-self-1")
+            val movieDetail = MediaDetail(
+                ref = MediaRef(SCOPE.serverId, movieId),
+                title = "Detail-Only Movie",
+                type = MediaType.Movie,
+                libraryId = LIBRARY_ID,
+                overview = "Movie overview",
+                runtime = 118.minutes,
+                productionYear = 2024,
+                contentRating = "PG-13",
+                communityRating = 8.4,
+                genres = listOf("Sci-Fi", "Drama"),
+                images = listOf(MediaImage("https://example.test/movie-self-1.jpg", kind = MediaImageKind.Primary)),
+                isFavorite = false,
+            )
+            cache.transaction {
+                for (s in 0 until 20) {
+                    val detail = seriesDetail(s, episodesPerSeries = 5)
+                    writes.writeCachedDetailRows(
+                        SCOPE,
+                        detail.ref,
+                        detail,
+                        cachedMediaJson.encodeToString(detail.toPayload()),
+                        1_000L + s,
+                    )
+                }
+                writes.writeCachedDetailRows(
+                    SCOPE,
+                    movieDetail.ref,
+                    movieDetail,
+                    cachedMediaJson.encodeToString(movieDetail.toPayload()),
+                    2_000L,
+                )
+                cache.cachedMediaUserStateQueries.insertOrReplace(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = movieId.value,
+                    watched_status = "InProgress",
+                    playback_position_ms = 12_000L,
+                    playback_duration_ms = 90_000L,
+                    last_played_epoch_ms = 2_500L,
+                    is_favorite = 0L,
+                    unplayed_item_count = 3L,
+                    cached_at_epoch_ms = 2_500L,
+                )
+            }
+
+            measured.reset()
+            val materialized = cache.transactionWithResult {
+                writes.materializeSummaryFromCachedDetail(SCOPE, movieId)
+            }
+            assertTrue(materialized, "Expected Self movie detail to materialize summary")
+
+            val detailSelects = measured.queries.filter { sql ->
+                val normalized = sql.normalized()
+                CACHED_MEDIA_DETAIL_SELECT_REGEX.containsMatchIn(normalized) &&
+                    !normalized.contains("NOT EXISTS")
+            }
+            assertEquals(1, detailSelects.size, "Expected single PK lookup on CachedMediaDetail, got: $detailSelects")
+            assertTrue(detailSelects.single().normalized().contains("media_id = ?"))
+
+            val row = cache.cachedMediaItemQueries
+                .selectByIds(SCOPE.serverId.value, SCOPE.userId.value, listOf(movieId.value))
+                .executeAsOneOrNull()
+            assertEquals("Detail-Only Movie", row?.title)
+            assertEquals(MediaType.Movie.name, row?.type)
+            assertEquals("Movie overview", row?.overview)
+            assertEquals(2024L, row?.production_year)
+            assertEquals(8.4, row?.community_rating)
+            assertEquals("PG-13", row?.content_rating)
+
+            val userState = cache.cachedMediaUserStateQueries
+                .selectByMediaIds(SCOPE.serverId.value, SCOPE.userId.value, listOf(movieId.value))
+                .executeAsOneOrNull()
+            assertEquals("InProgress", userState?.watched_status)
+            assertEquals(12_000L, userState?.playback_position_ms)
+            assertEquals(90_000L, userState?.playback_duration_ms)
+            assertEquals(3L, userState?.unplayed_item_count)
+            assertEquals(0L, userState?.is_favorite)
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
+    fun materializeSummaryFromCachedDetailMaterializesSeasonViaRefIndexAndPreservesUserState() {
+        val directory = Files.createTempDirectory("detail-ref-materialize-season-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+
+            cache.transaction {
+                for (s in 0 until 20) {
+                    val detail = seriesDetail(s, episodesPerSeries = 5)
+                    writes.writeCachedDetailRows(
+                        SCOPE,
+                        detail.ref,
+                        detail,
+                        cachedMediaJson.encodeToString(detail.toPayload()),
+                        1_000L + s,
+                    )
+                }
+            }
+
+            measured.reset()
+            val targetSeasonId = MediaId("series-13-season-1")
+            val materialized = cache.transactionWithResult {
+                writes.materializeSummaryFromCachedDetail(SCOPE, targetSeasonId)
+            }
+            assertTrue(materialized, "Expected season summary to materialize from cached series #13")
+
+            val detailSelects = measured.queries.filter { sql ->
+                val normalized = sql.normalized()
+                CACHED_MEDIA_DETAIL_SELECT_REGEX.containsMatchIn(normalized) &&
+                    !normalized.contains("NOT EXISTS")
+            }
+            assertTrue(
+                detailSelects.all { it.normalized().contains("media_id = ?") },
+                "All CachedMediaDetail lookups must be keyed by media_id, got: $detailSelects",
+            )
+
+            val row = cache.cachedMediaItemQueries
+                .selectByIds(SCOPE.serverId.value, SCOPE.userId.value, listOf(targetSeasonId.value))
+                .executeAsOneOrNull()
+            assertEquals("Season 1", row?.title)
+            assertEquals(MediaType.Season.name, row?.type)
+            assertEquals("series-13", row?.series_id)
+            assertEquals("Series 13", row?.series_title)
+            assertEquals(1L, row?.season_number)
+            assertEquals(5L, row?.episode_count)
+            assertEquals(8.2, row?.community_rating)
+
+            val userState = cache.cachedMediaUserStateQueries
+                .selectByMediaIds(SCOPE.serverId.value, SCOPE.userId.value, listOf(targetSeasonId.value))
+                .executeAsOneOrNull()
+            assertEquals(4L, userState?.unplayed_item_count)
+            assertEquals(0L, userState?.is_favorite)
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
+    fun materializeSummaryFromCachedDetailSkipsInvalidVersionCorruptJsonUnknownTypeAndBlankTitle() {
+        val directory = Files.createTempDirectory("detail-ref-materialize-edge-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val cache = YanamixCache(driver)
+            val writes = newWrites(cache, driver)
+
+            val validMoviePayload = cachedMediaJson.encodeToString(
+                MediaDetail(
+                    ref = MediaRef(SCOPE.serverId, MediaId("wrong-version")),
+                    title = "Old Version Movie",
+                    type = MediaType.Movie,
+                    libraryId = LIBRARY_ID,
+                ).toPayload(),
+            )
+            val unknownTypePayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(title = "Unknown Type", type = MediaType.Unknown.name),
+            )
+            val invalidTypePayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(title = "Bogus Type", type = "NotAMediaType"),
+            )
+            val blankTitlePayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(title = "   ", type = MediaType.Movie.name),
+            )
+
+            cache.transaction {
+                cache.cachedMediaDetailQueries.insertOrReplace(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = "wrong-version",
+                    payload = validMoviePayload,
+                    payload_version = CachedMediaDetailPayload.VERSION - 1L,
+                    cached_at_epoch_ms = 1_000L,
+                )
+                cache.cachedMediaDetailQueries.insertOrReplace(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = "corrupt-json",
+                    payload = "{not-valid-json",
+                    payload_version = CachedMediaDetailPayload.VERSION,
+                    cached_at_epoch_ms = 1_000L,
+                )
+                cache.cachedMediaDetailQueries.insertOrReplace(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = "unknown-type",
+                    payload = unknownTypePayload,
+                    payload_version = CachedMediaDetailPayload.VERSION,
+                    cached_at_epoch_ms = 1_000L,
+                )
+                cache.cachedMediaDetailQueries.insertOrReplace(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = "invalid-type",
+                    payload = invalidTypePayload,
+                    payload_version = CachedMediaDetailPayload.VERSION,
+                    cached_at_epoch_ms = 1_000L,
+                )
+                cache.cachedMediaDetailQueries.insertOrReplace(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = "blank-title",
+                    payload = blankTitlePayload,
+                    payload_version = CachedMediaDetailPayload.VERSION,
+                    cached_at_epoch_ms = 1_000L,
+                )
+            }
+
+            val invalidIds = listOf("wrong-version", "corrupt-json", "unknown-type", "invalid-type", "blank-title")
+            invalidIds.forEach { id ->
+                val materialized = cache.transactionWithResult {
+                    writes.materializeSummaryFromCachedDetail(SCOPE, MediaId(id))
+                }
+                assertFalse(materialized, "Invalid Self detail '$id' must return false (MissingSummary)")
+            }
+            assertEquals(
+                emptyList(),
+                cache.cachedMediaItemQueries.selectByIds(SCOPE.serverId.value, SCOPE.userId.value, invalidIds).executeAsList(),
+                "Rejected details must not write any CachedMediaItem rows",
+            )
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
     fun watchHistorySnapshotRetirementDeletesExactSameContributionsAndImages() {
         val directory = Files.createTempDirectory("detail-ref-watch-history-")
         var driver: SqlDriver? = null
@@ -593,7 +838,16 @@ class MediaCacheDetailRefIndexTest {
             title = "Series $seriesIndex",
             type = MediaType.Series,
             libraryId = LIBRARY_ID,
-            seasons = listOf(SeasonSummary(id = MediaId("series-$seriesIndex-season-1"), title = "Season 1", seasonNumber = 1)),
+            seasons = listOf(
+                SeasonSummary(
+                    id = MediaId("series-$seriesIndex-season-1"),
+                    title = "Season 1",
+                    seasonNumber = 1,
+                    episodeCount = episodesPerSeries,
+                    communityRating = 8.2,
+                    unplayedItemCount = 4,
+                ),
+            ),
             episodes = episodes,
         )
     }
