@@ -1,6 +1,7 @@
 plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.compose.multiplatform")
+    id("yanamix.compose.desktop-test")
 }
 
 kotlin {
@@ -17,6 +18,9 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
+        }
+        desktopTest.dependencies {
+            implementation(compose.desktop.currentOs)
         }
     }
 }

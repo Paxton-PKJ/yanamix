@@ -833,6 +833,7 @@
     <string name="server_order_save_failed">Failed to save server order: %1$s</string>
     <string name="server_sidebar_pin_save_failed">Failed to save sidebar pin setting: %1$s</string>
     <string name="server_signed_out_message">Signed out</string>
+    <string name="server_tag_editor_duplicate_tag">Tag \"%1$s\" already exists.</string>
     <string name="server_tag_editor_input_placeholder">New tag</string>
     <string name="server_tag_editor_remove_tag">Remove tag %1$s</string>
     <string name="server_tag_editor_title">Edit tags · %1$s</string>

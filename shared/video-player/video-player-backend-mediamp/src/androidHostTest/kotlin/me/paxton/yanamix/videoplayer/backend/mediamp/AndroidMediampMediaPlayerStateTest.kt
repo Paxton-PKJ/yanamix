@@ -1884,4 +1884,142 @@ class AndroidMediampMediaPlayerStateTest {
             "Expected intermediate jitter positions to be compacted, got ${positionEvents.size}",
         )
     }
+
+    @Test
+    fun forwardCachedRangesEmitsOnlyAheadOfPlayheadWhenLoaded() {
+        val loaded = androidMediampForwardCachedRanges(
+            isLoaded = true,
+            currentPositionMillis = 12_000L,
+            bufferedPositionMillis = 45_000L,
+        )
+        assertEquals(
+            listOf(
+                me.paxton.yanamix.videoplayer.api.CachedRange(
+                    start = 12_000.milliseconds,
+                    end = 45_000.milliseconds,
+                ),
+            ),
+            loaded,
+        )
+
+        // Never advertise behind-playhead segments or invalid/empty forward spans.
+        assertNull(androidMediampForwardCachedRanges(isLoaded = true, currentPositionMillis = 12_000L, bufferedPositionMillis = 12_000L))
+        assertNull(androidMediampForwardCachedRanges(isLoaded = true, currentPositionMillis = 12_000L, bufferedPositionMillis = 10_000L))
+        assertNull(androidMediampForwardCachedRanges(isLoaded = true, currentPositionMillis = -1L, bufferedPositionMillis = 20_000L))
+        assertNull(androidMediampForwardCachedRanges(isLoaded = true, currentPositionMillis = 0L, bufferedPositionMillis = Long.MIN_VALUE + 1))
+
+        // Idle, loading, stopped, error, or released (isLoaded == false) must emit null.
+        assertNull(androidMediampForwardCachedRanges(isLoaded = false, currentPositionMillis = 12_000L, bufferedPositionMillis = 45_000L))
+    }
+
+    @Test
+    fun bufferingTrackerAdvancesForwardRangeAndClearsOnStopAndRelease() = runTest {
+        val tracker = AndroidMediampBufferingTracker()
+        val dispatcher = AndroidMediampEventDispatcher()
+        val epoch = AndroidMediampMediaPlayerEpoch()
+
+        val collected = mutableListOf<PlayerBufferingState>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                if (event is PlayerEvent.BufferingChanged) {
+                    collected += event.buffering
+                }
+            }
+        }
+
+        // Loading state: cachedRanges must be null.
+        val sessionEpoch = epoch.begin()
+        dispatcher.beginSession(sessionEpoch)
+        val loadingState = tracker.buildState(
+            isLoading = true,
+            hasActiveEpoch = true,
+            isLoaded = false,
+            engineIsBuffering = false,
+            currentPositionMillis = 0L,
+            bufferedPositionMillis = 10_000L,
+            downloadRateBytesPerSec = null,
+        )
+        tracker.record(loadingState)
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.BufferingChanged(loadingState))
+        testScheduler.advanceUntilIdle()
+
+        // Loaded with forward buffer 5s..20s.
+        epoch.ready(sessionEpoch, setOf("p1"))
+        val firstBuffered = tracker.buildState(
+            isLoading = false,
+            hasActiveEpoch = true,
+            isLoaded = true,
+            engineIsBuffering = false,
+            currentPositionMillis = 5_000L,
+            bufferedPositionMillis = 20_000L,
+            downloadRateBytesPerSec = 512_000L,
+        )
+        assertEquals(firstBuffered, tracker.takeIfChanged(firstBuffered))
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.BufferingChanged(firstBuffered))
+        testScheduler.advanceUntilIdle()
+
+        // Duplicate unchanged snapshot is suppressed.
+        assertNull(tracker.takeIfChanged(firstBuffered))
+
+        // Advancing bufferedPosition emits updated forward CachedRange.
+        val advancedBuffered = tracker.buildState(
+            isLoading = false,
+            hasActiveEpoch = true,
+            isLoaded = true,
+            engineIsBuffering = false,
+            currentPositionMillis = 6_000L,
+            bufferedPositionMillis = 35_000L,
+            downloadRateBytesPerSec = 512_000L,
+        )
+        assertEquals(advancedBuffered, tracker.takeIfChanged(advancedBuffered))
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.BufferingChanged(advancedBuffered))
+        testScheduler.advanceUntilIdle()
+
+        // Stop -> reset tracker and emit null cachedRanges.
+        epoch.invalidate()
+        dispatcher.endSession()
+        tracker.reset()
+        val stoppedState = tracker.buildState(
+            isLoading = false,
+            hasActiveEpoch = false,
+            isLoaded = false,
+            engineIsBuffering = false,
+            currentPositionMillis = 6_000L,
+            bufferedPositionMillis = 35_000L,
+            downloadRateBytesPerSec = null,
+        )
+        tracker.record(stoppedState)
+        dispatcher.emitTerminalForSession(sessionEpoch, PlayerEvent.BufferingChanged(stoppedState))
+        testScheduler.advanceUntilIdle()
+
+        // Release -> emit null cachedRanges.
+        epoch.release()
+        tracker.reset()
+        val releasedState = tracker.buildState(
+            isLoading = false,
+            hasActiveEpoch = false,
+            isLoaded = false,
+            engineIsBuffering = false,
+            currentPositionMillis = Long.MIN_VALUE + 1,
+            bufferedPositionMillis = Long.MIN_VALUE + 1,
+            downloadRateBytesPerSec = null,
+        )
+        tracker.record(releasedState)
+        dispatcher.emitLifecycle(PlayerEvent.BufferingChanged(releasedState))
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        assertEquals(5, collected.size)
+        assertNull(collected[0].cachedRanges)
+        assertEquals(
+            listOf(me.paxton.yanamix.videoplayer.api.CachedRange(5_000.milliseconds, 20_000.milliseconds)),
+            collected[1].cachedRanges,
+        )
+        assertEquals(
+            listOf(me.paxton.yanamix.videoplayer.api.CachedRange(6_000.milliseconds, 35_000.milliseconds)),
+            collected[2].cachedRanges,
+        )
+        assertNull(collected[3].cachedRanges)
+        assertNull(collected[4].cachedRanges)
+    }
 }

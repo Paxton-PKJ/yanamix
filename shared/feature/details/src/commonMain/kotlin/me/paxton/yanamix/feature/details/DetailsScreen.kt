@@ -36,7 +36,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,6 +48,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.Image
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.LibraryId
@@ -240,25 +244,35 @@ private fun DetailsContent(
         val heroHeight = maxHeight * 0.55f
         val heroHeightPx = with(LocalDensity.current) { heroHeight.toPx() }
         val buttonAreaHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
-        // 页面滚动像素 → hero 背景 50% 视差（与媒体库推荐区同公式）。
-        val heroParallaxScrollPx = scrollState.value.toFloat().coerceAtLeast(0f)
 
-        // 顶部按钮主题判定：滚动稳定后（debounce 200ms）按按钮当前压在什么上面决定明暗，判定拆到
-        // 纯函数 [detailsTopButtonUseLightButtons]（ADR-0050 §5 顶部按钮小节）。
+        // 顶部按钮主题判定：滚动越过 hero 边界稳定后（debounce 200ms）按按钮当前压在什么上面决定明暗，
+        // 判定拆到纯函数 [detailsTopButtonUseLightButtons]（ADR-0050 §5 顶部按钮小节）。
         val pageForegroundLight = isNeutralPageForegroundLight()
         val frostedActive = isFrostedPageBackgroundActive()
-        LaunchedEffect(scrollState.value, heroImageLuminance, pageForegroundLight, frostedActive) {
-            kotlinx.coroutines.delay(200)
-            onTopButtonThemeChange(
-                detailsTopButtonUseLightButtons(
-                    scrollPx = scrollState.value.toFloat(),
-                    heroHeightPx = heroHeightPx,
-                    buttonAreaHeightPx = buttonAreaHeightPx,
-                    heroImageLuminance = heroImageLuminance,
-                    pageForegroundLight = pageForegroundLight,
-                    frostedPageBackgroundActive = frostedActive,
-                ),
-            )
+        val currentOnTopButtonThemeChange by rememberUpdatedState(onTopButtonThemeChange)
+        LaunchedEffect(
+            scrollState,
+            heroHeightPx,
+            buttonAreaHeightPx,
+            heroImageLuminance,
+            pageForegroundLight,
+            frostedActive,
+        ) {
+            snapshotFlow { scrollState.value.toFloat() < heroHeightPx - buttonAreaHeightPx }
+                .distinctUntilChanged()
+                .collectLatest {
+                    kotlinx.coroutines.delay(200)
+                    currentOnTopButtonThemeChange(
+                        detailsTopButtonUseLightButtons(
+                            scrollPx = scrollState.value.toFloat(),
+                            heroHeightPx = heroHeightPx,
+                            buttonAreaHeightPx = buttonAreaHeightPx,
+                            heroImageLuminance = heroImageLuminance,
+                            pageForegroundLight = pageForegroundLight,
+                            frostedPageBackgroundActive = frostedActive,
+                        ),
+                    )
+                }
         }
 
         // 整页底：
@@ -281,7 +295,7 @@ private fun DetailsContent(
             DetailsHeroBackdrop(
                 detail = detail,
                 heroHeight = heroHeight,
-                verticalParallaxScrollPx = heroParallaxScrollPx,
+                verticalParallaxScrollPx = { scrollState.value.toFloat().coerceAtLeast(0f) },
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 onGenreClick = onGenreClick,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),

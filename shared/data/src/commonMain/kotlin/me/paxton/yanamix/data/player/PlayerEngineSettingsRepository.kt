@@ -25,7 +25,9 @@ class RealPlayerEngineSettingsRepository(
         mpvOptionsText = settingsStore.readString(KEY_MPV_OPTIONS).orEmpty(),
     )
 
-    override suspend fun getSettings(): PlayerEngineSettings = readSettings()
+    override suspend fun getSettings(): PlayerEngineSettings = writes.withLock {
+        readSettings()
+    }
 
     override suspend fun setSettings(settings: PlayerEngineSettings) = writes.withLock {
         writeSettings(settings)

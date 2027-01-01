@@ -280,7 +280,11 @@ fun List<MediaItem>.toMediaItemFilterOptions(): MediaItemFilterOptions {
 }
 
 fun List<MediaItem>.applyMediaItemFilter(filter: MediaItemFilterState): List<MediaItem> =
-    filter { item -> item.matchesMediaItemFilter(filter) }
+    if (filter == MediaItemFilterState()) {
+        this
+    } else {
+        filter { item -> item.matchesMediaItemFilter(filter) }
+    }
 
 fun MediaItem.matchesMediaItemFilter(filter: MediaItemFilterState): Boolean =
     (filter.selectedGenres.isEmpty() || genres.any { it in filter.selectedGenres }) &&

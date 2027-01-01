@@ -49,7 +49,9 @@ fun PlayerInteractionSettingsScreen(
     config: PlayerInteractionConfig,
     onConfigChange: ((PlayerInteractionConfig) -> PlayerInteractionConfig) -> Unit,
 ) {
-    val isTouch = LocalInputProfile.current == InputProfile.Touch
+    val inputProfile = LocalInputProfile.current
+    val isTouch = inputProfile == InputProfile.Touch
+    val isPointer = inputProfile == InputProfile.Pointer
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -142,10 +144,10 @@ fun PlayerInteractionSettingsScreen(
                         contentPadding = pad,
                     )
                 }
-                if (!isTouch) {
+                if (isPointer) {
                     entry { pad ->
                         // 悬停预览为指针独占：触摸端没有「悬停」这一交互态（按下即拖动），
-                        // 故该项只对有指针的端显示。时间提示不受此开关控制，恒显示。
+                        // 遥控端（TV）同样无指针悬停；故该项只对有指针的端显示。时间提示不受此开关控制，恒显示。
                         InteractionToggleRow(
                             title = appStringResource(AppStrings.interaction_seek_preview_title),
                             summary = appStringResource(AppStrings.interaction_seek_preview_summary),

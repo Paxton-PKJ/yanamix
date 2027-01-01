@@ -1,0 +1,44 @@
+{
+  "base": "b232919178f80aaad9b90df72e111cfa0a1043ed",
+  "archive": "docs/.private-archives/fe4e281a-de2c-40cd-af3f-d8e7bebc07f4/windows-edits.zip",
+  "sha256": "f2c7b217495e975494c50daacdf7e17a0d7b68b2200f9dfe9f881ccbf53028b1",
+  "recovery_verified": true,
+  "entries": [
+    {
+      "batch": "initial",
+      "source": "tools/ci/test_windows_inventory.py",
+      "member": "initial/test_windows_inventory.py",
+      "sha256": "bce0bbbf8dc941cdd4bdddf21bb3da78443fa22cb134fe4da98f1951421bafb9"
+    },
+    {
+      "batch": "initial",
+      "source": "tools/ci/windows_inventory.py",
+      "member": "initial/windows_inventory.py",
+      "sha256": "4e0c6a0cc3cbba057b0aa98a07a7f9e66fd6528c3099cdaeb174215d20533e63"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/test_windows_inventory.py",
+      "member": "integration/test_windows_inventory.py",
+      "sha256": "b9c86ba8deefd8f011599126fd5f7b50fd2fa088f8d7f5583eacd40fff70a689"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/test_windows_nightly.py",
+      "member": "integration/test_windows_nightly.py",
+      "sha256": "70bea9b5f1913d06474749ff05b5e7a0024dce71a09fa1e21edbbf90afdb6d6c"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/windows_inventory.py",
+      "member": "integration/windows_inventory.py",
+      "sha256": "ed973fc36adb61f1f797226ec84930a74e4ac0a35e9d4c3ee1d48c6e22103ab2"
+    },
+    {
+      "batch": "integration",
+      "source": "tools/ci/windows_nightly.py",
+      "member": "integration/windows_nightly.py",
+      "sha256": "f1f4940d8d7fede28635eacbaa4a9090ae1084d2e977bd5d343608d74f5c7dd4"
+    }
+  ]
+}
