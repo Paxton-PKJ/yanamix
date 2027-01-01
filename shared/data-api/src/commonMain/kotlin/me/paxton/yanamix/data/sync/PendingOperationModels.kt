@@ -1,12 +1,13 @@
 package me.paxton.yanamix.data.sync
 
 import kotlinx.coroutines.flow.SharedFlow
+import me.paxton.yanamix.domain.error.DomainResult
 
 interface FailedOperationsStore {
     val stateChanges: SharedFlow<Unit>
-    suspend fun failedOperations(): List<PendingOperationRecord>
-    suspend fun retryFailedOperation(id: Long)
-    suspend fun discardFailedOperation(id: Long)
+    suspend fun failedOperations(): DomainResult<List<PendingOperationRecord>>
+    suspend fun retryFailedOperation(id: Long): DomainResult<Unit>
+    suspend fun discardFailedOperation(id: Long): DomainResult<Unit>
 }
 
 enum class PendingOperationKind {

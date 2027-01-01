@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import kotlinx.coroutines.CancellationException
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.focusable
@@ -96,6 +98,8 @@ fun PlayerPageLockOverlay(
             armedActivationKey = null
             try {
                 backdropFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
             } catch (_: IllegalStateException) {
                 // 遮罩尚未附着到焦点树时忽略；后续重组或焦点请求仍保持锁定态。
             }
@@ -134,7 +138,13 @@ fun PlayerPageLockOverlay(
     // 亦触发（例如按钮本就在组合中、仅被抢走焦点时）。
     LaunchedEffect(visibilityController.visibilityState, visibilityController.pendingFocus) {
         if (visibilityController.consumePendingFocus()) {
-            runCatching { focusRequester.requestFocus() }
+            try {
+                focusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
         }
     }
 

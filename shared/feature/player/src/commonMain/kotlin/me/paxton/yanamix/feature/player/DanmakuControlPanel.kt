@@ -203,13 +203,20 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 匹配：当前弹幕命中状态条 + 重新匹配/手动选集（紧随开关下方，item 2 手动选集触发弹窗）
+        // 匹配：当前弹幕命中状态条 + 装载失败横幅 + 重新匹配/手动选集（紧随开关下方，item 2 手动选集触发弹窗）
         GroupCard(index = 2, title = appStringResource(AppStrings.player_danmaku_group_match)) {
             CurrentMatchStatus(
                 sourceName = state.currentSourceName,
                 animeTitle = state.currentAnimeTitle,
                 danmakuCount = state.currentDanmakuCount,
             )
+            state.loadFailure?.let { failureMessage ->
+                AppBanner(
+                    message = failureMessage,
+                    severity = AppBannerSeverity.Error,
+                    onRetry = onRematch,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -23,6 +23,8 @@ import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.ui.foundation.text.FontPickFailureReason
+import me.paxton.yanamix.ui.foundation.text.FontPickResult
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppString
@@ -292,6 +294,32 @@ class DanmakuSettingsStateHolder(
     // 注意：DanmakuConfig 同时承载字体与播放器面板 owns 的其它字段（opacity/speed/fontScale/…）。
     // 本 holder 仅追踪 fontId/bold，故写 config 时必须先读当前完整 config 再 merge 目标字段，否则会用
     // 默认值覆盖用户在播放器面板里设的透明度/速度等；合并由仓储的原子更新完成。
+
+    /**
+     * 处理系统字体文件选择器的结构化结果：选中时委托 [importFont]；用户取消保持静默；
+     * 选择器不可用、对话框异常或读取失败时记录脱敏告警并回写本地化错误文案。
+     */
+    fun handleFontPickResult(result: FontPickResult) {
+        when (result) {
+            is FontPickResult.Picked -> importFont(result.pick.fileName, result.pick.bytes)
+            FontPickResult.Cancelled -> Unit
+            is FontPickResult.Failed -> {
+                writeErrors.reportWarning(
+                    tag = "DanmakuSettingsStateHolder",
+                    operation = "font_pick:${result.reason.name}",
+                    error = result.cause,
+                )
+                val messageKey = when (result.reason) {
+                    FontPickFailureReason.PickerUnavailable -> AppStrings.danmaku_font_picker_unavailable
+                    FontPickFailureReason.DialogFailed -> AppStrings.danmaku_font_picker_failed
+                    FontPickFailureReason.ReadFailed -> AppStrings.danmaku_font_read_failed
+                }
+                edit { state ->
+                    state.copy(fontError = UiText.Resource(messageKey))
+                }
+            }
+        }
+    }
 
     /**
      * 导入一个用户选择的字体文件。校验扩展名为 .ttf/.otf，解析内部 family name 作显示名，生成随机 id，

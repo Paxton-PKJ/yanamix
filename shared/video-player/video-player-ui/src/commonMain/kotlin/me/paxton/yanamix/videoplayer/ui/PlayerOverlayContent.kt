@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import kotlinx.coroutines.CancellationException
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -345,7 +347,13 @@ fun PlayerOverlayContent(
     // 键盘/遥控唤醒后等待控件条重新组合，再将焦点落到主播放/暂停按钮（复用 PlayerPageLockOverlay 的 pendingFocus 模式）。
     LaunchedEffect(visibilityState, visibilityController.pendingFocus) {
         if (visibilityController.consumePendingFocus()) {
-            runCatching { playPauseFocusRequester.requestFocus() }
+            try {
+                playPauseFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
         }
     }
 
@@ -356,7 +364,13 @@ fun PlayerOverlayContent(
         if (inputProfile == InputProfile.Remote) {
             pendingPlayPauseFocus = true
         } else {
-            runCatching { rootFocusRequester.requestFocus() }
+            try {
+                rootFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
         }
     }
 
@@ -364,14 +378,26 @@ fun PlayerOverlayContent(
     // 即可直接命中 onPreviewKeyEvent 唤醒控件，而不影响 PlayerPositionReadScope 零重组语义。
     LaunchedEffect(visibilityState) {
         if (visibilityState == OverlayVisibilityState.Hidden) {
-            runCatching { rootFocusRequester.requestFocus() }
+            try {
+                rootFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
         }
     }
 
     // Remote 档位初始进入或关闭弹层/倍速轮盘后将焦点移交到 Play/Pause 按钮（不改变 isKeyboardFocusActive）。
     LaunchedEffect(pendingPlayPauseFocus, visibilityState) {
         if (pendingPlayPauseFocus && visibilityState != OverlayVisibilityState.Hidden) {
-            runCatching { playPauseFocusRequester.requestFocus() }
+            try {
+                playPauseFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
             pendingPlayPauseFocus = false
         }
     }
@@ -747,7 +773,13 @@ fun PlayerOverlayContent(
                 if (isVisible && isOverlayDismissKey(key) && !hasOpenModal) {
                     consumedKeyUpKey = key
                     visibilityController.hideNow()
-                    runCatching { rootFocusRequester.requestFocus() }
+                    try {
+                        rootFocusRequester.requestFocus()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: IllegalStateException) {
+                        // 节点尚未完成附着时忽略。
+                    }
                     return@onPreviewKeyEvent true
                 }
 

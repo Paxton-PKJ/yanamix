@@ -63,8 +63,8 @@ data class AppBannerColors(
 
 /**
  * Resolves WCAG 2.2 AA banner colors for [severity] on any [colorScheme] (Light, Dark, AMOLED,
- * or dynamic seeded themes), guaranteeing >= 4.5:1 text contrast and >= 3.0:1 icon contrast
- * against [AppBannerColors.containerColor].
+ * or dynamic seeded themes), guaranteeing >= 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) and
+ * >= 3.0:1 icon contrast (WCAG 2.2 SC 1.4.11) against [AppBannerColors.containerColor].
  */
 fun resolveAppBannerColors(
     severity: AppBannerSeverity,
@@ -113,6 +113,9 @@ fun AppBanner(
     actionTestTag: String? = null,
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
+    retryLabel: String? = null,
+    onRetry: (() -> Unit)? = null,
+    dismissLabel: String? = null,
     onDismiss: (() -> Unit)? = null,
     dismissContentDescription: String? = null,
     announceLiveRegion: Boolean = true,
@@ -133,7 +136,13 @@ fun AppBanner(
     val spacing = if (compact) 8.dp else 12.dp
     val iconSize = if (compact) 16.dp else 20.dp
     val textStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
-    val resolvedDismissDescription = dismissContentDescription ?: appStringResource(AppStrings.common_dismiss)
+    val resolvedAction = onAction ?: onRetry
+    val resolvedActionLabel = when {
+        onAction != null -> actionLabel
+        onRetry != null -> retryLabel ?: appStringResource(AppStrings.common_retry)
+        else -> null
+    }
+    val resolvedDismissLabel = dismissLabel ?: appStringResource(AppStrings.common_dismiss)
 
     Surface(
         modifier = modifier,
@@ -169,9 +178,9 @@ fun AppBanner(
                         },
                     ),
             )
-            if (actionLabel != null && onAction != null) {
+            if (resolvedActionLabel != null && resolvedAction != null) {
                 TextButton(
-                    onClick = onAction,
+                    onClick = resolvedAction,
                     contentPadding = if (compact) {
                         PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     } else {
@@ -182,7 +191,7 @@ fun AppBanner(
                         .then(if (actionTestTag != null) Modifier.testTag(actionTestTag) else Modifier),
                 ) {
                     Text(
-                        text = actionLabel,
+                        text = resolvedActionLabel,
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
@@ -207,16 +216,36 @@ fun AppBanner(
                 }
             }
             if (onDismiss != null) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(if (compact) 28.dp else 32.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = resolvedDismissDescription,
-                        tint = colors.contentColor,
-                        modifier = Modifier.size(if (compact) 16.dp else 18.dp),
-                    )
+                if (dismissContentDescription != null && dismissLabel == null) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(if (compact) 28.dp else 32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = dismissContentDescription,
+                            tint = colors.contentColor,
+                            modifier = Modifier.size(if (compact) 16.dp else 18.dp),
+                        )
+                    }
+                } else {
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = if (compact) {
+                            PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        } else {
+                            PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = 1.dp,
+                            minHeight = if (compact) 32.dp else 36.dp,
+                        ),
+                    ) {
+                        Text(
+                            text = resolvedDismissLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
         }

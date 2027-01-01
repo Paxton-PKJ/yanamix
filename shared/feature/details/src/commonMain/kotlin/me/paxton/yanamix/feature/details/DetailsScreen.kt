@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +68,7 @@ import me.paxton.yanamix.ui.foundation.component.AppBanner
 import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
 import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -80,7 +82,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
 import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
+
+internal const val DetailsFailedOperationsErrorTestTag = "details-failed-operations-error"
 
 @Composable
 fun DetailsScreen(
@@ -405,6 +410,18 @@ private fun DetailsContent(
                     severity = AppBannerSeverity.Error,
                     density = AppBannerDensity.Compact,
                     modifier = horizontal.fillMaxWidth(),
+                )
+            }
+
+            state.failedOperationsError?.let { error ->
+                Spacer(Modifier.height(spacingS))
+                AppBanner(
+                    message = presentDomainError(error, LocalAppDisplayLanguage.current),
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    modifier = horizontal
+                        .fillMaxWidth()
+                        .testTag(DetailsFailedOperationsErrorTestTag),
                 )
             }
 

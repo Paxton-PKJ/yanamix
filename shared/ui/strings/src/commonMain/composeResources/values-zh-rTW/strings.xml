@@ -258,6 +258,9 @@
     <string name="danmaku_filtering_section">彈幕過濾</string>
     <string name="danmaku_font_management">字體管理</string>
     <string name="danmaku_font_manager_hint">點擊字體項目進行選擇，點擊刪除按鈕移除已新增的字體。</string>
+    <string name="danmaku_font_picker_failed">開啟字體選擇器失敗</string>
+    <string name="danmaku_font_picker_unavailable">目前裝置沒有可用的檔案選擇器</string>
+    <string name="danmaku_font_read_failed">讀取所選字體檔案失敗</string>
     <string name="danmaku_font_section">彈幕字體</string>
     <string name="danmaku_font_unsupported_format">僅支援 .ttf / .otf 字體檔案</string>
     <string name="danmaku_font_write_failed">字體檔案寫入失敗</string>

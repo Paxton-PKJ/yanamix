@@ -116,4 +116,9 @@ sealed interface DomainErrorCode {
     data object DanmakuProviderRequestFailure : DomainErrorCode
 
     data object DanmakuBindingSaveFailed : DomainErrorCode
+
+    // Sync queue storage & recovery
+    data object SyncQueueReadFailed : DomainErrorCode
+
+    data object SyncQueueActionFailed : DomainErrorCode
 }
