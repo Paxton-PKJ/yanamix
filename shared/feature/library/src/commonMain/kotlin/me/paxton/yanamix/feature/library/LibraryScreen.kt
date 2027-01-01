@@ -524,7 +524,7 @@ private fun LibraryContent(
 
         // 推荐区纵向视差：hero 被滚过的像素（内容层位移）；背景层用 50% 做错位滚动。
         val pagerHeightPx = with(density) { pagerHeight.roundToPx() }
-        val heroScrollPx by remember(verticalListState, pagerHeightPx) {
+        val heroScrollPxState = remember(verticalListState, pagerHeightPx) {
             derivedStateOf {
                 recommendationHeroScrollPx(
                     visibleItems = verticalListState.layoutInfo.visibleItemsInfo.map { item ->
@@ -535,6 +535,9 @@ private fun LibraryContent(
                     pagerHeightPx = pagerHeightPx,
                 )
             }
+        }
+        val heroScrollPxProvider: () -> Float = remember(heroScrollPxState) {
+            { heroScrollPxState.value }
         }
 
         // 整页底：
@@ -573,7 +576,7 @@ private fun LibraryContent(
                             0,
                             (latestItems.size - 1).coerceAtLeast(0),
                         ),
-                        verticalParallaxScrollPx = heroScrollPx,
+                        verticalParallaxScrollPx = heroScrollPxProvider,
                         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                         onCurrentIndexChanged = { index ->
                             recommendationPageIndex = index
@@ -591,7 +594,7 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
-                        verticalParallaxScrollPx = heroScrollPx,
+                        verticalParallaxScrollPx = heroScrollPxProvider,
                         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     )
                 }
@@ -1049,13 +1052,12 @@ internal data class RecommendationRevealBounds(
 // 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n）。
 // 背景层仍做纵向 50% 视差，文案与页面内容同滚动层级。
 @Composable
-private fun RecommendationEmptyPlaceholder(
+internal fun RecommendationEmptyPlaceholder(
     modifier: Modifier = Modifier,
-    verticalParallaxScrollPx: Float = 0f,
+    verticalParallaxScrollPx: () -> Float = { 0f },
     frostedPageBackgroundEnabled: Boolean = true,
 ) {
     val message = appStringResource(AppStrings.library_recommendations_empty)
-    val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
     val gradientColor = MaterialTheme.colorScheme.background
     Box(modifier = modifier.clip(RectangleShape)) {
         // 仅背景淡出（毛玻璃模式）或实心渐变（纯色模式）；文案全不透明。
@@ -1073,7 +1075,9 @@ private fun RecommendationEmptyPlaceholder(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { translationY = bgTranslationY }
+                    .graphicsLayer {
+                        translationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx())
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
             RecommendationHeroEdgeGradient(
@@ -1098,7 +1102,7 @@ private fun RecommendationEmptyPlaceholder(
 }
 
 @Composable
-private fun RecommendationPager(
+internal fun RecommendationPager(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
@@ -1109,7 +1113,7 @@ private fun RecommendationPager(
      */
     initialIndex: Int = 0,
     /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
-    verticalParallaxScrollPx: Float = 0f,
+    verticalParallaxScrollPx: () -> Float = { 0f },
     /** 与外观「毛玻璃页面背景」同步：影响 hero 底边淡出/实心渐变。 */
     frostedPageBackgroundEnabled: Boolean = true,
     onCurrentIndexChanged: (Int) -> Unit = {},
@@ -1386,7 +1390,6 @@ private fun RecommendationPager(
         }
     }
 
-    val bgParallaxY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
     val currentMedia = items.getOrNull(currentIndex)
 
     Box(
@@ -1432,7 +1435,9 @@ private fun RecommendationPager(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { translationY = bgParallaxY },
+                    .graphicsLayer {
+                        translationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx())
+                    },
             ) {
                 placements.forEach { placement ->
                     val media = items[placement.index]

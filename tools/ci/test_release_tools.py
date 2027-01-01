@@ -122,13 +122,18 @@ class PackageInputTest(unittest.TestCase):
     def test_build_info_is_bound_to_trusted_source_and_version(self):
         directory = self.package()
         payload = directory / "app.apk"
-        manifest = {"version": "1.2.3", "sourceSha": "a" * 40, "runId": "5", "runAttempt": "1", "versionCode": 10}
+        manifest = {"version": "1.2.3", "channel": "stable", "sourceSha": "a" * 40, "runId": "5", "runAttempt": "1", "versionCode": 10}
         metadata = {"schema_version": 1, "target": "android-mobile", "variant": "release", "official": True,
+                    "channel": "stable",
                     "version": "1.2.3", "git_sha": "a" * 40, "run_id": "5", "run_attempt": "1",
                     "artifact_name": "package-android-mobile-1", "signature": {"status": "unsigned"},
                     "application_id": "me.paxton.yanamix", "version_code": 10, "debuggable": False,
                     "payload": {"filename": payload.name, "sha256": release.digest(payload), "size_bytes": payload.stat().st_size}}
         release.validate_input_info(metadata, "android-mobile", payload, manifest)
+        metadata["channel"] = "preview"
+        with self.assertRaisesRegex(ValueError, "channel"):
+            release.validate_input_info(metadata, "android-mobile", payload, manifest)
+        metadata["channel"] = "stable"
         metadata["git_sha"] = "b" * 40
         with self.assertRaisesRegex(ValueError, "git_sha"):
             release.validate_input_info(metadata, "android-mobile", payload, manifest)
@@ -176,7 +181,12 @@ class PackageInputTest(unittest.TestCase):
             directory = staging / target
             directory.mkdir()
             payload = directory / ("signed" + extension)
-            payload.write_bytes(target.encode())
+            if target == "windows-portable":
+                with zipfile.ZipFile(payload, "w") as archive:
+                    archive.writestr("app/me.paxton.yanamix.exe", b"test launcher")
+                    archive.writestr("app/portable.json", '{"schema_version":1,"channel":"stable"}')
+            else:
+                payload.write_bytes(target.encode())
             (directory / "input-build-info.json").write_text("{}", encoding="utf-8")
             (directory / "signature-verified.json").write_text(json.dumps({"target": target, "sha256": release.digest(payload),
                                                                             "verification": "test-only verification receipt",
@@ -189,6 +199,36 @@ class PackageInputTest(unittest.TestCase):
         (staging / "android-tv" / "signed.apk").write_bytes(b"changed after verification")
         with self.assertRaisesRegex(ValueError, "receipt does not match"):
             release.finalize(staging, self.root / "must-fail")
+
+    def test_portable_marker_is_exact_and_bound_to_channel(self):
+        directory = self.root / "portable"
+        directory.mkdir()
+        (directory / "me.paxton.yanamix.exe").write_bytes(b"launcher")
+        marker = directory / "portable.json"
+        for value in ({"schema_version": 1, "channel": "preview"}, {"schema_version": True, "channel": "stable"},
+                      {"schema_version": 1, "channel": "stable", "data": "elsewhere"}):
+            marker.write_text(json.dumps(value), encoding="utf-8")
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "channel"):
+                release.validate_portable_tree(directory, "stable")
+        marker.write_text('{"schema_version":1,"channel":"stable"}', encoding="utf-8")
+        release.validate_portable_tree(directory, "stable")
+        (directory / "data").mkdir()
+        with self.assertRaisesRegex(ValueError, "data/"):
+            release.validate_portable_tree(directory, "stable")
+
+    def test_portable_archive_cannot_ship_user_data(self):
+        for name in ("app/data/profile.json", "app/DATA/", "data"):
+            with self.subTest(name=name):
+                archive = self.root / "with-data.zip"
+                with zipfile.ZipFile(archive, "w") as output:
+                    output.writestr(name, b"user data")
+                with self.assertRaisesRegex(ValueError, "data/"):
+                    release.extract_portable(archive, self.root / "extracted")
+
+    def test_channel_is_required_and_cannot_override_official_tag(self):
+        with self.assertRaisesRegex(ValueError, "channel"):
+            release.official_channel({"tag": "v1.2.3-rc.1", "channel": "stable"})
+        self.assertEqual(release.official_channel({"tag": "v1.2.3-rc.1"}), "preview")
 
 
 if __name__ == "__main__":
