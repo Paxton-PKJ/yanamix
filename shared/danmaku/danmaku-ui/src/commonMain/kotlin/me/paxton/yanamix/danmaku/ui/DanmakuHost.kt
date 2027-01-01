@@ -29,9 +29,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import me.paxton.yanamix.danmaku.api.Danmaku
+import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuSpan
 import me.paxton.yanamix.danmaku.api.TraditionalToSimplified
+import me.paxton.yanamix.ui.foundation.theme.PlayerHudScrimColor
+import me.paxton.yanamix.ui.foundation.theme.readableColorOnBackground
+import androidx.compose.ui.graphics.compositeOver
 
 @Composable
 fun DanmakuHost(
@@ -372,12 +376,28 @@ internal fun DrawScope.drawDanmaku(
     )
     val trackHeight = state.trackHeightPx()
     val pxPerSec = state.rollingPxPerSec()
+    val highContrast = config.highContrastBackdrop
+    val effectiveOpacity = if (highContrast) {
+        maxOf(config.opacity, DanmakuConfig.HIGH_CONTRAST_MIN_OPACITY)
+    } else {
+        config.opacity
+    }
+    val effectiveStrokeWidth = if (highContrast) {
+        maxOf(config.strokeWidth, DanmakuConfig.HIGH_CONTRAST_MIN_STROKE_WIDTH)
+    } else {
+        config.strokeWidth
+    }
     // 描边 ×density 走设计→物理与字高同口径，后被 scale(s) 随窗口缩放：跨 DPI 与跨窗口描边/字号比例恒定。
     // 描边宽度、颜色与其 layout 样式只取决于本帧配置和 density，在遍历外构造一次，缓存键与逐条构造时相等。
-    val outlineStroke = if (config.strokeWidth > 0f) Stroke(width = config.strokeWidth * density) else null
-    val outlineColor = Color.Black.copy(alpha = config.opacity)
+    val outlineStroke = if (effectiveStrokeWidth > 0f) Stroke(width = effectiveStrokeWidth * density) else null
+    val outlineColor = Color.Black.copy(alpha = effectiveOpacity)
     // 键用不透明黑；透明度只在绘制时随 outlineColor 传入。
     val outlineStyle = outlineStroke?.let { layoutStyle.copy(paintColor = Color.Black, drawStyle = it) }
+    val highContrastBackingColor = PlayerHudScrimColor
+    val highContrastRefBg = highContrastBackingColor.compositeOver(Color.White)
+    val highContrastPadH = HIGH_CONTRAST_PADDING_H * density
+    val highContrastPadV = HIGH_CONTRAST_PADDING_V * density
+    val highContrastCorner = CornerRadius(HIGH_CONTRAST_CORNER * density)
 
     // tick 与 draw 由同一帧时钟/快照线程串行执行，draw 内不修改列表；直接按索引读取，避免每帧复制全部引用。
     state.forEachVisibleDanmaku { active ->
@@ -424,15 +444,20 @@ internal fun DrawScope.drawDanmaku(
             probe.xPhysical = x * scaleFactor
         }
 
-        val textColor = if (config.enableColor) {
+        val rawTextColor = if (config.enableColor) {
             Color(danmaku.color or 0xFF000000.toInt())
         } else {
             Color.White
         }
+        val textColor = if (highContrast) {
+            readableColorOnBackground(rawTextColor, highContrastRefBg)
+        } else {
+            rawTextColor
+        }
 
         experiment?.regularRun()
         experiment?.layoutRequested(outline = false)
-        val fillColor = textColor.copy(alpha = config.opacity)
+        val fillColor = textColor.copy(alpha = effectiveOpacity)
         val layout = cache.layoutForPaint(
             textMeasurer,
             displayText,
@@ -442,6 +467,18 @@ internal fun DrawScope.drawDanmaku(
             Fill,
         )
         val topLeft = Offset(x, y)
+
+        if (highContrast && experiment?.drawText != false) {
+            drawRoundRect(
+                color = highContrastBackingColor,
+                topLeft = Offset(x - highContrastPadH, y - highContrastPadV),
+                size = Size(
+                    width = layout.size.width + highContrastPadH * 2f,
+                    height = layout.size.height + highContrastPadV * 2f,
+                ),
+                cornerRadius = highContrastCorner,
+            )
+        }
 
         if (outlineStroke != null && outlineStyle != null) {
             experiment?.layoutRequested(outline = true)
@@ -542,8 +579,12 @@ private const val NOTICE_PADDING_V = 8f
 private const val NOTICE_TOP_MARGIN = 24f
 private const val NOTICE_CORNER = 8f
 private const val NOTICE_STROKE = 3f
-private const val NOTICE_BG_ALPHA = 0.55f
+private const val NOTICE_BG_ALPHA = 0.74f
 private val NOTICE_TEXT_COLOR = Color(0xFF64E9FF)
+
+private const val HIGH_CONTRAST_PADDING_H = 6f
+private const val HIGH_CONTRAST_PADDING_V = 2f
+private const val HIGH_CONTRAST_CORNER = 6f
 
 // 单行不换行测量：用极大宽度约束 + 不软换行，让弹幕进场时也保持一行（修复「先多行后变一行」）。
 // fontFamily 为 null 时走平台默认（FontFamily.Default，与历史行为一致）；bold 开启时 fontWeight=Bold

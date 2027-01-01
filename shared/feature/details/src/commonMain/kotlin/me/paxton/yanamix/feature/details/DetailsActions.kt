@@ -46,6 +46,9 @@ import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
+import me.paxton.yanamix.ui.foundation.theme.ColorFavoriteDark
+import me.paxton.yanamix.ui.foundation.theme.ColorFavoriteLight
+import me.paxton.yanamix.ui.foundation.theme.pageForegroundPairColor
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -261,7 +264,10 @@ internal fun FavoriteButton(
             contentDescription = null,
             // 收藏红是品牌语义色，不参与对比度校正；未收藏态的中性色按真实背景自适应（ADR-0050）。
             tint = if (isFavorite) {
-                Color(0xFFE53935)
+                pageForegroundPairColor(
+                    whenForegroundLight = ColorFavoriteDark,
+                    whenForegroundDark = ColorFavoriteLight,
+                )
             } else {
                 readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
             },

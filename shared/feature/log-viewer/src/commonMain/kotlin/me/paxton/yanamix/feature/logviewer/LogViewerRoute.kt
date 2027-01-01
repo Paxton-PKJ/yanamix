@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.theme.semanticColors
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -291,7 +292,7 @@ private val LogLevel.color: androidx.compose.ui.graphics.Color
     @Composable get() = when (this) {
         LogLevel.Verbose -> androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
         LogLevel.Debug -> androidx.compose.material3.MaterialTheme.colorScheme.primary
-        LogLevel.Info -> androidx.compose.material3.MaterialTheme.colorScheme.tertiary
-        LogLevel.Warning -> androidx.compose.ui.graphics.Color(0xFFFFA726) // Orange
-        LogLevel.Error -> androidx.compose.material3.MaterialTheme.colorScheme.error
+        LogLevel.Info -> androidx.compose.material3.MaterialTheme.colorScheme.semanticColors.info
+        LogLevel.Warning -> androidx.compose.material3.MaterialTheme.colorScheme.semanticColors.warning
+        LogLevel.Error -> androidx.compose.material3.MaterialTheme.colorScheme.semanticColors.error
     }

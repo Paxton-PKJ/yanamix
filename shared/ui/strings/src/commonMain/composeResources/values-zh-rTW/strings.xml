@@ -471,6 +471,12 @@
     <string name="icon_pack_imported">已匯入圖示包：%1$s</string>
     <string name="icon_pack_updated">已更新圖示包：%1$s</string>
     <string name="icon_pack_updated_all">已更新全部圖示包</string>
+    <string name="interaction_auto_hide_timeout_10s">10 秒</string>
+    <string name="interaction_auto_hide_timeout_30s">30 秒</string>
+    <string name="interaction_auto_hide_timeout_3s">3 秒</string>
+    <string name="interaction_auto_hide_timeout_off">關閉</string>
+    <string name="interaction_auto_hide_timeout_summary">播放時無操作後自動隱藏控制項的等待時長</string>
+    <string name="interaction_auto_hide_timeout_title">控制項自動隱藏</string>
     <string name="interaction_battery_summary">在頂欄顯示剩餘電量百分比</string>
     <string name="interaction_battery_title">剩餘電量</string>
     <string name="interaction_brightness_gesture_summary">在畫面左半區上下滑動調節亮度</string>
@@ -677,6 +683,9 @@
     <string name="player_danmaku_rematch">重新配對</string>
     <string name="player_danmaku_reset">重設</string>
     <string name="player_danmaku_search_label">搜尋番名</string>
+    <string name="player_danmaku_high_contrast_summary">為彈幕加上深色膠囊底板，並保證最低描邊與不透明度</string>
+    <string name="player_danmaku_high_contrast_title">高對比度底板</string>
+    <string name="player_danmaku_low_readability_warning">目前不透明度或描邊過低，在亮色畫面下可能難以辨認。建議開啟高對比度底板或調高數值。</string>
     <string name="player_danmaku_search_prompt">輸入番名開始搜尋</string>
     <string name="player_danmaku_searching">正在搜尋…</string>
     <string name="player_danmaku_settings_title">彈幕設定</string>

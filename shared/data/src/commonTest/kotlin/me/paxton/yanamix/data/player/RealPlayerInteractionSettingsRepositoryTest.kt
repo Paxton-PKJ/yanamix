@@ -71,7 +71,25 @@ class RealPlayerInteractionSettingsRepositoryTest {
         assertTrue(second.showBufferSpeed)
         assertTrue(second.showSystemTime)
         assertEquals(3.0f, second.longPressSpeedMultiplier)
+        assertEquals(PlayerAutoHideTimeout.Seconds3, second.autoHideTimeout)
         assertEquals(second, RealPlayerInteractionSettingsRepository(store).getConfig())
+    }
+
+    @Test
+    fun autoHideTimeoutRoundTripsAcrossReloadsAndDefaultsForLegacyJson() = runTest {
+        val store = MemorySettingsStore()
+        // Legacy persisted payload without autoHideTimeout must default to Seconds3.
+        store.writeString("player.interaction.config", """{"showLogo":false}""")
+        val repo = RealPlayerInteractionSettingsRepository(store)
+        val legacy = repo.getConfig()
+        assertFalse(legacy.showLogo)
+        assertEquals(PlayerAutoHideTimeout.Seconds3, legacy.autoHideTimeout)
+
+        for (timeout in PlayerAutoHideTimeout.entries) {
+            repo.updateConfig { it.copy(autoHideTimeout = timeout) }
+            val reloaded = RealPlayerInteractionSettingsRepository(store).getConfig()
+            assertEquals(timeout, reloaded.autoHideTimeout)
+        }
     }
 
     @Test
@@ -266,5 +284,30 @@ class RealPlayerInteractionSettingsRepositoryTest {
         assertEquals(37, lowered.desktopVolumePercent)
         assertFalse(lowered.desktopMuted)
         assertEquals(lowered, RealPlayerInteractionSettingsRepository(store).getConfig())
+    }
+
+    @Test
+    fun updatingDesktopVolumeAndMutePreservesAutoHideTimeoutAndViceVersa() = runTest {
+        val store = MemorySettingsStore()
+        val repo = RealPlayerInteractionSettingsRepository(store)
+
+        repo.updateConfig { it.copy(autoHideTimeout = PlayerAutoHideTimeout.Seconds30) }
+        val afterVolumeUpdate = repo.updateConfig {
+            it.copy(desktopVolumePercent = 42, desktopMuted = true)
+        }
+        assertEquals(PlayerAutoHideTimeout.Seconds30, afterVolumeUpdate.autoHideTimeout)
+        assertEquals(42, afterVolumeUpdate.desktopVolumePercent)
+        assertTrue(afterVolumeUpdate.desktopMuted)
+
+        val reloadedAfterVolume = RealPlayerInteractionSettingsRepository(store).getConfig()
+        assertEquals(PlayerAutoHideTimeout.Seconds30, reloadedAfterVolume.autoHideTimeout)
+        assertEquals(42, reloadedAfterVolume.desktopVolumePercent)
+        assertTrue(reloadedAfterVolume.desktopMuted)
+
+        val afterTimeoutUpdate = repo.updateConfig { it.copy(autoHideTimeout = PlayerAutoHideTimeout.Off) }
+        assertEquals(PlayerAutoHideTimeout.Off, afterTimeoutUpdate.autoHideTimeout)
+        assertEquals(42, afterTimeoutUpdate.desktopVolumePercent)
+        assertTrue(afterTimeoutUpdate.desktopMuted)
+        assertEquals(afterTimeoutUpdate, RealPlayerInteractionSettingsRepository(store).getConfig())
     }
 }

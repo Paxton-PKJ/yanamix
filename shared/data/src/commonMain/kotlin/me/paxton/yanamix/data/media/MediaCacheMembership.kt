@@ -160,7 +160,7 @@ internal class MediaCacheMembership(
                             prepared.payload, prepared.receivedAtEpochMs,
                         )
                     }
-                    writes.writeCachedItems(
+                    val removedMediaRoots = writes.writeCachedItems(
                         snapshot.scope,
                         userKey,
                         hydrated.items,
@@ -191,7 +191,7 @@ internal class MediaCacheMembership(
                         lastRefreshEpochMs = clock(),
                     )
                     // 成员替换完成后在同一事务内执行作用域 GC，使刚移出成员表且无其他根引用的条目立即可回收。
-                    writes.runScopeMediaGc(snapshot.scope, timing)
+                    writes.runScopeMediaGc(snapshot.scope, timing, forceImageGc = removedMediaRoots)
                     written = true
                 }
             }

@@ -89,6 +89,35 @@ class RealPlayerInteractionSettingsRepository(
 }
 
 @Serializable
+private enum class PlayerAutoHideTimeoutDto {
+    @SerialName("off")
+    Off,
+
+    @SerialName("3s")
+    Seconds3,
+
+    @SerialName("10s")
+    Seconds10,
+
+    @SerialName("30s")
+    Seconds30,
+}
+
+private fun PlayerAutoHideTimeoutDto.toDomain(): PlayerAutoHideTimeout = when (this) {
+    PlayerAutoHideTimeoutDto.Off -> PlayerAutoHideTimeout.Off
+    PlayerAutoHideTimeoutDto.Seconds3 -> PlayerAutoHideTimeout.Seconds3
+    PlayerAutoHideTimeoutDto.Seconds10 -> PlayerAutoHideTimeout.Seconds10
+    PlayerAutoHideTimeoutDto.Seconds30 -> PlayerAutoHideTimeout.Seconds30
+}
+
+private fun PlayerAutoHideTimeout.toDto(): PlayerAutoHideTimeoutDto = when (this) {
+    PlayerAutoHideTimeout.Off -> PlayerAutoHideTimeoutDto.Off
+    PlayerAutoHideTimeout.Seconds3 -> PlayerAutoHideTimeoutDto.Seconds3
+    PlayerAutoHideTimeout.Seconds10 -> PlayerAutoHideTimeoutDto.Seconds10
+    PlayerAutoHideTimeout.Seconds30 -> PlayerAutoHideTimeoutDto.Seconds30
+}
+
+@Serializable
 private data class PlayerInteractionConfigDto(
     @SerialName("brightnessGestureEnabled") val brightnessGestureEnabled: Boolean = true,
     @SerialName("volumeGestureEnabled") val volumeGestureEnabled: Boolean = true,
@@ -101,6 +130,7 @@ private data class PlayerInteractionConfigDto(
     @SerialName("longPressSpeedEnabled") val longPressSpeedEnabled: Boolean = true,
     @SerialName("longPressSpeedMultiplier") val longPressSpeedMultiplier: Float = 2.0f,
     @SerialName("longPressSlideAdjustEnabled") val longPressSlideAdjustEnabled: Boolean = false,
+    @SerialName("autoHideTimeout") val autoHideTimeout: PlayerAutoHideTimeoutDto = PlayerAutoHideTimeoutDto.Seconds3,
     @SerialName("desktopVolumePercent") val desktopVolumePercent: Int = 100,
     @SerialName("desktopMuted") val desktopMuted: Boolean = false,
 )
@@ -117,6 +147,7 @@ private fun PlayerInteractionConfigDto.toDomain() = PlayerInteractionConfig(
     longPressSpeedEnabled = longPressSpeedEnabled,
     longPressSpeedMultiplier = longPressSpeedMultiplier,
     longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+    autoHideTimeout = autoHideTimeout.toDomain(),
     desktopVolumePercent = desktopVolumePercent.coerceIn(0, 100),
     desktopMuted = desktopMuted,
 )
@@ -133,6 +164,7 @@ private fun PlayerInteractionConfig.toDto() = PlayerInteractionConfigDto(
     longPressSpeedEnabled = longPressSpeedEnabled,
     longPressSpeedMultiplier = longPressSpeedMultiplier,
     longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+    autoHideTimeout = autoHideTimeout.toDto(),
     desktopVolumePercent = desktopVolumePercent.coerceIn(0, 100),
     desktopMuted = desktopMuted,
 )

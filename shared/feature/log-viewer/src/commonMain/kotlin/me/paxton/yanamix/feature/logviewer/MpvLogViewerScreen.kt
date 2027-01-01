@@ -23,8 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,11 +47,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.ui.foundation.component.SeverityBadge
+import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
+import me.paxton.yanamix.ui.foundation.theme.semanticColors
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogEntry
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevel
 import me.paxton.yanamix.ui.strings.AppPlurals
@@ -339,8 +345,10 @@ private fun MpvSessionCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
-                    Box(
-                        modifier = Modifier.size(10.dp).background(node.maxLevel.color, CircleShape),
+                    SeverityBadge(
+                        label = node.maxLevel.label,
+                        icon = node.maxLevel.icon,
+                        color = node.maxLevel.color,
                     )
                     Text(
                         text = node.sessionTitle(),
@@ -437,8 +445,11 @@ private fun MpvModuleCard(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
-                Box(
-                    modifier = Modifier.size(8.dp).background(node.maxLevel.color, CircleShape),
+                SeverityBadge(
+                    label = node.maxLevel.label,
+                    icon = node.maxLevel.icon,
+                    color = node.maxLevel.color,
+                    compact = true,
                 )
                 Text(
                     text = node.prefix,
@@ -481,9 +492,11 @@ private fun MpvLogRow(entry: MpvLogEntry, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.Top,
     ) {
         SubtleLabel(formatTimestamp(entry.timestamp))
-        Box(
-            modifier = Modifier.padding(top = 5.dp).size(6.dp)
-                .background(entry.level.color, CircleShape),
+        SeverityBadge(
+            label = entry.level.label,
+            icon = entry.level.icon,
+            color = entry.level.color,
+            compact = true,
         )
         Text(
             text = entry.line,
@@ -526,12 +539,21 @@ private val MpvLogLevel.label: String
         MpvLogLevel.Fatal -> appStringResource(AppStrings.log_viewer_mpv_level_fatal)
     }
 
-/** 等级配色：与应用日志侧同一套色位口径（详细=中性、警告=橙、错误=error），使两个源的等级点可互读。 */
+private val MpvLogLevel.icon: ImageVector
+    get() = when (this) {
+        MpvLogLevel.Trace, MpvLogLevel.Verbose -> MingCuteIcons.InformationLine
+        MpvLogLevel.Debug -> MingCuteIcons.BugLine
+        MpvLogLevel.Info -> Icons.Default.Info
+        MpvLogLevel.Warn -> Icons.Default.Warning
+        MpvLogLevel.Error, MpvLogLevel.Fatal -> Icons.Default.Error
+    }
+
+/** 等级配色：与应用日志侧同一套语义色 token，满足浅色/深色/AMOLED/动态主题对比度要求。 */
 private val MpvLogLevel.color: Color
     @Composable get() = when (this) {
         MpvLogLevel.Trace, MpvLogLevel.Debug -> MaterialTheme.colorScheme.onSurfaceVariant
         MpvLogLevel.Verbose -> MaterialTheme.colorScheme.onSurfaceVariant
-        MpvLogLevel.Info -> MaterialTheme.colorScheme.tertiary
-        MpvLogLevel.Warn -> Color(0xFFFFA726) // Orange，与应用日志的 Warning 同值
-        MpvLogLevel.Error, MpvLogLevel.Fatal -> MaterialTheme.colorScheme.error
+        MpvLogLevel.Info -> MaterialTheme.colorScheme.semanticColors.info
+        MpvLogLevel.Warn -> MaterialTheme.colorScheme.semanticColors.warning
+        MpvLogLevel.Error, MpvLogLevel.Fatal -> MaterialTheme.colorScheme.semanticColors.error
     }

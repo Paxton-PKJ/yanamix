@@ -471,6 +471,12 @@
     <string name="icon_pack_imported">Imported icon pack: %1$s</string>
     <string name="icon_pack_updated">Updated icon pack: %1$s</string>
     <string name="icon_pack_updated_all">Updated all icon packs</string>
+    <string name="interaction_auto_hide_timeout_10s">10 seconds</string>
+    <string name="interaction_auto_hide_timeout_30s">30 seconds</string>
+    <string name="interaction_auto_hide_timeout_3s">3 seconds</string>
+    <string name="interaction_auto_hide_timeout_off">Off</string>
+    <string name="interaction_auto_hide_timeout_summary">Time before playback controls hide during playback</string>
+    <string name="interaction_auto_hide_timeout_title">Controls auto-hide</string>
     <string name="interaction_battery_summary">Show battery percentage in the top bar</string>
     <string name="interaction_battery_title">Battery level</string>
     <string name="interaction_brightness_gesture_summary">Swipe up/down on the left half to adjust brightness</string>
@@ -677,6 +683,9 @@
     <string name="player_danmaku_rematch">Re-match</string>
     <string name="player_danmaku_reset">Reset</string>
     <string name="player_danmaku_search_label">Search anime</string>
+    <string name="player_danmaku_high_contrast_summary">Add a dark pill backdrop and enforce minimum outline and opacity</string>
+    <string name="player_danmaku_high_contrast_title">High-contrast backdrop</string>
+    <string name="player_danmaku_low_readability_warning">Low opacity or thin stroke may make danmaku hard to read over bright scenes. Enable high-contrast backdrop or raise values.</string>
     <string name="player_danmaku_search_prompt">Enter a title to start searching</string>
     <string name="player_danmaku_searching">Searching…</string>
     <string name="player_danmaku_settings_title">Danmaku settings</string>

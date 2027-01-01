@@ -22,4 +22,20 @@ data class DanmakuConfig(
     val fontId: String? = null,
     // 粗体开关。开启时 TextStyle.fontWeight = Bold（单 face 字体由 Skia 合成伪粗），否则 Normal。即时生效。
     val bold: Boolean = false,
-)
+    // 高对比度底板模式：为每条弹幕绘制深色半透明胶囊底板并保证最小不透明度与描边宽度，在亮视频画面下满足 WCAG 2.2 AA 可读性。
+    val highContrastBackdrop: Boolean = false,
+) {
+    /**
+     * 当高对比度模式关闭且不透明度或描边低于可读下限时返回 true，供控制面板提示用户。
+     */
+    fun isLowReadability(): Boolean =
+        !highContrastBackdrop &&
+            (opacity < MIN_READABLE_DANMAKU_OPACITY || strokeWidth < MIN_READABLE_DANMAKU_STROKE_WIDTH)
+
+    companion object {
+        const val MIN_READABLE_DANMAKU_OPACITY: Float = 0.65f
+        const val MIN_READABLE_DANMAKU_STROKE_WIDTH: Float = 1.5f
+        const val HIGH_CONTRAST_MIN_OPACITY: Float = 0.85f
+        const val HIGH_CONTRAST_MIN_STROKE_WIDTH: Float = 2.0f
+    }
+}
