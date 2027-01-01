@@ -134,7 +134,7 @@ class StatusLiveRegionDesktopTest {
     }
 
     @Test
-    fun loadingEmptyAndErrorStatesExposePoliteLiveRegionsAndExcludeDecorativeBang() {
+    fun loadingEmptyUsePoliteAndErrorStateUsesAssertiveLiveRegionAndExcludesDecorativeBang() {
         var mode by mutableStateOf("loading")
 
         composeRule.setContent {
@@ -158,7 +158,7 @@ class StatusLiveRegionDesktopTest {
         mode = "error"
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Network timeout")
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
+            .assert(hasLiveRegion(LiveRegionMode.Assertive))
         // Decorative "!" must be excluded from accessibility semantics.
         assertTrue(composeRule.onAllNodesWithText("!", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
