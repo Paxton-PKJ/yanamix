@@ -9,23 +9,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
+import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 
 /**
  * 推荐轮播页码跨「离开媒体库再回来」的保留回归测试。
@@ -118,6 +134,240 @@ class LibraryRecommendationPageRestoreDesktopTest {
         assertEquals(listOf(1), reportedIndexes, "返回媒体库应仍停在离开时那页，而不是回到第 1 页")
         // 界面真实呈现的也必须是原来那页，而非仅回调数值对上。
         onNodeWithContentDescription(items[1].title).assertExists()
+    }
+
+    @Test
+    fun touchModeExposesArrowButtonsAndClickableDotsWithoutDragging() = runComposeUiTest {
+        val reportedIndexes = mutableListOf<Int>()
+
+        setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalInputMode provides InputMode.Touch) {
+                    LibraryScreen(
+                        state = LibraryUiState.Content(
+                            latestItems = items,
+                            watchHistoryItems = emptyList(),
+                            sections = emptyList(),
+                        ),
+                        server = server,
+                        categories = emptyList(),
+                        onRetry = {},
+                        onRefresh = {},
+                        onMediaClick = {},
+                        onWatchHistoryClick = { _, _ -> },
+                        onLibraryClick = {},
+                        onCategoryVisibleChange = { _, _ -> },
+                        onCategoryReorder = {},
+                        frostedPageBackgroundEnabled = false,
+                        onCurrentIndexChanged = { reportedIndexes += it },
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        assertEquals(0, reportedIndexes.last())
+
+        // Touch mode mounts both arrows and allows single-pointer navigation.
+        onNodeWithContentDescription("下一页").assertExists().performClick()
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
+        onNodeWithContentDescription(items[1].title).assertExists()
+
+        onNodeWithContentDescription("上一页").assertExists().performClick()
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 0 }
+        onNodeWithContentDescription(items[0].title).assertExists()
+
+        // Touch mode also enables single-pointer dot jump.
+        onNodeWithContentDescription("跳到第3页").assertExists().performClick()
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 2 }
+        onNodeWithContentDescription(items[2].title).assertExists()
+    }
+
+    @Test
+    fun pointerModeKeepsArrowsMountedWithoutHoverAndSupportsKeyboardNavigation() = runComposeUiTest {
+        val reportedIndexes = mutableListOf<Int>()
+
+        setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalInputMode provides InputMode.Pointer) {
+                    LibraryScreen(
+                        state = LibraryUiState.Content(
+                            latestItems = items,
+                            watchHistoryItems = emptyList(),
+                            sections = emptyList(),
+                        ),
+                        server = server,
+                        categories = emptyList(),
+                        onRetry = {},
+                        onRefresh = {},
+                        onMediaClick = {},
+                        onWatchHistoryClick = { _, _ -> },
+                        onLibraryClick = {},
+                        onCategoryVisibleChange = { _, _ -> },
+                        onCategoryReorder = {},
+                        frostedPageBackgroundEnabled = false,
+                        onCurrentIndexChanged = { reportedIndexes += it },
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        assertEquals(0, reportedIndexes.last())
+
+        // Both arrow buttons stay mounted in Pointer mode even without hover.
+        onNodeWithContentDescription("下一页").assertExists().performClick()
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
+
+        // Focusing a control inside the carousel enables Left/Right keyboard slide switching.
+        onNodeWithContentDescription("跳到第2页").requestFocus()
+        waitForIdle()
+        onNodeWithContentDescription("跳到第2页").performKeyInput {
+            pressKey(Key.DirectionRight)
+        }
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 2 }
+        onNodeWithContentDescription(items[2].title).assertExists()
+
+        onNodeWithContentDescription("跳到第3页").requestFocus()
+        waitForIdle()
+        onNodeWithContentDescription("跳到第3页").performKeyInput {
+            pressKey(Key.DirectionLeft)
+        }
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
+        onNodeWithContentDescription(items[1].title).assertExists()
+    }
+
+    @Test
+    fun pagerIndicatorDotsExpose24dpTargetsAndTabSelectionSemantics() = runComposeUiTest {
+        val reportedIndexes = mutableListOf<Int>()
+
+        setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalInputMode provides InputMode.Touch) {
+                    LibraryScreen(
+                        state = LibraryUiState.Content(
+                            latestItems = items,
+                            watchHistoryItems = emptyList(),
+                            sections = emptyList(),
+                        ),
+                        server = server,
+                        categories = emptyList(),
+                        onRetry = {},
+                        onRefresh = {},
+                        onMediaClick = {},
+                        onWatchHistoryClick = { _, _ -> },
+                        onLibraryClick = {},
+                        onCategoryVisibleChange = { _, _ -> },
+                        onCategoryReorder = {},
+                        frostedPageBackgroundEnabled = false,
+                        onCurrentIndexChanged = { reportedIndexes += it },
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+
+        // Indicator Row exposes selectableGroup semantics.
+        onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertExists()
+
+        val dot1 = onNodeWithContentDescription("跳到第1页")
+        val dot2 = onNodeWithContentDescription("跳到第2页")
+        val dot3 = onNodeWithContentDescription("跳到第3页")
+
+        // All dots expose Role.Tab, >= 24dp target size, and accurate selected state.
+        listOf(dot1, dot2, dot3).forEach { dot ->
+            dot.assert(hasRole(Role.Tab))
+            val bounds = dot.getUnclippedBoundsInRoot()
+            assertTrue(bounds.width >= 24.dp, "Expected dot width >= 24.dp, got ${bounds.width}")
+            assertTrue(bounds.height >= 24.dp, "Expected dot height >= 24.dp, got ${bounds.height}")
+        }
+        dot1.assertIsSelected()
+        dot2.assertIsNotSelected()
+        dot3.assertIsNotSelected()
+
+        dot2.performClick()
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
+
+        dot1.assertIsNotSelected()
+        dot2.assertIsSelected()
+        dot3.assertIsNotSelected()
+    }
+
+    @Test
+    fun singleItemHidesCarouselArrowsAndIndicatorDots() = runComposeUiTest {
+        setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalInputMode provides InputMode.Touch) {
+                    LibraryScreen(
+                        state = LibraryUiState.Content(
+                            latestItems = listOf(items.first()),
+                            watchHistoryItems = emptyList(),
+                            sections = emptyList(),
+                        ),
+                        server = server,
+                        categories = emptyList(),
+                        onRetry = {},
+                        onRefresh = {},
+                        onMediaClick = {},
+                        onWatchHistoryClick = { _, _ -> },
+                        onLibraryClick = {},
+                        onCategoryVisibleChange = { _, _ -> },
+                        onCategoryReorder = {},
+                        frostedPageBackgroundEnabled = false,
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithContentDescription("上一页").assertDoesNotExist()
+        onNodeWithContentDescription("下一页").assertDoesNotExist()
+        onNodeWithContentDescription("跳到第1页").assertDoesNotExist()
+    }
+
+    @Test
+    fun carouselArrowDescriptionsFollowDisplayLanguage() = runComposeUiTest {
+        var language by mutableStateOf(AppDisplayLanguage.SimplifiedChinese)
+
+        setContent {
+            MaterialTheme {
+                ProvideAppDisplayLanguage(language = language) {
+                    CompositionLocalProvider(LocalInputMode provides InputMode.Touch) {
+                        LibraryScreen(
+                            state = LibraryUiState.Content(
+                                latestItems = items,
+                                watchHistoryItems = emptyList(),
+                                sections = emptyList(),
+                            ),
+                            server = server,
+                            categories = emptyList(),
+                            onRetry = {},
+                            onRefresh = {},
+                            onMediaClick = {},
+                            onWatchHistoryClick = { _, _ -> },
+                            onLibraryClick = {},
+                            onCategoryVisibleChange = { _, _ -> },
+                            onCategoryReorder = {},
+                            frostedPageBackgroundEnabled = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithContentDescription("上一页").assertExists()
+        onNodeWithContentDescription("下一页").assertExists()
+
+        runOnIdle { language = AppDisplayLanguage.English }
+        waitForIdle()
+        onNodeWithContentDescription("Previous page").assertExists()
+        onNodeWithContentDescription("Next page").assertExists()
+    }
+
+    private fun hasRole(role: Role) = SemanticsMatcher("role is $role") { node ->
+        node.config.getOrNull(SemanticsProperties.Role) == role
     }
 
     /** 圆点的可访问标签写在 `clickable(onClickLabel = ...)` 上，不是 contentDescription，故自建匹配器。 */
