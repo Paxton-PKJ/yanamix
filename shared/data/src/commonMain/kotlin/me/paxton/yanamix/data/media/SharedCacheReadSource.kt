@@ -1,7 +1,10 @@
 package me.paxton.yanamix.data.media
 
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -25,7 +28,9 @@ import me.paxton.yanamix.data.cache.CacheRead
  * See docs/development/data/request-cache-lifecycle.md and
  * docs/adr/da85104f-8f80-4d5f-85b3-e6017bc7214d-shared-cache-read-lifecycle.md.
  */
-internal class SharedCacheReadSource<K, T> {
+internal class SharedCacheReadSource<K, T>(
+    private val parentScope: CoroutineScope? = null,
+) {
     private val mutex = Mutex()
     private val entries = mutableMapOf<K, Entry<T>>()
 
@@ -85,17 +90,24 @@ internal class SharedCacheReadSource<K, T> {
                     return entry
                 }
                 // Active participants jointly own this Job, independently of the first caller.
-                val owner = Job()
+                val parentContext = parentScope?.coroutineContext
+                val owner = Job(parentContext?.get(Job))
                 val updates = MutableSharedFlow<Update<T>>(replay = 1)
-                val upstream = CoroutineScope(context.minusKey(Job) + owner).launch(start = CoroutineStart.LAZY) {
-                    try {
-                        source().collect { updates.emit(Update.Value(it)) }
-                        updates.emit(Update.Completed)
-                    } catch (error: Throwable) {
-                        if (!currentCoroutineContext().isActive) throw error
-                        updates.emit(Update.Failed(error))
+                val fallbackExceptionHandler =
+                    parentContext?.get(CoroutineExceptionHandler) ?: EmptyCoroutineContext
+                val upstream = CoroutineScope(fallbackExceptionHandler + context.minusKey(Job) + owner)
+                    .launch(start = CoroutineStart.LAZY) {
+                        try {
+                            source().collect { updates.emit(Update.Value(it)) }
+                            updates.emit(Update.Completed)
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (error: Throwable) {
+                            if (currentCoroutineContext().isActive) {
+                                updates.emit(Update.Failed(error))
+                            }
+                        }
                     }
-                }
                 return Entry(owner, upstream, updates).also { entries[key] = it }
             }
             retired.await()

@@ -5,8 +5,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
@@ -197,5 +201,117 @@ class SharedCacheReadSourceTest {
         val values = mutableListOf<CacheRead<Int>>()
         reads.observe("key") { flow { emit(CacheRead.Hit(2, 100L)) } }.collect { values += it }
         assertEquals<List<CacheRead<Int>>>(listOf(CacheRead.Hit(2, 100L)), values)
+    }
+
+    @Test
+    fun upstreamFailureWithParentScope_isContainedWithoutUncaughtExceptionOrLeakedParentJob() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val parentScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+        val reads = SharedCacheReadSource<String, Int>(parentScope = parentScope)
+        val failure = IllegalStateException("contained read failure")
+        val failures = mutableListOf<Throwable>()
+
+        val job = backgroundScope.launch {
+            reads.observe("key") {
+                flow<CacheRead<Int>> {
+                    emit(CacheRead.Hit(1, 100L))
+                    throw failure
+                }
+            }.catch { failures += it }.collect()
+        }
+        testScheduler.runCurrent()
+        job.join()
+
+        assertEquals(1, failures.size)
+        assertSame(failure, failures.single())
+        assertTrue(uncaught.isEmpty(), "active upstream failure must be delivered via Update.Failed without escaping")
+        assertTrue(parentJob.children.toList().isEmpty(), "retired entry must detach owner Job from parentScope")
+        parentJob.cancelAndJoin()
+        assertTrue(uncaught.isEmpty())
+    }
+
+    @Test
+    fun concurrentLastParticipantCancellationWithUpstreamFailure_doesNotEscapeToExceptionHandler() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val parentScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+        val reads = SharedCacheReadSource<String, Int>(parentScope = parentScope)
+        val started = CompletableDeferred<Unit>()
+
+        val observer = backgroundScope.launch {
+            reads.observe("key") {
+                flow<CacheRead<Int>> {
+                    try {
+                        emit(CacheRead.Hit(1, 100L))
+                        started.complete(Unit)
+                        CompletableDeferred<Unit>().await()
+                    } finally {
+                        throw IllegalStateException("upstream failed while owner was cancelling")
+                    }
+                }
+            }.collect()
+        }
+        testScheduler.runCurrent()
+        started.await()
+
+        observer.cancelAndJoin()
+        testScheduler.runCurrent()
+
+        assertTrue(uncaught.isEmpty(), "non-cancellation failure while inactive must not escape to CoroutineExceptionHandler")
+        assertTrue(parentJob.children.toList().isEmpty(), "retired entry must not leave child jobs on parentScope")
+
+        val values = mutableListOf<CacheRead<Int>>()
+        reads.observe("key") { flow { emit(CacheRead.Hit(2, 100L)) } }.collect { values += it }
+        assertEquals<List<CacheRead<Int>>>(listOf(CacheRead.Hit(2, 100L)), values)
+
+        parentJob.cancelAndJoin()
+        assertTrue(uncaught.isEmpty())
+    }
+
+    @Test
+    fun parentScopeShutdown_cancelsAndJoinsActiveUpstreamWhilePreservingCallerDispatcher() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val parentScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+        val reads = SharedCacheReadSource<String, Int>(parentScope = parentScope)
+        val closing = CompletableDeferred<Unit>()
+        val releaseClose = CompletableDeferred<Unit>()
+        val received = mutableListOf<CacheRead<Int>>()
+
+        val observer = backgroundScope.launch {
+            reads.observe("key") {
+                flow {
+                    try {
+                        emit(CacheRead.Hit(42, 100L))
+                        CompletableDeferred<Unit>().await()
+                    } finally {
+                        withContext(NonCancellable) {
+                            closing.complete(Unit)
+                            releaseClose.await()
+                        }
+                    }
+                }
+            }.collect { received += it }
+        }
+        testScheduler.runCurrent()
+        assertEquals<List<CacheRead<Int>>>(
+            listOf(CacheRead.Hit(42, 100L)),
+            received,
+            "upstream must run on caller TestDispatcher rather than drifting to parentScope's Dispatchers.IO",
+        )
+
+        val shutdown = launch { parentJob.cancelAndJoin() }
+        testScheduler.runCurrent()
+        closing.await()
+        assertTrue(!shutdown.isCompleted, "parentScope cancelAndJoin must wait for upstream cleanup to finish")
+
+        releaseClose.complete(Unit)
+        shutdown.join()
+        observer.cancelAndJoin()
+        assertTrue(uncaught.isEmpty(), "parentScope shutdown must not trigger CoroutineExceptionHandler")
     }
 }
