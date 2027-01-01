@@ -136,12 +136,12 @@ class PendingOperationStore(
     override val stateChanges: SharedFlow<Unit> = stateChangeFlow.asSharedFlow()
 
     /**
-     * P5p.5b（ADR-0069 §4.5 v1.34）：集摘要派生钩子。`writeCachedItems` 等条目写入路径在
+     * 详情摘要派生钩子（支持 Self / Season / Episode）。`writeCachedItems` 等条目写入路径在
      * 仓储层（CachingMediaRepository），store 无法自达，故由仓储构造时注册；钩子在
      * [enqueue] 的事务内调用，与成员插入同事务。null（替身/未注册）时 Miss 直接
      * MissingSummary，与 P5p.1 行为一致。
      */
-    internal var episodeSummaryMaterializer: ((CacheScope, MediaId) -> Boolean)? = null
+    internal var detailSummaryMaterializer: ((CacheScope, MediaId) -> Boolean)? = null
 
     suspend fun enqueue(
         input: PendingOperationInput,
@@ -415,7 +415,7 @@ class PendingOperationStore(
             admission = membershipStore.admitLocalMember(
                 CacheScope(ServerId(input.serverId), UserId(input.userId)),
                 MediaId(input.entityId),
-                episodeSummaryMaterializer,
+                detailSummaryMaterializer,
             )
             afterCommit {
                 prunedFailedIds.forEach(::markTerminatedStopRowInactiveLocked)

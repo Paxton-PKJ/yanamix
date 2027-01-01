@@ -46,16 +46,16 @@ class MediaMembershipStore(
      * `MissingLibrary`/`CorruptSeriesContext`/`AmbiguousLibrary` 三种失败与
      * `cachedSeriesLibraryId` 归属回退（P5k 方案 A）随库维度一并删除。
      *
-     * P5p.5b（ADR-0069 §4.5 v1.34）：`Miss` 分支在 [materializeEpisodeSummary] 钩子非空时先
-     * 尝试**从已缓存剧集详情派生集摘要**（服务器给过的数据，非伪造）——派生成功即入成员表并
-     * 返回 [LocalMembershipAdmission.AddedFromSeriesDetail]；钩子为空（替身/未注册）或派生
-     * 不到任何详情时保持 [LocalMembershipAdmission.MissingSummary]。钩子在调用方
-     * （`PendingOperationStore.enqueue`）的同一事务内执行。
+     * P5p.5b（ADR-0069 §4.5 v1.34）：`Miss` 分支在 [materializeDetailSummary] 钩子非空时先
+     * 尝试**从已缓存详情（Self / Season / Episode）派生摘要**（服务器给过的数据，非伪造）——
+     * 派生成功即入成员表并返回 [LocalMembershipAdmission.AddedFromSeriesDetail]；钩子为空
+     * （替身/未注册）或派生不到任何有效详情时保持 [LocalMembershipAdmission.MissingSummary]。
+     * 钩子在调用方（`PendingOperationStore.enqueue`）的同一事务内执行。
      */
     internal fun admitLocalMember(
         scope: CacheScope,
         mediaId: MediaId,
-        materializeEpisodeSummary: ((CacheScope, MediaId) -> Boolean)? = null,
+        materializeDetailSummary: ((CacheScope, MediaId) -> Boolean)? = null,
     ): LocalMembershipAdmission =
         when (val read = cache.readMediaSummary(scope, mediaId)) {
             is CacheRead.Hit -> {
@@ -65,7 +65,7 @@ class MediaMembershipStore(
                 LocalMembershipAdmission.Added
             }
             CacheRead.Miss -> {
-                if (materializeEpisodeSummary != null && materializeEpisodeSummary(scope, mediaId)) {
+                if (materializeDetailSummary != null && materializeDetailSummary(scope, mediaId)) {
                     cache.cachedMediaLibraryMembershipQueries.insertOrReplaceLocal(
                         scope.serverId.value, scope.userId.value, mediaId.value,
                     )

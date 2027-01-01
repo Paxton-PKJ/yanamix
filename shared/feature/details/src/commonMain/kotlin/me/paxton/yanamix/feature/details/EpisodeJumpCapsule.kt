@@ -443,7 +443,8 @@ private fun EpisodeJumpPopupContent(
     val capsuleWidth = with(density) {
         if (capsuleSize.width > 0) capsuleSize.width.toDp() else minCapsuleWidth
     }
-    val pickerHeight = EpisodeJumpItemHeight * EpisodeJumpVisibleCount
+    val itemHeight = episodeJumpScaledItemHeight()
+    val pickerHeight = itemHeight * EpisodeJumpVisibleCount
     val gap = spacingS
     Box(
         modifier = Modifier
@@ -513,6 +514,7 @@ private fun EpisodeJumpPopupContent(
                     selectedIndex = selectedIndex,
                     onConfirmEpisode = onSelectEpisode,
                     strings = strings,
+                    itemHeight = itemHeight,
                 )
             }
         }
@@ -525,6 +527,7 @@ private fun EpisodeJumpPicker(
     selectedIndex: Int,
     onConfirmEpisode: (EpisodeSummary) -> Unit,
     strings: EpisodeJumpStrings,
+    itemHeight: Dp = episodeJumpScaledItemHeight(),
 ) {
     val safeIndex = selectedIndex.coerceIn(0, episodes.lastIndex)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeIndex)
@@ -546,10 +549,10 @@ private fun EpisodeJumpPicker(
         listState.animateScrollToItem(safeIndex)
     }
 
-    val edgePadding = EpisodeJumpItemHeight * (EpisodeJumpVisibleCount / 2)
+    val edgePadding = itemHeight * (EpisodeJumpVisibleCount / 2)
     Surface(
         modifier = Modifier
-            .size(width = EpisodeJumpPickerWidth, height = EpisodeJumpItemHeight * EpisodeJumpVisibleCount)
+            .size(width = EpisodeJumpPickerWidth, height = itemHeight * EpisodeJumpVisibleCount)
             .testTag(EpisodeJumpTags.Picker)
             .semantics { contentDescription = strings.picker },
         shape = shape,
@@ -562,9 +565,10 @@ private fun EpisodeJumpPicker(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth()
-                    .height(EpisodeJumpItemHeight)
+                    .height(itemHeight)
                     .clip(RoundedCornerShape(cornerRadiusS))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = EpisodeJumpHighlightAlpha)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = EpisodeJumpHighlightAlpha))
+                    .testTag(EpisodeJumpTags.Highlight),
             )
             LazyColumn(
                 state = listState,
@@ -581,7 +585,7 @@ private fun EpisodeJumpPicker(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(EpisodeJumpItemHeight)
+                            .height(itemHeight)
                             .clickable { onConfirmEpisode(episode) }
                             .padding(horizontal = spacingS)
                             .testTag(EpisodeJumpTags.item(number))
@@ -696,14 +700,30 @@ internal object EpisodeJumpTags {
     const val OverlayMiddle = "episode-jump-overlay-middle"
     const val OverlayLast = "episode-jump-overlay-last"
     const val Picker = "episode-jump-picker"
+    const val Highlight = "episode-jump-highlight"
     const val Input = "episode-jump-input"
     fun item(number: Int): String = "episode-jump-item-$number"
 }
 
 private val EpisodeJumpMiddleMinWidth = 28.dp
 private val EpisodeJumpDividerWidth = 1.dp
-private val EpisodeJumpItemHeight = 36.dp
+internal val EpisodeJumpItemHeight = 36.dp
+private val EpisodeJumpItemVerticalPadding = 12.dp
 private val EpisodeJumpPickerWidth = 240.dp
+
+@Composable
+internal fun episodeJumpScaledItemHeight(): Dp {
+    val density = LocalDensity.current
+    val titleSmallLineHeight = MaterialTheme.typography.titleSmall.lineHeight
+    val bodyMediumLineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+    val maxLineHeightDp = with(density) {
+        maxOf(
+            if (titleSmallLineHeight.isSp) titleSmallLineHeight.toDp() else 0.dp,
+            if (bodyMediumLineHeight.isSp) bodyMediumLineHeight.toDp() else 0.dp,
+        )
+    }
+    return maxOf(EpisodeJumpItemHeight, maxLineHeightDp + EpisodeJumpItemVerticalPadding)
+}
 private const val EpisodeJumpHighlightAlpha = 0.16f
 private const val EpisodeJumpPopupEnterMillis = 220
 private const val EpisodeJumpPopupExitMillis = 180
