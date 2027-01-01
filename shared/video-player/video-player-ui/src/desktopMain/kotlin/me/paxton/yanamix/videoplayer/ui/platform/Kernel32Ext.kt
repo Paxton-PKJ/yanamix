@@ -12,7 +12,9 @@ internal interface Kernel32Ext : StdCallLibrary {
     fun SetThreadExecutionState(esFlags: Int): Int
 
     companion object {
-        val INSTANCE: Kernel32Ext = Native.load("kernel32", Kernel32Ext::class.java)
+        val INSTANCE: Kernel32Ext by lazy {
+            Native.load("kernel32", Kernel32Ext::class.java)
+        }
 
         const val ES_CONTINUOUS = -0x80000000 // 0x80000000 as signed int
         const val ES_SYSTEM_REQUIRED = 0x00000001

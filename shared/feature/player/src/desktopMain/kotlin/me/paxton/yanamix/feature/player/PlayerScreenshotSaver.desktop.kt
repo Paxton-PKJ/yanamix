@@ -55,7 +55,7 @@ internal const val SCREENSHOT_APP_FOLDER_NAME = "Yanamix"
  * 清单记 VM 级 `Error` 不在这里吞。
  */
 internal class DesktopPlayerScreenshotSaver(
-    private val resolvePicturesDirectory: () -> File = ::windowsPicturesDirectory,
+    private val resolvePicturesDirectory: () -> File = ::desktopPicturesDirectory,
 ) : PlayerScreenshotSaver {
     override suspend fun save(
         screenshot: PlayerScreenshot,
@@ -73,9 +73,22 @@ internal class DesktopPlayerScreenshotSaver(
         } catch (error: Exception) {
             // 目录解析（JNA Win32Exception 等）或建目录失败：局部失败，原因原样带回给用户提示，不写任何文件。
             return PlayerScreenshotSaveResult.Failure(error)
+        } catch (error: LinkageError) {
+            // native 查找失败（如 UnsatisfiedLinkError）：转为局部失败，不让原生绑定错误击穿播放页。
+            return PlayerScreenshotSaveResult.Failure(error)
         }
         return writeScreenshotAtomically(screenshot, target)
     }
+}
+
+internal fun desktopPicturesDirectory(
+    osName: String = System.getProperty("os.name").orEmpty(),
+    windowsResolver: () -> File = ::windowsPicturesDirectory,
+    linuxResolver: () -> File = ::linuxPicturesDirectory,
+): File = if ("windows" in osName.lowercase()) {
+    windowsResolver()
+} else {
+    linuxResolver()
 }
 
 /**
@@ -86,6 +99,58 @@ internal class DesktopPlayerScreenshotSaver(
  */
 internal fun windowsPicturesDirectory(): File =
     File(Shell32Util.getKnownFolderPath(KnownFolders.FOLDERID_Pictures))
+
+/**
+ * Linux「图片」目录解析顺序：
+ * 1. 环境变量 `XDG_PICTURES_DIR`；
+ * 2. `${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs` 中的 `XDG_PICTURES_DIR=...`；
+ * 3. 回退到 `<user.home>/Pictures`。
+ */
+internal fun linuxPicturesDirectory(
+    env: Map<String, String> = System.getenv(),
+    userHome: String = System.getProperty("user.home").orEmpty(),
+    userDirsFile: File? = null,
+): File {
+    val homeDir = userHome.ifBlank { env["HOME"].orEmpty() }
+    env["XDG_PICTURES_DIR"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        expandLinuxHomePrefix(raw, homeDir)?.let { return it }
+    }
+    val resolvedUserDirsFile = userDirsFile ?: run {
+        val configHome = env["XDG_CONFIG_HOME"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (homeDir.isNotEmpty()) File(homeDir, ".config").path else null
+        configHome?.let { File(it, "user-dirs.dirs") }
+    }
+    parseXdgPicturesDirFromUserDirs(resolvedUserDirsFile, homeDir)?.let { return it }
+    check(homeDir.isNotBlank()) { "Cannot resolve Linux Pictures directory: user.home and HOME are blank." }
+    return File(homeDir, "Pictures")
+}
+
+private fun parseXdgPicturesDirFromUserDirs(userDirsFile: File?, homeDir: String): File? {
+    if (userDirsFile == null || !userDirsFile.isFile || !userDirsFile.canRead()) return null
+    val lines = runCatching { userDirsFile.readLines() }.getOrNull() ?: return null
+    for (rawLine in lines) {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) continue
+        if (!line.startsWith("XDG_PICTURES_DIR=")) continue
+        val rawValue = line.removePrefix("XDG_PICTURES_DIR=").trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .trim()
+        expandLinuxHomePrefix(rawValue, homeDir)?.let { return it }
+    }
+    return null
+}
+
+private fun expandLinuxHomePrefix(rawPath: String, homeDir: String): File? {
+    if (rawPath.isBlank()) return null
+    val expanded = when {
+        rawPath == "\$HOME" || rawPath == "~" -> homeDir
+        rawPath.startsWith("\$HOME/") -> homeDir.trimEnd('/') + rawPath.removePrefix("\$HOME")
+        rawPath.startsWith("~/") -> homeDir.trimEnd('/') + rawPath.removePrefix("~")
+        else -> rawPath
+    }
+    return expanded.takeIf { it.isNotBlank() }?.let(::File)
+}
 
 private const val SCREENSHOT_TEMP_PREFIX = "yanamix-screenshot-"
 private const val SCREENSHOT_TEMP_SUFFIX = ".tmp"

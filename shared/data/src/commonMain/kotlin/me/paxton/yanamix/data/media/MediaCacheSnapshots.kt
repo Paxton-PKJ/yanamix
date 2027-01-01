@@ -48,6 +48,7 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.GenreQuery
@@ -1065,7 +1066,7 @@ internal class MediaCacheSnapshots(
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
-    private fun applyEffectiveUserStates(
+    internal fun applyEffectiveUserStates(
         scope: CacheScope,
         detail: MediaDetail,
         userStates: Map<String, CachedMediaUserState>,
@@ -1080,20 +1081,26 @@ internal class MediaCacheSnapshots(
                 isFavorite = row.is_favorite?.let { it != 0L } ?: episode.isFavorite,
             )
         }
+        val episodesBySeasonNumber = if (detail.seasons.isEmpty()) {
+            emptyMap()
+        } else {
+            buildMap<Int, MutableList<EpisodeSummary>> {
+                for (episode in overlaidEpisodes) {
+                    val number = episode.seasonNumber ?: continue
+                    getOrPut(number) { mutableListOf() }.add(episode)
+                }
+            }
+        }
         val overlaidSeasons = detail.seasons.map { season ->
             val row = userStates[season.id.value]
             val seasonEpisodes = season.seasonNumber?.let { number ->
-                overlaidEpisodes.filter { it.seasonNumber == number }
+                episodesBySeasonNumber[number].orEmpty()
             }
-            val hasCompleteEpisodeStates = season.episodeCount != null && seasonEpisodes != null &&
-                seasonEpisodes.size == season.episodeCount &&
-                seasonEpisodes.map { it.id }.distinct().size == season.episodeCount &&
-                seasonEpisodes.all { it.watchedState != null }
-            val unplayedItemCount = if (hasCompleteEpisodeStates) {
-                requireNotNull(seasonEpisodes).count { it.watchedState?.status != WatchStatus.Watched }
-            } else {
-                row?.unplayed_item_count?.toInt() ?: season.unplayedItemCount
-            }
+            val unplayedItemCount = computeSeasonUnplayedItemCount(
+                episodeCount = season.episodeCount,
+                seasonEpisodes = seasonEpisodes,
+                fallbackUnplayedItemCount = row?.unplayed_item_count?.toInt() ?: season.unplayedItemCount,
+            )
             season.copy(
                 watchedState = row?.overlayWatchedState(scope, season.watchedState) ?: season.watchedState,
                 isFavorite = row?.is_favorite?.let { it != 0L } ?: season.isFavorite,
@@ -1106,6 +1113,27 @@ internal class MediaCacheSnapshots(
             seasons = overlaidSeasons,
             episodes = overlaidEpisodes,
         )
+    }
+
+    private fun computeSeasonUnplayedItemCount(
+        episodeCount: Int?,
+        seasonEpisodes: List<EpisodeSummary>?,
+        fallbackUnplayedItemCount: Int?,
+    ): Int? {
+        if (episodeCount == null || seasonEpisodes == null || seasonEpisodes.size != episodeCount) {
+            return fallbackUnplayedItemCount
+        }
+        if (episodeCount == 0) return 0
+        val seenIds = HashSet<MediaId>(episodeCount)
+        var unplayed = 0
+        for (episode in seasonEpisodes) {
+            val watchedState = episode.watchedState ?: return fallbackUnplayedItemCount
+            if (!seenIds.add(episode.id)) return fallbackUnplayedItemCount
+            if (watchedState.status != WatchStatus.Watched) {
+                unplayed++
+            }
+        }
+        return unplayed
     }
 
     internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {

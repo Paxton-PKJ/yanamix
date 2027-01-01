@@ -22,17 +22,25 @@ import kotlin.math.pow
  * 无副作用、可单测。调用方（app-shell 全局解析、场景覆盖）负责收集输入流并调用此函数。
  * 见 ADR-0031 v1.1 §3.3。
  */
+/**
+ * 解析当前生效的深浅主题极性：Light/Dark 显式覆盖，Auto 跟随系统。
+ */
+fun resolveIsDarkTheme(
+    mode: ThemeMode,
+    systemInDark: Boolean,
+): Boolean = when (mode) {
+    ThemeMode.Light -> false
+    ThemeMode.Dark -> true
+    ThemeMode.Auto -> systemInDark
+}
+
 fun resolveColorScheme(
     mode: ThemeMode,
     systemInDark: Boolean,
     seed: Color?,
     amoled: Boolean,
 ): ColorScheme {
-    val isDark = when (mode) {
-        ThemeMode.Light -> false
-        ThemeMode.Dark -> true
-        ThemeMode.Auto -> systemInDark
-    }
+    val isDark = resolveIsDarkTheme(mode = mode, systemInDark = systemInDark)
 
     // 种子色存在 → 经 material-color-utilities 生成 tonal 色板覆盖基础方案；
     // 种子色为 null → 回退手工调校的品牌基础方案（seed == null 的语义即「不使用种子色」）。

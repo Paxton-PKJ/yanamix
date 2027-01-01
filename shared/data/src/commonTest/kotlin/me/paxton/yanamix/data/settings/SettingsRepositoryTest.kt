@@ -1,11 +1,14 @@
 package me.paxton.yanamix.data.settings
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -25,6 +28,8 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -258,6 +263,164 @@ class SettingsRepositoryTest {
         assertEquals(LogLevel.Warning, logs.single().first)
         assertEquals("SettingsRepository", logs.single().second)
         assertTrue(logs.single().third is IllegalArgumentException)
+    }
+
+    @Test
+    fun suspendedLoadFromStoreHoldsWriteMutexAndPreservesConcurrentWritesAndLegacyMigration() = runTest {
+        val backing = MemorySettingsStore()
+        backing.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, true)
+        backing.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.Low.name)
+
+        val enteredRead = CompletableDeferred<Unit>()
+        val releaseRead = CompletableDeferred<Unit>()
+        var gatedOnce = false
+        val gatedStore = object : SettingsStore by backing {
+            override suspend fun readString(key: String): String? {
+                if (key == SettingsRepository.KeyThemeMode && !gatedOnce) {
+                    gatedOnce = true
+                    enteredRead.complete(Unit)
+                    releaseRead.await()
+                }
+                return backing.readString(key)
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = SettingsRepository(gatedStore, scope)
+            assertTrue(enteredRead.isCompleted, "Startup load must enter suspended readString")
+
+            val themeWrite = launch { repository.setThemeMode(ThemeMode.Light) }
+            val qualityWrite = launch { repository.setMediaImageQuality(MediaImageQuality.High) }
+            runCurrent()
+
+            assertFalse(themeWrite.isCompleted, "setThemeMode must wait for writeMutex held by loadFromStore")
+            assertFalse(qualityWrite.isCompleted, "setMediaImageQuality must wait for writeMutex held by loadFromStore")
+
+            releaseRead.complete(Unit)
+            runCurrent()
+
+            assertTrue(themeWrite.isCompleted)
+            assertTrue(qualityWrite.isCompleted)
+            repository.awaitLoaded()
+
+            assertEquals(ThemeMode.Light, repository.themeMode.value)
+            assertEquals("light", backing.readString(SettingsRepository.KeyThemeMode))
+            assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+            assertEquals(MediaImageQuality.High.name, backing.readString(SettingsRepository.KeyMediaImageQuality))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun awaitLoadedSuspendsUntilHydrationCompletes() = runTest {
+        val backing = MemorySettingsStore()
+        backing.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
+        backing.writeString(SettingsRepository.KeyThemeMode, "dark")
+
+        val enteredRead = CompletableDeferred<Unit>()
+        val releaseRead = CompletableDeferred<Unit>()
+        val gatedStore = object : SettingsStore by backing {
+            override suspend fun readString(key: String): String? {
+                if (key == SettingsRepository.KeyMediaImageQuality) {
+                    enteredRead.complete(Unit)
+                    releaseRead.await()
+                }
+                return backing.readString(key)
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = SettingsRepository(gatedStore, scope)
+            assertTrue(enteredRead.isCompleted)
+            assertEquals(MediaImageQuality.Default, repository.mediaImageQuality.value)
+
+            val awaited = async { repository.awaitLoaded() }
+            runCurrent()
+            assertFalse(awaited.isCompleted, "awaitLoaded must suspend while SettingsStore reads are in flight")
+
+            releaseRead.complete(Unit)
+            runCurrent()
+
+            assertTrue(awaited.isCompleted, "awaitLoaded must resume once hydration finishes")
+            awaited.await()
+            assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+            assertEquals(ThemeMode.Dark, repository.themeMode.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun awaitLoadedCancelsWhenClosedBeforeCompletion() = runTest {
+        val enteredRead = CompletableDeferred<Unit>()
+        val store = object : SettingsStore by MemorySettingsStore() {
+            override suspend fun readString(key: String): String? {
+                enteredRead.complete(Unit)
+                awaitCancellation()
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = SettingsRepository(store, scope)
+            assertTrue(enteredRead.isCompleted)
+
+            val awaited = async { repository.awaitLoaded() }
+            runCurrent()
+            assertFalse(awaited.isCompleted)
+
+            repository.close()
+            runCurrent()
+
+            assertFailsWith<CancellationException> {
+                awaited.await()
+            }
+            assertFailsWith<CancellationException> {
+                repository.awaitLoaded()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun recoverableReadErrorOnIndividualSettingCompletesAwaitLoadedAndContinuesLoadingRemainingKeys() = runTest {
+        val backing = MemorySettingsStore()
+        backing.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
+        backing.writeString(SettingsRepository.KeyThemeMode, "dark")
+        val logs = mutableListOf<Triple<LogLevel, String, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logs += Triple(level, tag, cause)
+            }
+        }
+        val failingStore = object : SettingsStore by backing {
+            override suspend fun readBoolean(key: String): Boolean? {
+                if (key == SettingsRepository.KeyDynamicColorEnabled) {
+                    throw IllegalArgumentException("Corrupted boolean for $key")
+                }
+                return backing.readBoolean(key)
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = SettingsRepository(failingStore, scope, logger = logger)
+            repository.awaitLoaded()
+
+            assertEquals(false, repository.dynamicColorEnabled.value)
+            assertEquals(ThemeMode.Dark, repository.themeMode.value)
+            assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+            assertEquals(1, logs.size)
+            assertEquals(LogLevel.Warning, logs.single().first)
+            assertEquals("SettingsRepository", logs.single().second)
+            assertTrue(logs.single().third is IllegalArgumentException)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private class MemorySettingsStore : SettingsStore {

@@ -14,6 +14,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.appshell.di.FakeSettingsStore
@@ -22,10 +23,13 @@ import me.paxton.yanamix.appshell.image.AppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
+import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -81,10 +85,12 @@ class AppStartupNavigationTest {
                     }
                 }.also { it.start() }
             }
+            val settingsRepository = remember(scope) { SettingsRepository(failingSettings, scope, logger) }
             observed.set(
                 rememberAppStartupNavigation(
                     nav = nav,
                     settingsStore = failingSettings,
+                    settingsRepository = settingsRepository,
                     serverRepo = servers,
                     imageRuntimeOwner = runtimeOwner,
                     diagnosticScenario = null,
@@ -138,10 +144,12 @@ class AppStartupNavigationTest {
                     }
                 }.also { it.start() }
             }
+            val settingsRepository = remember(scope) { SettingsRepository(failingSettings, scope) }
             observed.set(
                 rememberAppStartupNavigation(
                     nav = nav,
                     settingsStore = failingSettings,
+                    settingsRepository = settingsRepository,
                     serverRepo = servers,
                     imageRuntimeOwner = runtimeOwner,
                     diagnosticScenario = null,
@@ -171,4 +179,85 @@ class AppStartupNavigationTest {
         }
         Unit
     }
+
+    @Test
+    fun startupNavigationWaitsForSettingsHydrationBeforeEnteringLibrarySoImageSizeTierProviderReturnsPersistedTier() =
+        runDesktopComposeUiTest {
+            val activeServer = ServerProfile(
+                id = ServerId("srv-1"),
+                name = "Test Emby",
+                baseUrl = "https://emby.example.com",
+            )
+            val backing = FakeSettingsStore().also { store ->
+                runBlocking {
+                    store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
+                }
+            }
+            val enteredQualityRead = CompletableDeferred<Unit>()
+            val releaseQualityRead = CompletableDeferred<Unit>()
+            val delayedSettings = object : SettingsStore by backing {
+                override suspend fun readString(key: String): String? {
+                    if (key == SettingsRepository.KeyMediaImageQuality) {
+                        enteredQualityRead.complete(Unit)
+                        releaseQualityRead.await()
+                    }
+                    return backing.readString(key)
+                }
+            }
+            val servers = object : ServerRepository by FakeServerRepository() {
+                override suspend fun activeServer(): DomainResult<ServerProfile?> =
+                    DomainResult.Success(activeServer)
+            }
+            val navRef = AtomicReference<AppNavigationState>()
+            val tierProviderRef = AtomicReference<ImageSizeTierProvider>()
+
+            setContent {
+                val scope = rememberCoroutineScope()
+                val nav = remember(scope) { AppNavigationState(scope).also(navRef::set) }
+                val settingsRepository = remember(scope) {
+                    SettingsRepository(delayedSettings, scope).also { repo ->
+                        tierProviderRef.set(ImageSizeTierProvider { repo.mediaImageQuality.value })
+                    }
+                }
+                val runtimeOwner = remember(scope) {
+                    AppImageRuntimeOwner(scope, Dispatchers.Unconfined) {
+                        object : AppImageRuntime {
+                            override val imageLoader: ImageLoader get() = error("Unused")
+                            override val diskCache: DiskCache get() = error("Unused")
+                            override fun close() = Unit
+                        }
+                    }.also { it.start() }
+                }
+                rememberAppStartupNavigation(
+                    nav = nav,
+                    settingsStore = delayedSettings,
+                    settingsRepository = settingsRepository,
+                    serverRepo = servers,
+                    imageRuntimeOwner = runtimeOwner,
+                    diagnosticScenario = null,
+                    startupProbe = null,
+                )
+            }
+
+            waitUntil { enteredQualityRead.isCompleted }
+            mainClock.advanceTimeBy(1_500)
+            waitForIdle()
+
+            assertEquals(
+                AppRoute.Splash,
+                navRef.get().currentRoute.value,
+                "Startup navigation must stay on Splash until SettingsRepository finishes loading",
+            )
+
+            releaseQualityRead.complete(Unit)
+            waitUntil { navRef.get().currentRoute.value == AppRoute.Library }
+            waitForIdle()
+
+            assertEquals(AppRoute.Library, navRef.get().currentRoute.value)
+            assertEquals(
+                MediaImageQuality.High,
+                tierProviderRef.get().current(),
+                "First ImageSizeTierProvider.current() read after entering Library must return persisted tier",
+            )
+        }
 }

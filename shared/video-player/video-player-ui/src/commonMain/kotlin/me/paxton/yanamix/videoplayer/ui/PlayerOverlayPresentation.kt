@@ -29,9 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.time.Duration
+import me.paxton.yanamix.ui.foundation.accessibility.BufferingStatusDebounceMillis
+import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.component.ScrimPillSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
@@ -199,6 +203,8 @@ internal fun PlayerOverlayInfoCluster(
     }
 }
 
+internal const val PlaybackBufferingLiveRegionTag = "playback-buffering-live-region"
+
 @Composable
 internal fun PlaybackStateBanner(
     state: PlayerState,
@@ -215,6 +221,13 @@ internal fun PlaybackStateBanner(
     val isLoadingOrBuffering = buffering.isBuffering ||
         state == PlayerState.Buffering ||
         state == PlayerState.Loading
+    DebouncedStatusRegion(
+        message = if (isLoadingOrBuffering) strings.buffering else null,
+        role = StatusLiveRegionRole.Progress,
+        debounceMillis = BufferingStatusDebounceMillis,
+        clearImmediatelyOnNull = true,
+        modifier = Modifier.testTag(PlaybackBufferingLiveRegionTag),
+    )
     if (!isLoadingOrBuffering) return
     Column(
         modifier = modifier.padding(spacingL),
@@ -235,6 +248,7 @@ internal fun PlayerIconButton(
     label: String,
     contentColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
     TooltipBox(
@@ -250,7 +264,7 @@ internal fun PlayerIconButton(
             onClick = onClick,
             contentDescription = label,
             enabled = enabled,
-            modifier = Modifier.size(PlayerIconButtonSize),
+            modifier = modifier.size(PlayerIconButtonSize),
         ) {
             Icon(
                 imageVector = icon,

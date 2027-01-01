@@ -44,6 +44,8 @@ import yanamix.shared.feature.details.generated.resources.logo_trakt
 import yanamix.shared.feature.details.generated.resources.logo_tvdb
 import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableNonTextOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -95,6 +97,7 @@ internal fun ExternalLinksSection(
                 text = message.asString(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
             )
         }
     }

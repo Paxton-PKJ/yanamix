@@ -16,14 +16,12 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -414,9 +412,9 @@ fun YanamixNavigationScaffold(
                 // 壳层只负责「竖屏根页汉堡」的顶部避让；子页返回按钮已下沉到条目内，其避让由页面内的
                 // PageBackAction 自行叠加（随页面一起滑动），故此处不再为返回预留空间。
                 val showHamburger = canOpenPortraitNavigation && backLabel == null
-                val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                val portraitActionContentTopPadding = if (statusBarTopPadding > 0.dp) {
-                    statusBarTopPadding + spacingS + PortraitNavigationActionSize / 2
+                val topSafeInset = yanamixSafeDrawingTopInset()
+                val portraitActionContentTopPadding = if (topSafeInset > 0.dp) {
+                    topSafeInset + spacingS + PortraitNavigationActionSize / 2
                 } else {
                     spacingS + PortraitNavigationActionSize
                 }
@@ -457,7 +455,7 @@ fun YanamixNavigationScaffold(
                             .maxByOrNull { it.severity },
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .statusBarsPadding()
+                            .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Start)
                             .padding(start = spacingS, top = spacingS)
                             .zIndex(1f),
                     )
@@ -569,7 +567,7 @@ fun YanamixNavigationScaffold(
                                 },
                             )
                         },
-                    applyStatusBarPadding = true,
+                    applySafeDrawingPadding = true,
                 )
             }
         }
@@ -590,6 +588,7 @@ fun YanamixNavigationScaffold(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .padding(horizontal = tvOverscanHorizontal, vertical = tvOverscanVertical),
             ) {
                 // 横屏窗口下按总宽 35% 收紧侧边栏最大展开宽度，并钳制在 220dp..280dp 区间内

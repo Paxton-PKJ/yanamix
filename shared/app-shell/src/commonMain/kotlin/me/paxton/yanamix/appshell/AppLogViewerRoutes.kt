@@ -26,6 +26,7 @@ import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
@@ -144,7 +145,9 @@ internal fun LogViewerEntryContent(
                 onRevealLogDirectory = if (canRevealDirectory) {
                     val platformServices = koinInject<PlatformServices>()
                     val action: () -> Unit = {
-                        revealDirectory(platformServices.fileSystem.directories.logs)
+                        scope.launch(Dispatchers.IO) {
+                            revealDirectory(platformServices.fileSystem.directories.logs)
+                        }
                     }
                     action
                 } else {
