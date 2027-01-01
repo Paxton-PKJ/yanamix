@@ -12,14 +12,13 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollTo
-import java.util.Collections
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.data.settings.FakeSettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.KeyFrostedBackdropBlurDp
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
-import me.paxton.yanamix.platform.api.storage.SettingsStore
 import org.junit.Rule
 import org.junit.Test
 
@@ -34,27 +33,11 @@ class FrostedSliderPersistenceDesktopTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private class CountingSettingsStore : SettingsStore {
-        private val strings = mutableMapOf<String, String>()
-        val stringWrites: MutableList<Pair<String, String?>> = Collections.synchronizedList(mutableListOf())
-
-        override suspend fun readString(key: String): String? = strings[key]
-        override suspend fun writeString(key: String, value: String?) {
-            stringWrites += key to value
-            if (value == null) strings.remove(key) else strings[key] = value
-        }
-
-        override suspend fun readBoolean(key: String): Boolean? = null
-        override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
-    }
-
     @Test
     fun draggingTheBlurSliderPersistsOnceOnRelease() {
-        val store = CountingSettingsStore()
-        lateinit var repository: SettingsRepository
+        val repository = FakeSettingsRepository()
         composeRule.setContent {
             val scope = rememberCoroutineScope()
-            repository = remember { SettingsRepository(store, scope) }
             val holder = remember { AppearanceStateHolder(repository, scope) }
             MaterialTheme {
                 // 铺满测试窗口，由页面自身的 verticalScroll 把滑块滚进可见区（触摸注入只作用于可见部分）。
@@ -81,13 +64,13 @@ class FrostedSliderPersistenceDesktopTest {
         }
         composeRule.waitForIdle()
 
-        val blurWrites = store.stringWrites.filter { it.first == KeyFrostedBackdropBlurDp }
+        val blurWrites = repository.persistedWrites.filter { it.first == KeyFrostedBackdropBlurDp }
         assertEquals(
             1,
             blurWrites.size,
-            "一次拖动只应在松手时写一次：$blurWrites（全部写入=${store.stringWrites}）",
+            "一次拖动只应在松手时写一次：$blurWrites（全部写入=${repository.persistedWrites}）",
         )
-        val persisted = blurWrites.single().second?.toFloat()
+        val persisted = blurWrites.single().second as? Float
         assertTrue(persisted != null && persisted > SettingsRepository.DefaultFrostedBackdropBlurDp, "写入的应是拖动后的值：$persisted")
         assertEquals(persisted, repository.frostedBackdropBlurDp.value, "预览值与持久化值应一致")
     }

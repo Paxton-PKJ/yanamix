@@ -17,12 +17,11 @@ import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
-import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.data.settings.FakeSettingsRepository
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
@@ -40,13 +39,6 @@ class SettingsWriteFailureTest {
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
             if (level == LogLevel.Error) errors += tag to cause
         }
-    }
-
-    private class FailingSettingsStore(private val failure: Throwable) : SettingsStore {
-        override suspend fun readString(key: String): String? = null
-        override suspend fun writeString(key: String, value: String?) = throw failure
-        override suspend fun readBoolean(key: String): Boolean? = null
-        override suspend fun writeBoolean(key: String, value: Boolean?) = throw failure
     }
 
     private class FailingPlayerCacheSettingsRepository(
@@ -87,7 +79,7 @@ class SettingsWriteFailureTest {
         val reported = mutableListOf<Throwable>()
         withScope { scope ->
             val holder = AppearanceStateHolder(
-                repository = SettingsRepository(FailingSettingsStore(failure), scope),
+                repository = FakeSettingsRepository(writeFailure = failure),
                 scope = scope,
                 writeErrors = SettingsWriteErrors(logger) { reported += it },
             )
@@ -107,7 +99,7 @@ class SettingsWriteFailureTest {
         val failure = IllegalStateException("disk full")
         val reported = mutableListOf<Throwable>()
         withScope { scope ->
-            val repository = SettingsRepository(FailingSettingsStore(failure), scope)
+            val repository = FakeSettingsRepository(writeFailure = failure)
             val holder = AppearanceStateHolder(repository, scope, SettingsWriteErrors { reported += it })
             advanceUntilIdle()
 

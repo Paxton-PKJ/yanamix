@@ -6,7 +6,7 @@
 
 ## 数据源与持久化
 
-应用日志经 AppLogger/StorageBackedLogger 写入，由 LogSink 接口隔离写入能力；不能为了落盘让调用方等待 IO。实时查看器只读本进程内存缓冲；应用日志每次启动独立文件，单次会话不滚动、不设大小上限、不自动清理，清空查看器只清内存。旧磁盘文件原样保留，详见 [ADR-0071](../history/legacy/adr/0071-application-log-persistence.md) §8。
+应用日志经 AppLogger/StorageBackedLogger 写入，由 LogSink 接口隔离写入能力；不能为了落盘让调用方等待 IO。`StorageBackedLogger` 在入口处按运行时最低级别（`LogLevelController`）执行统一门控：低于当前最低级别的条目在调用平台 `delegate.log`、捕获线程局部 trace/request/page 元数据或启动异步写入协程前直接丢弃。实时查看器只读本进程内存缓冲（默认 2000 条），清空查看器只清内存。应用日志按启动独立建文件（`app-log-<yyyyMMdd-HHmmss>.txt`），并在单文件达到 2 MiB 时滚动至 `app-log-<timestamp>-part<n>.txt`，同时在启动与新建/滚动文件时按从旧到新顺序仅清理匹配 `app-log-*.txt` 的历史文件（默认保留上限 10 个文件、总计 20 MiB），不触碰旧格式文件（如 `app-log.txt`）、无关文件或子目录。旧无界策略见 [ADR-0071](../history/legacy/adr/0071-application-log-persistence.md) §8。
 
 mpv 引擎日志使用独立 MpvLogEntry/MpvLogStore/MpvLogSink 数据源，与应用日志不合并时间线；不要人工转抄一份。各后端在自己的适配层接入，mpv 事件线程只允许非阻塞写入，不能在回调里等磁盘或 UI。旧文档“未来新增后端日志页”“恢复磁盘行到实时查看器”不再有效。
 
@@ -119,10 +119,12 @@ CT.3c与CT.4.1后续已有桌面运行样本，不能沿早期“从未运行”
 
 ## 日志落盘的当前保证与旧报告边界
 
-依据 [初版落盘报告（归档索引）](../history/archive.md#source-74c0b8dec7c19ebfc470a4cc378fade5da8c7f23)、[ADR-0071 §8](../history/legacy/adr/0071-application-log-persistence.md)，在 `3c5a8541` 全文核对PersistentLogStorage、LaunchLogFileStore与StorageBackedLogger：旧1MiB滚动/最多三段/前会话混读已退役，当前两平台DI使用2000条默认内存段，磁盘每启动独立追加、不自动删历史。256字节常量只是既有测试参考，不是单条或文件上限。
+依据 [初版落盘报告（归档索引）](../history/archive.md#source-74c0b8dec7c19ebfc470a4cc378fade5da8c7f23)、[ADR-0071 §8](../history/legacy/adr/0071-application-log-persistence.md)，在 `3c5a8541` 全文核对并随有界落盘与统一级别门控更新 PersistentLogStorage、LaunchLogFileStore、StorageBackedLogger 与 PlatformLogResources：旧1MiB滚动/最多三段/前会话混读已退役，当前两平台DI使用2000条默认内存段，磁盘采用有界按启动分文件存储（单文件默认 2 MiB 滚动为 `-part<n>.txt`、保留上限默认 10 个文件 / 20 MiB）。256字节常量只是既有测试参考，不是单条上限。
 
+- **统一级别门控与构建默认**：`PlatformLogResources` 持有线程安全的 `LogLevelController`（`MutableStateFlow<LogLevel>`），运行时调整立即生效且无需重启，并支持经 `SettingsStore`（键 `logging.diagnostic_verbose_override`）加载/持久化诊断用 `Verbose` 覆盖开关。Android 由 `ApplicationInfo.FLAG_DEBUGGABLE` 决定默认级别（Debug=`Verbose`，Release=`Info`）；Desktop 优先读取 `yanamix.log.level` / `yanamix.build.mode`，否则按是否处于 `jpackage.app-path` 打包运行决定默认级别（打包 Release=`Info`，本地开发运行=`Verbose`）。`StorageBackedLogger.log` 在 `level < minLevel` 时早退，不调用 `delegate.log`、不捕获 ThreadLocal 元数据、不启动协程，从而在 Release 下防止高频 `Verbose`/`Debug` 流量挤出 2000 条内存环中的 `Warning`/`Error`。
 - 调用线程先捕获时间与trace/request/page，再异步append；时间戳不等于多协程入队顺序。内存序号、队列接收顺序与业务发生时刻不同，旧“落盘顺序就是时间顺序”不能作为并发保证。changes直接tryEmit带初始信号，不保证每次变更都被每个订阅者接收。
-- 无界队列避免容量型丢弃，但不保证磁盘正常、进程退出前排空或永不丢日志；失效/取消消费者还可能留下积压。writeBatch普通失败走独立onFailure、不会重试，之后written仍按批量递增；因此flush完成表示该计数目标被处理，不证明字节全部成功落盘，更不是fsync/断电持久性确认。已有失败测试也会flush后检查失败通道与内存保留。
+- **有界异步队列与失败区分**：`LaunchLogFileStore` 使用有界 `Channel`（默认容量 2048）和非阻塞 `trySend`，队列满时直接丢弃并原子累计丢弃数，按节流周期（默认 5 秒，及关闭时补报）经 `onFailure` 上报摘要，绝不阻塞调用方或递归调用 `AppLogger`。`writeBatch` 失败走独立 `onFailure`、不会重试，并将成功落盘数（`persistedCount`）与失败批次数（`failedWriteCount`）分开计数；`flush()` 等待启动清理与已入队条目的处理计数达成，不会因磁盘写入失败而挂起，但不证明字节全部成功落盘或 fsync 落盘。已有失败测试也会 flush 后检查失败通道与内存保留。
+- **留存清理与单文件滚动**：启动时（`Dispatchers.IO`）、首次建文件、单文件达到 2 MiB 滚动为 `app-log-<timestamp>-part<n>.txt` 或估算目录字节超过 20 MiB 时，仅枚举 `directory` 下匹配 `app-log-*.txt` 的常规文件，按从旧到新排序删除最旧的非活跃文件，直至同时满足文件数 ≤ 10 且总字节 ≤ 20 MiB；旧格式文件（`app-log.txt` 等）、无关文件与子目录一律不动。磁盘 I/O 循环与留存清理中遇到 `CancellationException` 一律原样重抛。
 - 文件名后缀只检查当时已存在文件，构造时不原子占名；不能据此承诺同秒并发多实例绝不共用路径。本批只标静态边界，未运行竞态复现或改命名机制。
 - clear只清内存，查看器不读历史磁盘；测试读取辅助方法的maxCount不是生产持久化截断。平台 module 现由 `PlatformLogResources` 统一关闭：先 `StorageBackedLogger.close()` 等待已接受的异步 append，再关闭 `PersistentLogStorage` 的磁盘队列并等待消费者，最后取消资源 scope，不依赖 Koin 定义的关闭遍历顺序。队列关闭后的新 enqueue 走独立失败通道，不伪造写入成功。该接线替代旧实现“尚无统一 shutdown”的边界；既有 writeBatch 失败、flush 计数、无 fsync、文件名竞态与隐私限制继续有效。Desktop 正常退出可走该收尾；Android 系统杀进程或其他硬退出不保证执行关闭，旧硬杀后文件仍在仅证明已落盘部分存活，不证明最后积压完整。
 - 初版两次日志敏感词扫描不是所有未来日志无凭证的证明；serverUrl/userId曾明文存在，独立失败通道也可能携带路径/错误信息。对外提供前按实际内容脱敏，不能以本地保存替代隐私审查。

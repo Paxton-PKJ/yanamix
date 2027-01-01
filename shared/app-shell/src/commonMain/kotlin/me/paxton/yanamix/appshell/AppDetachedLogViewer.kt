@@ -19,13 +19,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.logging.LogStorage
-import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
@@ -64,6 +61,7 @@ internal fun rememberAppDetachedLogViewerState(
     logStorage: LogStorage?,
     mpvLogStore: MpvLogStore?,
     detachedWindowRenderer: DetachedWindowRenderer?,
+    onFailure: (String, Throwable) -> Unit,
 ): AppDetachedLogViewerState {
     // 日志查看器「弹出为独立窗口」状态（ADR-0049）。仅在平台提供 detachedWindowRenderer 时可进入。
     //
@@ -87,20 +85,23 @@ internal fun rememberAppDetachedLogViewerState(
     //
     // SupervisorJob 而非直接复用 appScope 的 Job：与 entryHolder 同口径。若不隔离，此 Holder 内任一协程
     // 失败会顺着 appScope 取消**所有**页面 Holder，把局部故障放大成整个应用无响应。
-    val detachedLogViewerHolder = remember(logStorage, mpvLogStore) {
+    val detachedLogViewerScope = rememberHolderScope(
+        appScope,
+        "LogViewer",
+        logStorage,
+        mpvLogStore,
+        detachedWindowRenderer,
+        onFailure = onFailure,
+    )
+    val detachedLogViewerHolder = remember(detachedLogViewerScope) {
         if (logStorage == null || detachedWindowRenderer == null) {
             null
         } else {
-            val scope = CoroutineScope(
-                appScope.coroutineContext +
-                    SupervisorJob(appScope.coroutineContext[Job]) +
-                    pageScopeContextElement("LogViewer"),
-            )
             lazy {
                 LogViewerHolders(
-                    app = LogViewerStateHolder(logStorage = logStorage, scope = scope),
+                    app = LogViewerStateHolder(logStorage = logStorage, scope = detachedLogViewerScope),
                     mpv = mpvLogStore?.let { store ->
-                        MpvLogViewerStateHolder(store = store, scope = scope)
+                        MpvLogViewerStateHolder(store = store, scope = detachedLogViewerScope)
                     },
                 )
             }

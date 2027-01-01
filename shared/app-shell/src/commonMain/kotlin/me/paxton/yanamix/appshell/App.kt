@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -19,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -106,6 +109,9 @@ import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.image.LocalImagePageScope
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
+import me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutHandler
+import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
+import me.paxton.yanamix.ui.foundation.shortcut.ShortcutScope
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
@@ -385,6 +391,7 @@ private fun AppShell(
         logStorage = logStorage,
         mpvLogStore = mpvLogStore,
         detachedWindowRenderer = detachedWindowRenderer,
+        onFailure = reportScopeFailure,
     )
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
@@ -736,6 +743,21 @@ private fun AppShell(
         syncSheetOpen = false
     }
 
+    val desktopShortcutRegistry = LocalDesktopShortcutRegistry.current
+    if (desktopShortcutRegistry != null && inputProfile == InputMode.Pointer) {
+        DesktopAppShellShortcuts(
+            registry = desktopShortcutRegistry,
+            isPageLocked = playerOverlay.lockState.isLocked,
+            isSplash = currentRoute is AppRoute.Splash,
+            onBeforeNavigateSearch = {
+                if (syncSheetOpen) syncSheetOpen = false
+                if (sidebarServers.sorting) sidebarServers.exitSorting()
+            },
+            onNavigateSearch = { nav.navigateTo(AppRoute.Search) },
+            onFallbackBack = { nav.goBack() },
+        )
+    }
+
     // 每标签一份 SaveableStateHolder 槽位：保存离屏标签子树的 rememberSaveable（含各 NavDisplay 内建
     // SaveableStateHolder 的条目滚动/翻页位置），切回时恢复界面位置（ADR-0033 D2）。系统返回不再在此统一
     // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
@@ -1016,4 +1038,64 @@ internal fun handleServerIconSelectionDone(
 ) {
     refreshServerManagement()
     goBack()
+}
+
+@Composable
+internal fun DesktopAppShellShortcuts(
+    registry: me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutRegistry,
+    isPageLocked: Boolean,
+    isSplash: Boolean,
+    onBeforeNavigateSearch: () -> Unit,
+    onNavigateSearch: () -> Unit,
+    onFallbackBack: () -> Boolean,
+) {
+    SideEffect {
+        registry.isPageLocked = isPageLocked
+    }
+    DisposableEffect(registry) {
+        onDispose {
+            registry.isPageLocked = false
+        }
+    }
+    // Priority 4: LIFO back stack (Escape) falling back to nav.goBack().
+    DesktopShortcutHandler(scope = ShortcutScope.BackStack) { event ->
+        if (event.type == KeyEventType.KeyDown && event.isUnmodified && event.key == Key.Escape) {
+            if (event.isRepeat) {
+                true
+            } else {
+                registry.backDispatcher.dispatchBack() || onFallbackBack()
+            }
+        } else {
+            false
+        }
+    }
+    // Priority 5: Global desktop navigation shortcuts (Ctrl+K, Ctrl+F, Alt+Left).
+    DesktopShortcutHandler(scope = ShortcutScope.GlobalNavigation) { event ->
+        if (event.type != KeyEventType.KeyDown) return@DesktopShortcutHandler false
+        when {
+            event.hasPrimaryModifier && !event.isAltPressed && !event.isShiftPressed &&
+                (event.key == Key.K || event.key == Key.F) -> {
+                if (isSplash) {
+                    false
+                } else {
+                    if (!event.isRepeat) {
+                        onBeforeNavigateSearch()
+                        onNavigateSearch()
+                    }
+                    true
+                }
+            }
+
+            event.isAltPressed && !event.hasPrimaryModifier && !event.isShiftPressed &&
+                event.key == Key.DirectionLeft -> {
+                if (event.isRepeat) {
+                    true
+                } else {
+                    registry.backDispatcher.dispatchBack() || onFallbackBack()
+                }
+            }
+
+            else -> false
+        }
+    }
 }
