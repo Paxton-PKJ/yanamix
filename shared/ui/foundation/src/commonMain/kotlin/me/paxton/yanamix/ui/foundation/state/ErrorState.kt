@@ -125,7 +125,7 @@ fun ErrorState(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
+                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Alert),
             )
             val secondary = if (secondaryActionText != null && onSecondaryAction != null) {
                 secondaryActionText to onSecondaryAction
