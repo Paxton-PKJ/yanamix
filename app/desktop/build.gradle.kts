@@ -323,6 +323,16 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "me.paxton.yanamix"
             packageVersion = libs.versions.yanamix.app.get()
+
+            macOS {
+                iconFile.set(project.file("src/main/resources/icons/yanamix.icns"))
+            }
+            windows {
+                iconFile.set(project.file("src/main/resources/icons/yanamix.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/main/resources/icons/yanamix.png"))
+            }
         }
     }
 }

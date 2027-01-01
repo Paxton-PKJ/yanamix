@@ -65,6 +65,7 @@ import me.paxton.yanamix.window.DesktopWindowGeometryStore
 import me.paxton.yanamix.window.WindowsCaptionHitState
 import me.paxton.yanamix.window.WindowsComposeFullscreenController
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
+import me.paxton.yanamix.window.rememberDesktopAppIconPainter
 import java.awt.Dimension
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
@@ -210,19 +211,22 @@ private fun launchDesktopApp(
     var interactiveWindowResize by remember { mutableStateOf(false) }
     val danmakuFrameSourceOwner = remember { DesktopDanmakuFrameSourceOwner() }
     DisposableEffect(danmakuFrameSourceOwner) { onDispose { danmakuFrameSourceOwner.close() } }
+    val appIcon = rememberDesktopAppIconPainter()
+    val requestWindowClose: () -> Unit = {
+        requestDesktopApplicationClose(
+            requestDanmakuClose = danmakuFrameSourceOwner::requestClose,
+            markCloseRequested = { StallTraceContext.mark(StallTraceKind.CloseRequested) },
+            saveWindowSize = { DesktopWindowGeometryStore.saveSize(windowState.size) },
+            exitApplication = ::exitApplication,
+        )
+    }
     // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
     // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
     Window(
-        onCloseRequest = {
-            danmakuFrameSourceOwner.requestClose {
-                StallTraceContext.mark(StallTraceKind.CloseRequested)
-                // 关闭前立即保存当前浮动尺寸，不依赖防抖定时器是否已触发。
-                DesktopWindowGeometryStore.saveSize(windowState.size)
-                exitApplication()
-            }
-        },
+        onCloseRequest = requestWindowClose,
         state = windowState,
         title = "Yanamix",
+        icon = appIcon,
     ) {
         // The adaptive UI spec requires desktop to shrink to a half-screen portrait phone baseline.
         // Keeping the minimum width below the compact breakpoint lets Diagnostics verify Compact / PortraitUi.
@@ -255,25 +259,17 @@ private fun launchDesktopApp(
         }
 
         val hitState = remember { WindowsCaptionHitState() }
-        DisposableEffect(window) {
-            val handle = try {
+        val customTitleBarActive = rememberCustomTitleBarActive(
+            key = window,
+            install = {
                 installWindowsCustomTitleBar(
                     window = window,
                     hitState = hitState,
                     onInteractiveResizeChanged = { interactiveWindowResize = it },
                 )
-            } catch (t: Throwable) {
-                // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
-                // 不伪造成功，也不让应用崩溃。
-                System.err.println("安装 Windows 自定义标题栏失败，回退系统标题栏：${t.message}")
-                t.printStackTrace()
-                null
-            }
-            onDispose {
-                interactiveWindowResize = false
-                handle?.close()
-            }
-        }
+            },
+            onDisposeCleanup = { interactiveWindowResize = false },
+        )
 
         val mediampFullscreenController = remember(window, windowState) {
             WindowsComposeFullscreenController(window, windowState)
@@ -307,48 +303,15 @@ private fun launchDesktopApp(
             window, mainWindowContainsPlayer = true,
             owner = danmakuFrameSourceOwner,
         )
-        // 场景结束后走与系统关闭相同的路径：先停帧源，再退出应用。
-        playbackScenario?.closeApplication = {
-            danmakuFrameSourceOwner.requestClose {
-                StallTraceContext.mark(StallTraceKind.CloseRequested)
-                DesktopWindowGeometryStore.saveSize(windowState.size)
-                exitApplication()
-            }
-        }
+        // 场景结束后走与系统关闭相同的路径：先停帧源、保存窗口尺寸，再退出应用。
+        playbackScenario?.closeApplication = requestWindowClose
         CompositionLocalProvider(
             LocalDanmakuFrameSource provides danmakuFrameSource,
             LocalDanmakuWidthPreparationResolver provides LocalFontFamilyResolver.current,
             LocalDiagnosticPlaybackScenario provides playbackScenario,
         ) {
-        YanamixApp(
-            application = container,
-            hasRealDataSource = true,
-            playerBackendDiagnosticsConfig = playerBackendDiagnostics,
-            startupProbe = startupProbe,
-            playerDiskCacheDirectoryPath = playerDiskCacheDirectory,
-            platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
-            inputMode = InputMode.Pointer,
-            uiFormFactor = UiFormFactor.Desktop,
-            windowContentTopPadding = DesktopWindowChromeContentTopPadding,
-            onPortraitPlayerNavigationRequested = {
-                if (windowState.placement == WindowPlacement.Floating &&
-                    windowState.size.width < DesktopLandscapeUiMinimumWidth
-                ) {
-                    windowState.size = DpSize(
-                        width = DesktopLandscapeUiMinimumWidth,
-                        height = windowState.size.height,
-                    )
-                }
-            },
-            onPlayerFullscreenChanged = onPlayerFullscreenChanged,
-            playerVideoSurface = playerVideoSurface,
-            retainPlayerContentOnExit = true,
-            // 独立窗口能力（ADR-0049）：桌面提供第二个原生窗口的承载，日志查看器据此可弹出独立窗口，
-            // 使应用运行时能边操作边实时看日志。Android / TV 不传此参数，弹出入口整体不显示。
-            detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec) },
-            // 日志查看器的第二个数据源：mpv 后端日志（与应用日志分开查看，不混入同一时间线）。
-            mpvLogStore = mpvLogStore,
-            windowOverlay = {
+        val windowChromeOverlay: (@Composable () -> Unit)? = if (customTitleBarActive) {
+            {
                 DesktopWindowChromeOverlay(
                     isMaximized = windowState.placement == WindowPlacement.Maximized,
                     onCaptionHitAreaChanged = { heightPx, leftInsetPx ->
@@ -377,14 +340,41 @@ private fun launchDesktopApp(
                             WindowPlacement.Maximized
                         }
                     },
-                    onClose = {
-                        danmakuFrameSourceOwner.requestClose {
-                            StallTraceContext.mark(StallTraceKind.CloseRequested)
-                            exitApplication()
-                        }
-                    },
+                    onClose = requestWindowClose,
                 )
+            }
+        } else {
+            null
+        }
+        YanamixApp(
+            application = container,
+            hasRealDataSource = true,
+            playerBackendDiagnosticsConfig = playerBackendDiagnostics,
+            startupProbe = startupProbe,
+            playerDiskCacheDirectoryPath = playerDiskCacheDirectory,
+            platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
+            inputMode = InputMode.Pointer,
+            uiFormFactor = UiFormFactor.Desktop,
+            windowContentTopPadding = resolveDesktopWindowContentTopPadding(customTitleBarActive),
+            onPortraitPlayerNavigationRequested = {
+                if (windowState.placement == WindowPlacement.Floating &&
+                    windowState.size.width < DesktopLandscapeUiMinimumWidth
+                ) {
+                    windowState.size = DpSize(
+                        width = DesktopLandscapeUiMinimumWidth,
+                        height = windowState.size.height,
+                    )
+                }
             },
+            onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+            playerVideoSurface = playerVideoSurface,
+            retainPlayerContentOnExit = true,
+            // 独立窗口能力（ADR-0049）：桌面提供第二个原生窗口的承载，日志查看器据此可弹出独立窗口，
+            // 使应用运行时能边操作边实时看日志。Android / TV 不传此参数，弹出入口整体不显示。
+            detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec) },
+            // 日志查看器的第二个数据源：mpv 后端日志（与应用日志分开查看，不混入同一时间线）。
+            mpvLogStore = mpvLogStore,
+            windowOverlay = windowChromeOverlay,
         )
         }
     }
@@ -407,6 +397,55 @@ private fun launchDesktopApp(
 @Suppress("UNUSED_PARAMETER")
 internal fun shouldRenderMediampVideoSurface(interactiveWindowResize: Boolean): Boolean =
     true
+
+@Composable
+internal fun rememberCustomTitleBarActive(
+    key: Any?,
+    install: () -> AutoCloseable?,
+    onInstallFailure: (Throwable) -> Unit = ::reportCustomTitleBarInstallFailure,
+    onDisposeCleanup: () -> Unit = {},
+): Boolean {
+    var customTitleBarActive by remember(key) { mutableStateOf(false) }
+    DisposableEffect(key) {
+        val handle = try {
+            install()
+        } catch (t: Throwable) {
+            onInstallFailure(t)
+            null
+        }
+        customTitleBarActive = handle != null
+        onDispose {
+            customTitleBarActive = false
+            onDisposeCleanup()
+            handle?.close()
+        }
+    }
+    return customTitleBarActive
+}
+
+internal fun resolveDesktopWindowContentTopPadding(customTitleBarActive: Boolean) =
+    if (customTitleBarActive) DesktopWindowChromeContentTopPadding else 0.dp
+
+internal fun requestDesktopApplicationClose(
+    requestDanmakuClose: (onComplete: () -> Unit) -> Unit,
+    markCloseRequested: () -> Unit,
+    saveWindowSize: () -> Unit,
+    exitApplication: () -> Unit,
+) {
+    requestDanmakuClose {
+        markCloseRequested()
+        // 关闭前立即保存当前浮动尺寸，不依赖防抖定时器是否已触发。
+        saveWindowSize()
+        exitApplication()
+    }
+}
+
+private fun reportCustomTitleBarInstallFailure(t: Throwable) {
+    // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
+    // 不伪造成功，也不让应用崩溃。
+    System.err.println("安装 Windows 自定义标题栏失败，回退系统标题栏：${t.message}")
+    t.printStackTrace()
+}
 
 internal fun createDesktopProcessScope(
     dispatcher: CoroutineDispatcher = Dispatchers.Main,
