@@ -80,8 +80,10 @@ class NightlyReleaseTests(unittest.TestCase):
         directory.mkdir()
         archive = directory / "portable.zip"
         entries = image()
-        entries["Yanamix/runtime/release"] = b'JAVA_VERSION="21"\nMODULES="java.base"\n'
-        entries["Yanamix/runtime/legal/java.base/LICENSE"] = b"test"
+        modules = sorted(packages.REQUIRED_WINDOWS_RUNTIME_MODULES)
+        entries["Yanamix/runtime/release"] = f'JAVA_VERSION="21"\nMODULES="{" ".join(modules)}"\n'.encode()
+        for module in modules:
+            entries[f"Yanamix/runtime/legal/{module}/LICENSE"] = b"test"
         with zipfile.ZipFile(archive, "w") as z:
             for name, data in entries.items():
                 z.writestr(name, data)

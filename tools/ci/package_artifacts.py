@@ -34,6 +34,31 @@ ELF_ABIS = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183), "x86": (1, 3), "x86_6
 LEGACY_NATIVE = re.compile(
     r"(?:lib)?(?:mpv[^/]*|yanamix_mpv|mediampv|placebo[^/]*|avcodec[^/]*|avformat[^/]*|"
     r"avutil[^/]*|avfilter[^/]*|avdevice[^/]*|postproc[^/]*|swresample[^/]*|swscale[^/]*)\.(?:dll|so)$", re.I)
+REQUIRED_WINDOWS_RUNTIME_MODULES = frozenset({
+    "java.base",
+    "java.desktop",
+    "java.instrument",
+    "java.logging",
+    "java.management",
+    "java.sql",
+    "jdk.crypto.ec",
+    "jdk.jfr",
+    "jdk.management",
+    "jdk.unsupported",
+})
+
+
+def validate_runtime_release(text: str) -> list[str]:
+    modules: list[str] | None = None
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key == "MODULES":
+            modules = sorted(value.strip().strip('"').split())
+            break
+    require(modules is not None and bool(modules), "Bundled Java runtime/release is missing MODULES")
+    missing = sorted(REQUIRED_WINDOWS_RUNTIME_MODULES - set(modules))
+    require(not missing, f"Bundled Java runtime is missing required modules: {', '.join(missing)}")
+    return modules
 
 
 def require(condition: bool, message: str) -> None:
@@ -125,6 +150,9 @@ def inspect_windows_payload(image: Path, versions: dict) -> dict:
     require(jvm.is_file(), "Missing bundled Java runtime")
     with jvm.open("rb") as source:
         require(pe_machine(source) == 0x8664, "Java runtime is not Windows x64")
+    release = image / "runtime/release"
+    require(release.is_file(), "Missing bundled Java runtime/release")
+    validate_runtime_release(release.read_text(encoding="utf-8"))
     cfg = image / "app/me.paxton.yanamix.cfg"
     require(cfg.is_file() and "app.mainclass=me.paxton.yanamix.MainKt" in cfg.read_text(encoding="utf-8"), "Launcher main class mismatch")
     files = [path for path in image.rglob("*") if path.is_file()]

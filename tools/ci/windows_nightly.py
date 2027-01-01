@@ -15,7 +15,7 @@ import re
 import stat
 import zipfile
 
-from package_artifacts import LEGACY_NATIVE, pe_machine, require, safe_members
+from package_artifacts import LEGACY_NATIVE, pe_machine, require, safe_members, validate_runtime_release
 
 
 MACHINES = {"x64": 0x8664, "x86": 0x014C}
@@ -154,6 +154,7 @@ def inspect_portable(archive: Path, architecture: str, versions: dict) -> dict:
                     ROOT + "runtime/bin/jli.dll", ROOT + "runtime/lib/modules", ROOT + "runtime/release"}
         require(required <= files, f"Missing bundled JVM/launcher files: {sorted(required - files)}")
         require(all(entries[name].file_size > 0 for name in required), "Empty bundled JVM/launcher file")
+        validate_runtime_release(source.read(ROOT + "runtime/release").decode("utf-8"))
         classpath = _classpath(source.read(CONFIG).decode("utf-8"), files)
         loose_pes = []
         for name in sorted(files):
