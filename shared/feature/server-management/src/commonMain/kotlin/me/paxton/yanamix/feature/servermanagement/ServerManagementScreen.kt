@@ -22,9 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -63,6 +63,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
+import me.paxton.yanamix.ui.foundation.component.reorderableAccessibilityActions
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -294,6 +295,22 @@ private fun ServerListContent(
         draft.onDragStopped { committed -> onServerOrderChanged(committed.map { it.id }) }
     }
 
+    fun moveServer(serverId: ServerId, delta: Int, mode: ServerDisplayMode) {
+        val fromIndex = draft.items.indexOfFirst { it.id == serverId }
+        if (fromIndex < 0) return
+        val toIndex = fromIndex + delta
+        if (!draft.moveStep(fromIndex, delta) { committed -> onServerOrderChanged(committed.map { it.id }) }) {
+            return
+        }
+        // LazyList / LazyGrid 按视口首项 key 锚定滚动位置；触及 index 0 时在本次布局前显式请求归位，避免新首项被挤出视口。
+        if (fromIndex == 0 || toIndex == 0) {
+            when (mode) {
+                ServerDisplayMode.List -> lazyListState.requestScrollToItem(0)
+                ServerDisplayMode.Grid -> lazyGridState.requestScrollToItem(0)
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // Main content area
         Column(modifier = Modifier.fillMaxSize()) {
@@ -344,7 +361,19 @@ private fun ServerListContent(
                     modifier = Modifier.fillMaxSize(),
                     label = "server-card-display-mode",
                 ) displayTransition@ { targetDisplayMode ->
-                    val cardContent: @Composable (ServerProfile) -> Unit = { server ->
+                    val moveBackwardLabel = when (targetDisplayMode) {
+                        ServerDisplayMode.List -> appStringResource(AppStrings.common_move_up)
+                        ServerDisplayMode.Grid -> appStringResource(AppStrings.common_move_earlier)
+                    }
+                    val moveForwardLabel = when (targetDisplayMode) {
+                        ServerDisplayMode.List -> appStringResource(AppStrings.common_move_down)
+                        ServerDisplayMode.Grid -> appStringResource(AppStrings.common_move_later)
+                    }
+                    val cardContent: @Composable (Int, ServerProfile) -> Unit = { index, server ->
+                        val canMoveBackward = index > 0
+                        val canMoveForward = index < orderedServers.lastIndex
+                        val moveBackward: () -> Unit = { moveServer(server.id, -1, targetDisplayMode) }
+                        val moveForward: () -> Unit = { moveServer(server.id, +1, targetDisplayMode) }
                         ServerCardItem(
                             server = server,
                             displayMode = targetDisplayMode,
@@ -359,6 +388,12 @@ private fun ServerListContent(
                             onManageCategories = { onOpenCategoryManager(server) },
                             onEditTags = { onOpenTagEditor(server) },
                             onRefresh = { onRefreshServer(server.id) },
+                            canMoveBackward = canMoveBackward,
+                            canMoveForward = canMoveForward,
+                            moveBackwardLabel = moveBackwardLabel,
+                            moveForwardLabel = moveForwardLabel,
+                            onMoveBackward = moveBackward,
+                            onMoveForward = moveForward,
                             pinnedToSidebar = server.pinnedToSidebar,
                             pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
                             onPinnedToSidebarChanged = { pinned ->
@@ -390,6 +425,14 @@ private fun ServerListContent(
                             modifier = with(this@sharedTransition) {
                                 Modifier
                                     .fillMaxWidth()
+                                    .reorderableAccessibilityActions(
+                                        canMoveBackward = canMoveBackward,
+                                        canMoveForward = canMoveForward,
+                                        moveBackwardLabel = moveBackwardLabel,
+                                        moveForwardLabel = moveForwardLabel,
+                                        onMoveBackward = moveBackward,
+                                        onMoveForward = moveForward,
+                                    )
                                     .sharedBounds(
                                         sharedContentState = rememberSharedContentState(
                                             key = "server-card-${server.id.value}",
@@ -417,7 +460,7 @@ private fun ServerListContent(
                                     .padding(horizontal = ServerListHorizontalPadding)
                                     .testTag(serverDisplayModeContentTestTag(ServerDisplayMode.List)),
                             ) {
-                                items(orderedServers, key = { it.id.value }) { server ->
+                                itemsIndexed(orderedServers, key = { _, it -> it.id.value }) { index, server ->
                                     ReorderableItem(
                                         state = listReorderableState,
                                         key = server.id.value,
@@ -433,7 +476,7 @@ private fun ServerListContent(
                                                 dragGestureDetector = dragGestureDetector,
                                             ),
                                         ) {
-                                            cardContent(server)
+                                            cardContent(index, server)
                                         }
                                     }
                                 }
@@ -452,7 +495,7 @@ private fun ServerListContent(
                                     .fillMaxSize()
                                     .testTag(serverDisplayModeContentTestTag(ServerDisplayMode.Grid)),
                             ) {
-                                items(orderedServers, key = { it.id.value }) { server ->
+                                itemsIndexed(orderedServers, key = { _, it -> it.id.value }) { index, server ->
                                     ReorderableItem(
                                         state = gridReorderableState,
                                         key = server.id.value,
@@ -468,7 +511,7 @@ private fun ServerListContent(
                                                 dragGestureDetector = dragGestureDetector,
                                             ),
                                         ) {
-                                            cardContent(server)
+                                            cardContent(index, server)
                                         }
                                     }
                                 }

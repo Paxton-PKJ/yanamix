@@ -81,6 +81,15 @@ WHERE server_id = ? AND user_id = ? AND entity_id = ?
   AND state IN ('Pending', 'InFlight')
 LIMIT 1;
 
+selectActiveUserStateOperationsByMediaIds:
+SELECT id, entity_id, op_kind, payload, created_at_epoch_ms
+FROM PendingOperation
+WHERE server_id = ?
+  AND user_id = ?
+  AND entity_id IN ?
+  AND op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
+  AND state IN ('Pending', 'InFlight');
+
 insert:
 INSERT INTO PendingOperation (
     server_id, user_id, entity_id, op_kind, payload, coalesce_key, state,

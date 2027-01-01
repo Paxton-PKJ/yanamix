@@ -307,4 +307,115 @@ class JvmAppFileSystemTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun moveAtomicallyReplacesFileWithoutTempFileOrFsync() = runBlocking {
+        val tempRoot = Files.createTempDirectory("jvm-app-fs-move-file-test").toFile()
+        val observedOptions = mutableListOf<List<CopyOption>>()
+        val writer = AtomicFileWriter(
+            createTempFile = { _, _, _ -> error("moveAtomically must not create temporary files") },
+            writeAndSync = { _, _ -> error("moveAtomically must not rewrite or call FileChannel.force") },
+            moveFile = { source, target, options ->
+                observedOptions.add(options.toList())
+                Files.move(source, target, *options)
+            },
+        )
+        val fileSystem = TestJvmAppFileSystem(tempRoot, writer)
+        try {
+            val source = File(tempRoot, "cache/staging/icon.png").apply {
+                parentFile.mkdirs()
+                writeBytes("staged-bytes".encodeToByteArray())
+            }
+            val target = File(tempRoot, "cache/gen/icon.png").apply {
+                parentFile.mkdirs()
+                writeBytes("previous-bytes".encodeToByteArray())
+            }
+
+            fileSystem.moveAtomically(FileRef(source.absolutePath), FileRef(target.absolutePath))
+
+            assertFalse(source.exists(), "Source file should no longer exist after moveAtomically")
+            assertTrue(target.isFile, "Target file should exist after moveAtomically")
+            assertContentEquals("staged-bytes".encodeToByteArray(), target.readBytes())
+            assertEquals(1, observedOptions.size)
+            assertEquals(
+                listOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE),
+                observedOptions.single(),
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun moveAtomicallyMovesNonEmptyDirectoryOnSameVolume() = runBlocking {
+        val tempRoot = Files.createTempDirectory("jvm-app-fs-move-dir-test").toFile()
+        val fileSystem = TestJvmAppFileSystem(tempRoot)
+        try {
+            val sourceDir = File(tempRoot, "cache/icon-packs/pack-1")
+            val nestedFile = File(sourceDir, "gen-1/icon-a.png").apply {
+                parentFile.mkdirs()
+                writeBytes("nested-icon".encodeToByteArray())
+            }
+            val retiredDir = File(tempRoot, "cache/icon-packs/.retiring-1")
+
+            fileSystem.moveAtomically(FileRef(sourceDir.absolutePath), FileRef(retiredDir.absolutePath))
+
+            assertFalse(sourceDir.exists(), "Original pack directory should no longer exist after retiring move")
+            assertFalse(nestedFile.exists())
+            val retiredNested = File(retiredDir, "gen-1/icon-a.png")
+            assertTrue(retiredNested.isFile, "Nested file should be moved inside retired directory")
+            assertContentEquals("nested-icon".encodeToByteArray(), retiredNested.readBytes())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun moveAtomicallyFallsBackOnAtomicMoveNotSupportedAndRetriesWindowsTransientLock() = runBlocking {
+        val tempRoot = Files.createTempDirectory("jvm-app-fs-move-retry-test").toFile()
+        val observedOptions = mutableListOf<List<CopyOption>>()
+        val sleepDelays = mutableListOf<Long>()
+        var attempts = 0
+        val writer = AtomicFileWriter(
+            createTempFile = { _, _, _ -> error("moveAtomically must not create temporary files") },
+            writeAndSync = { _, _ -> error("moveAtomically must not rewrite or call FileChannel.force") },
+            moveFile = { source, target, options ->
+                observedOptions.add(options.toList())
+                attempts++
+                when (attempts) {
+                    1 -> throw AtomicMoveNotSupportedException(source.toString(), target.toString(), "unsupported")
+                    2 -> throw AccessDeniedException(target.toString())
+                    else -> Files.move(source, target, *options)
+                }
+            },
+            sleep = { delayMs -> sleepDelays.add(delayMs) },
+            isWindows = true,
+            retryDelaysMs = longArrayOf(10L, 25L),
+        )
+        val fileSystem = TestJvmAppFileSystem(tempRoot, writer)
+        try {
+            val source = File(tempRoot, "staging/icon.png").apply {
+                parentFile.mkdirs()
+                writeBytes("moved-bytes".encodeToByteArray())
+            }
+            val target = File(tempRoot, "final/icon.png")
+
+            fileSystem.moveAtomically(FileRef(source.absolutePath), FileRef(target.absolutePath))
+
+            assertFalse(source.exists())
+            assertContentEquals("moved-bytes".encodeToByteArray(), target.readBytes())
+            assertEquals(3, attempts)
+            assertEquals(listOf(10L), sleepDelays)
+            assertEquals<List<List<CopyOption>>>(
+                listOf(
+                    listOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE),
+                    listOf(StandardCopyOption.REPLACE_EXISTING),
+                    listOf(StandardCopyOption.REPLACE_EXISTING),
+                ),
+                observedOptions,
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

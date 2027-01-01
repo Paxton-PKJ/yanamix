@@ -339,6 +339,63 @@ class DesktopPlayerScreenshotSaverTest {
         report.writeText(resolved.path)
     }
 
+    @Test
+    fun linuxPicturesDirectoryResolvesEnvThenUserDirsThenHomePicturesFallback() {
+        val fakeHome = File(workDir, "home/alice").apply { mkdirs() }
+        val userDirs = File(workDir, "user-dirs.dirs").apply {
+            writeText(
+                """
+                # Freedesktop user dirs
+                XDG_PICTURES_DIR="${'$'}HOME/MyShots"
+                """.trimIndent(),
+            )
+        }
+
+        val fromEnv = linuxPicturesDirectory(
+            env = mapOf("XDG_PICTURES_DIR" to "/tmp/custom-pics"),
+            userHome = fakeHome.path,
+            userDirsFile = userDirs,
+        )
+        assertEquals(File("/tmp/custom-pics"), fromEnv)
+
+        val fromUserDirs = linuxPicturesDirectory(
+            env = emptyMap(),
+            userHome = fakeHome.path,
+            userDirsFile = userDirs,
+        )
+        assertEquals(File(fakeHome, "MyShots"), fromUserDirs)
+
+        val fallback = linuxPicturesDirectory(
+            env = emptyMap(),
+            userHome = fakeHome.path,
+            userDirsFile = File(workDir, "missing-user-dirs.dirs"),
+        )
+        assertEquals(File(fakeHome, "Pictures"), fallback)
+    }
+
+    @Test
+    fun desktopPicturesDirectoryRoutesNonWindowsToLinuxResolver() {
+        val expected = File(workDir, "linux-pics")
+        val resolved = desktopPicturesDirectory(
+            osName = "Linux",
+            windowsResolver = { error("Shell32Util must not be invoked on Linux") },
+            linuxResolver = { expected },
+        )
+        assertEquals(expected, resolved)
+    }
+
+    @Test
+    fun linkageErrorDuringPicturesDirectoryLookupIsReportedAsLocalFailure() = runTest {
+        val saver = DesktopPlayerScreenshotSaver(
+            resolvePicturesDirectory = { throw UnsatisfiedLinkError("shell32 not available") },
+        )
+
+        val result = saver.save(PlayerScreenshot(pngLikeBytes(12), 2, 2), "shot.png")
+
+        val failure = assertIs<PlayerScreenshotSaveResult.Failure>(result)
+        assertIs<UnsatisfiedLinkError>(failure.cause)
+    }
+
     private fun leftoverTempFiles(directory: File): List<File> =
         directory.walkTopDown()
             .filter { it.isFile && it.name.startsWith("yanamix-screenshot-") && it.name.endsWith(".tmp") }

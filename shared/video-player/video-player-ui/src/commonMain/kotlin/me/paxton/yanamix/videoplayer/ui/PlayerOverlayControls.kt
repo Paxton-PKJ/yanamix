@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,11 +15,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -39,14 +43,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -67,6 +77,19 @@ import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
+internal val PlayerSeekStep: Duration = 10.seconds
+
+// 仅用于测试观测按键是否绕过根层 onPreviewKeyEvent 真正到达时间轴子控件，生产环境默认为 null（零开销）。
+internal val LocalTimelineKeyEventObserver = staticCompositionLocalOf<((KeyEvent) -> Unit)?> { null }
+
+internal const val PlayerCommandErrorLiveRegionTag = "player-command-error-live-region"
+
+internal fun clampedSeekTarget(position: PlayerPosition, delta: Duration): Duration? {
+    val duration = position.duration ?: return null
+    if (duration <= Duration.ZERO) return null
+    return (position.position + delta).coerceIn(Duration.ZERO, duration)
+}
+
 private enum class PlayerOptionMenu {
     Source,
     Video,
@@ -75,6 +98,8 @@ private enum class PlayerOptionMenu {
     VideoEnhancement,
     Danmaku,
     EpisodeSelection,
+    Volume,
+    Brightness,
 }
 
 @Composable
@@ -123,6 +148,10 @@ internal fun PlayerOverlayControls(
     onDesktopVolumeChange: ((Int) -> Unit)? = null,
     onDesktopMuteToggle: (() -> Unit)? = null,
     onVolumeDraggingChange: (Boolean) -> Unit = {},
+    volumeFraction: Float? = null,
+    onVolumeChange: ((Float) -> Unit)? = null,
+    brightnessFraction: Float? = null,
+    onBrightnessChange: ((Float) -> Unit)? = null,
     playPauseFocusRequester: FocusRequester? = null,
     menuDismissSignal: Int = 0,
     onFocusActivity: () -> Unit = {},
@@ -140,26 +169,55 @@ internal fun PlayerOverlayControls(
                 modifier = Modifier.padding(start = spacingS, bottom = spacingS),
             )
         }
-        TimelineControl(
-            positionProvider = positionProvider,
-            cachedRanges = cachedRanges,
-            onSeek = onSeek,
-            contentColor = contentColor,
-            seekPreviewImageUrl = seekPreviewImageUrl,
-            showSeekPreviewThumbnails = showSeekPreviewThumbnails,
-            onInteraction = onFocusActivity,
-        )
-        if (commandError != null) {
-            Spacer(modifier = Modifier.height(spacingS))
-            Text(
-                text = commandError.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = errorColor,
+        val timelineKeyObserver = LocalTimelineKeyEventObserver.current
+        if (timelineKeyObserver != null) {
+            Box(
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    timelineKeyObserver(event)
+                    false
+                },
+            ) {
+                TimelineControl(
+                    positionProvider = positionProvider,
+                    cachedRanges = cachedRanges,
+                    onSeek = onSeek,
+                    contentColor = contentColor,
+                    seekPreviewImageUrl = seekPreviewImageUrl,
+                    showSeekPreviewThumbnails = showSeekPreviewThumbnails,
+                    onInteraction = onFocusActivity,
+                )
+            }
+        } else {
+            TimelineControl(
+                positionProvider = positionProvider,
+                cachedRanges = cachedRanges,
+                onSeek = onSeek,
+                contentColor = contentColor,
+                seekPreviewImageUrl = seekPreviewImageUrl,
+                showSeekPreviewThumbnails = showSeekPreviewThumbnails,
+                onInteraction = onFocusActivity,
             )
+        }
+        Box(
+            modifier = Modifier
+                .testTag(PlayerCommandErrorLiveRegionTag)
+                .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+        ) {
+            if (commandError != null) {
+                Column {
+                    Spacer(modifier = Modifier.height(spacingS))
+                    Text(
+                        text = commandError.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = errorColor,
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(spacingM))
         PlayerControlRow(
             state = state,
+            positionProvider = positionProvider,
             inputProfile = inputProfile,
             tracks = tracks,
             selected = selected,
@@ -167,6 +225,7 @@ internal fun PlayerOverlayControls(
             strings = strings,
             contentColor = contentColor,
             onPlayPause = onPlayPause,
+            onSeek = onSeek,
             onVideoSelected = onVideoSelected,
             onAudioSelected = onAudioSelected,
             onSubtitleSelected = onSubtitleSelected,
@@ -188,6 +247,10 @@ internal fun PlayerOverlayControls(
             onDesktopVolumeChange = onDesktopVolumeChange,
             onDesktopMuteToggle = onDesktopMuteToggle,
             onVolumeDraggingChange = onVolumeDraggingChange,
+            volumeFraction = volumeFraction,
+            onVolumeChange = onVolumeChange,
+            brightnessFraction = brightnessFraction,
+            onBrightnessChange = onBrightnessChange,
             videoEnhancementMode = videoEnhancementMode,
             onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
             playPauseFocusRequester = playPauseFocusRequester,
@@ -200,6 +263,7 @@ internal fun PlayerOverlayControls(
 @Composable
 private fun PlayerControlRow(
     state: PlayerState,
+    positionProvider: () -> PlayerPosition,
     inputProfile: InputProfile,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
@@ -207,6 +271,7 @@ private fun PlayerControlRow(
     strings: PlayerOverlayStrings,
     contentColor: Color,
     onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
@@ -228,6 +293,10 @@ private fun PlayerControlRow(
     onDesktopVolumeChange: ((Int) -> Unit)? = null,
     onDesktopMuteToggle: (() -> Unit)? = null,
     onVolumeDraggingChange: (Boolean) -> Unit = {},
+    volumeFraction: Float? = null,
+    onVolumeChange: ((Float) -> Unit)? = null,
+    brightnessFraction: Float? = null,
+    onBrightnessChange: ((Float) -> Unit)? = null,
     videoEnhancementMode: VideoEnhancementMode? = null,
     onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     playPauseFocusRequester: FocusRequester? = null,
@@ -256,6 +325,12 @@ private fun PlayerControlRow(
         }
     }
 
+    val showDesktopVolumeControl =
+        inputProfile == InputProfile.Pointer &&
+            desktopVolumeState != null &&
+            onDesktopVolumeChange != null &&
+            onDesktopMuteToggle != null
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -272,6 +347,17 @@ private fun PlayerControlRow(
                     modifier = focusActivityModifier,
                     enabled = onPlayPrevious != null,
                     onClick = { onPlayPrevious?.invoke() },
+                )
+            }
+            PlayerPositionReadScope(positionProvider) { position ->
+                val target = clampedSeekTarget(position, -PlayerSeekStep)
+                PlayerIconButton(
+                    icon = Icons.Filled.Replay10,
+                    label = strings.skipBackward,
+                    contentColor = contentColor,
+                    modifier = focusActivityModifier,
+                    enabled = state != PlayerState.Released && target != null,
+                    onClick = { clampedSeekTarget(positionProvider(), -PlayerSeekStep)?.let(onSeek) },
                 )
             }
             val showsPauseAction = playerShowsPauseAction(state)
@@ -291,6 +377,17 @@ private fun PlayerControlRow(
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
             )
+            PlayerPositionReadScope(positionProvider) { position ->
+                val target = clampedSeekTarget(position, PlayerSeekStep)
+                PlayerIconButton(
+                    icon = Icons.Filled.Forward10,
+                    label = strings.skipForward,
+                    contentColor = contentColor,
+                    modifier = focusActivityModifier,
+                    enabled = state != PlayerState.Released && target != null,
+                    onClick = { clampedSeekTarget(positionProvider(), PlayerSeekStep)?.let(onSeek) },
+                )
+            }
             if (showEpisodeNavigation) {
                 PlayerIconButton(
                     icon = Icons.Filled.SkipNext,
@@ -301,12 +398,7 @@ private fun PlayerControlRow(
                     onClick = { onPlayNext?.invoke() },
                 )
             }
-            if (
-                inputProfile == InputProfile.Pointer &&
-                desktopVolumeState != null &&
-                onDesktopVolumeChange != null &&
-                onDesktopMuteToggle != null
-            ) {
+            if (showDesktopVolumeControl) {
                 DesktopVolumeControl(
                     volumeState = desktopVolumeState,
                     strings = strings,
@@ -315,6 +407,7 @@ private fun PlayerControlRow(
                     onVolumeChange = onDesktopVolumeChange,
                     onMuteToggle = onDesktopMuteToggle,
                     onDraggingChange = onVolumeDraggingChange,
+                    buttonModifier = focusActivityModifier,
                 )
             }
         }
@@ -324,6 +417,29 @@ private fun PlayerControlRow(
             horizontalArrangement = Arrangement.spacedBy(spacingS),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 桌面指针档位已渲染内联音量与静音控件时，隐藏右侧弹出音量入口，避免同一桌面后端出现两个音量入口。
+            if (!showDesktopVolumeControl && volumeFraction != null && onVolumeChange != null) {
+                VolumeAdjustMenu(
+                    volumeFraction = volumeFraction,
+                    onVolumeChange = onVolumeChange,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Volume,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Volume, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (brightnessFraction != null && onBrightnessChange != null) {
+                BrightnessAdjustMenu(
+                    brightnessFraction = brightnessFraction,
+                    onBrightnessChange = onBrightnessChange,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Brightness,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Brightness, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
             if (sources.size > 1) {
                 SourceMenu(
                     sources = sources,
@@ -443,6 +559,7 @@ private fun DesktopVolumeControl(
     onVolumeChange: (Int) -> Unit,
     onMuteToggle: () -> Unit,
     onDraggingChange: (Boolean) -> Unit,
+    buttonModifier: Modifier = Modifier,
 ) {
     var draggingValue by remember { mutableStateOf<Float?>(null) }
     DisposableEffect(Unit) {
@@ -462,7 +579,7 @@ private fun DesktopVolumeControl(
         effectivePercent < 50 -> Icons.AutoMirrored.Filled.VolumeDown
         else -> Icons.AutoMirrored.Filled.VolumeUp
     }
-    val muteLabel = if (volumeState.isMuted) strings.unmute else strings.mute
+    val muteLabel = if (volumeState.isMuted) strings.unmuteVolume else strings.muteVolume
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(spacingS),
@@ -472,6 +589,7 @@ private fun DesktopVolumeControl(
             icon = volumeIcon,
             label = muteLabel,
             contentColor = contentColor,
+            modifier = buttonModifier,
             enabled = enabled,
             onClick = onMuteToggle,
         )

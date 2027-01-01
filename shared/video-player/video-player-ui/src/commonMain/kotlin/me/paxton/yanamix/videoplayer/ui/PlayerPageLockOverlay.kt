@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -21,6 +22,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
@@ -67,12 +69,19 @@ fun PlayerPageLockOverlay(
 ) {
     val unlockLabel = appStringResource(AppStrings.player_unlock)
     val focusRequester = remember { FocusRequester() }
+    // 自动隐藏时解除按钮会卸载；若整棵树无聚焦节点，Compose 的 FocusOwner 不会把 DirectionCenter 等
+    // 非焦点遍历按键派发到根节点的 onPreviewKeyEvent。隐藏时把焦点暂驻在始终挂载的透明遮罩上，
+    // 保证所有遥控器/键盘事件在隐藏态下仍经过 App 根键门控（playerPageLockKeyGate）。
+    val backdropFocusRequester = remember { FocusRequester() }
 
     // 可见性状态机：入锁先可见；静止 3 秒 → 淡出 300ms → 隐藏。任何真实指针活动经 interactionVersion 复位。
     var visibility by remember { mutableStateOf(OverlayVisibilityState.Visible) }
     var interactionVersion by remember { mutableIntStateOf(0) }
     // 键盘退路请求焦点时置位：等解除按钮重新组合后再落焦点（自动隐藏态下按钮此前不在组合树中）。
     var pendingFocus by remember { mutableStateOf(false) }
+    // 成对消费的激活键：仅在解除按钮已聚焦时观测到 KeyDown 才记录，KeyUp 匹配时解除。
+    // 这样隐藏态/失焦态下的首次唤醒按键即便在 KeyUp 到达前已完成聚焦，也不会在同一按压松开时误解除。
+    var armedActivationKey by remember { mutableStateOf<Key?>(null) }
 
     LaunchedEffect(interactionVersion) {
         visibility = OverlayVisibilityState.Visible
@@ -91,6 +100,12 @@ fun PlayerPageLockOverlay(
         onVisibilityStateChange?.invoke(visibility)
         if (visibility == OverlayVisibilityState.Hidden) {
             lockState.isUnlockFocused = false
+            armedActivationKey = null
+            try {
+                backdropFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+                // 遮罩尚未附着到焦点树时忽略；后续重组或焦点请求仍保持锁定态。
+            }
         }
     }
     DisposableEffect(lockState, onVisibilityStateChange) {
@@ -172,10 +187,12 @@ fun PlayerPageLockOverlay(
             },
     ) {
         // 透明遮罩：始终保留，消费一切指针变化（含隐藏后与显示时按钮之外区域）。即便下方将来出现其它响应者，
-        // 锁定态也不放行任何一次点击/拖动。
+        // 锁定态也不放行任何一次点击/拖动。同时作为自动隐藏期间的焦点宿主，确保遥控器按键仍能触发根键门控。
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .focusRequester(backdropFocusRequester)
+                .focusable(enabled = visibility == OverlayVisibilityState.Hidden)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -194,14 +211,28 @@ fun PlayerPageLockOverlay(
                     onClick = onUnlock,
                     modifier = Modifier
                         .focusRequester(focusRequester)
-                        .onFocusChanged { lockState.isUnlockFocused = it.isFocused }
-                        // 激活键**成对消费**：KeyDown 只吞不下手，KeyUp 才真正解除。若在 KeyDown 就解除，锁层会在
-                        // 同一按键的 KeyUp 到达前卸载，KeyUp 便落到底层节点（可能激活底层按钮）。改为 KeyUp 解除 +
-                        // Down/Up 都消费，杜绝该穿透；解锁只发生一次（KeyUp）。
+                        .onFocusChanged {
+                            lockState.isUnlockFocused = it.isFocused
+                            if (!it.isFocused) {
+                                armedActivationKey = null
+                            }
+                        }
+                        // 激活键**成对消费**：仅在解除按钮已聚焦时观测到匹配的 KeyDown 后，KeyUp 才真正解除。
+                        // 若在 KeyDown 就解除，锁层会在同一按键的 KeyUp 到达前卸载，KeyUp 便落到底层节点；
+                        // 若不校验匹配 KeyDown，隐藏态/失焦态的首次唤醒按压在聚焦后的 KeyUp 就会同次误解除。
+                        // Down/Up 都消费，杜绝穿透；解锁只发生一次（KeyUp）。
                         // 带 Alt 时不算激活：Alt+Space 之类的系统组合不解除（App 根门控也会先把它拦下）。
                         .onPreviewKeyEvent { event ->
                             if (!event.isAltPressed && isPageLockActivationKey(event.key)) {
-                                if (event.type == KeyEventType.KeyUp) onUnlock()
+                                when (event.type) {
+                                    KeyEventType.KeyDown -> armedActivationKey = event.key
+                                    KeyEventType.KeyUp -> {
+                                        if (armedActivationKey == event.key) {
+                                            armedActivationKey = null
+                                            onUnlock()
+                                        }
+                                    }
+                                }
                                 true
                             } else {
                                 false

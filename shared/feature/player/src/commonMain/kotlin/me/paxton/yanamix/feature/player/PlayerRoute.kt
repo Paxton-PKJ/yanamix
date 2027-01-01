@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -63,6 +64,8 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.state.toUiText
@@ -557,6 +560,20 @@ fun PlayerRoute(
         }
     }
 
+    // 平台前后台生命周期观察：Android Activity 进入 ON_STOP（且非配置变更）时立即暂停当前活跃播放器
+    // （包含 Loading 期间清除 desiredPlaying 意图），回到前台不自动恢复；Desktop 侧为空实现。
+    ObservePlatformPlaybackLifecycle(
+        onBackground = {
+            val activePlayer = player ?: return@ObservePlatformPlaybackLifecycle
+            if (!shouldPausePlayerForBackground(activePlayer.state.value)) return@ObservePlatformPlaybackLifecycle
+            routeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withPageScope(PlayerPageScope) {
+                    pausePlayerForBackground(activePlayer, appLogger)
+                }
+            }
+        },
+    )
+
     LaunchedEffect(isExiting, mediaLifecyclePlayer) {
         if (isExiting) {
             // 开始退出即取消在途锁定前置：退出动画期间 route 被保留，晚返回的 native 抑制不得再置锁。
@@ -955,7 +972,9 @@ private fun PlayerScreenshotNotice(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium,
                 // fill=false：允许在极窄宽度下收缩到内容以下换行，同时为右侧关闭按钮保留布局空间。
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .statusLiveRegion(StatusLiveRegionRole.Status),
             )
             IconButton(onClick = onDismiss) {
                 Icon(
@@ -1042,6 +1061,38 @@ internal suspend fun updateVideoEnhancementMode(
         throw error
     } catch (error: Throwable) {
         logVideoEnhancementChange(appLogger, mode, error)
+    }
+}
+
+internal fun shouldPausePlayerForBackground(state: PlayerState): Boolean =
+    state == PlayerState.Playing ||
+        state == PlayerState.Buffering ||
+        state == PlayerState.Loading
+
+internal suspend fun pausePlayerForBackground(
+    player: MediaPlayer,
+    appLogger: AppLogger?,
+) {
+    if (!shouldPausePlayerForBackground(player.state.value)) return
+    try {
+        when (val result = player.pause()) {
+            is PlayerResult.Success -> Unit
+            is PlayerResult.Failure -> appLogger?.log(
+                LogLevel.Warning,
+                PlayerRouteLogTag,
+                "播放器退到后台暂停失败: ${result.error.message}",
+            )
+        }
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (throwable: Throwable) {
+        currentCoroutineContext().ensureActive()
+        appLogger?.log(
+            LogLevel.Warning,
+            PlayerRouteLogTag,
+            "播放器退到后台暂停异常: ${throwable.message ?: throwable::class.simpleName}",
+            cause = throwable,
+        )
     }
 }
 

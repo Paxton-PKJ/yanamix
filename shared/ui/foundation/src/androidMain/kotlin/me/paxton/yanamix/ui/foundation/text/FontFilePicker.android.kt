@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.text
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -36,7 +37,13 @@ actual fun rememberFontFilePicker(onPicked: (FontPick?) -> Unit): () -> Unit {
             currentOnPicked(pick)
         }
     }
-    return { launcher.launch(arrayOf("*/*")) }
+    return {
+        try {
+            launcher.launch(arrayOf("*/*"))
+        } catch (_: ActivityNotFoundException) {
+            currentOnPicked(null)
+        }
+    }
 }
 
 private fun displayName(context: Context, uri: Uri): String? {

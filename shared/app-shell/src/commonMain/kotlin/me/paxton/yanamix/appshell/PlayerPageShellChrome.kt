@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.videoplayer.ui.isPageLockActivationKey
@@ -132,27 +135,58 @@ internal fun PlayerOverlayChromeLayout(
  * 为什么必须在 App 根而不是锁层内部：键事件只在焦点位于锁层子树内时才经过锁层；焦点落在底层节点时事件
  * 根本不经过锁层，只有根上的 preview 阶段才能截住。
  */
+@Composable
 internal fun Modifier.playerPageLockKeyGate(
     locked: Boolean,
     unlockFocused: () -> Boolean,
     onRequestUnlockFocus: () -> Unit,
-): Modifier =
-    if (!locked) {
+): Modifier {
+    // 记录在解锁按钮未聚焦时用于唤醒的按键：同一次按压持续被消费到对应 KeyUp，
+    // 避免按钮恢复焦点后长按/自动重复产生的 KeyDown 被放行到锁层并在松手时同次误解锁。
+    val suppressedWakeKeys = remember(locked) { mutableSetOf<Key>() }
+    return if (!locked) {
         this
     } else {
         this.onPreviewKeyEvent { event ->
             when {
                 // 明确的 OS 窗口组合：Alt+F4 放行给系统，应用不消费。
                 event.isAltPressed && event.key == Key.F4 -> false
-                // 解除按钮已聚焦：把激活键放行给真实的解除处理器（锁层成对消费并解除），且不带 Alt。
+                // 正在进行中的唤醒按压：持续消费焦点恢复后的重复 KeyDown，直到对应 KeyUp 才解除抑制。
+                event.key in suppressedWakeKeys -> {
+                    if (event.type == KeyEventType.KeyUp) {
+                        suppressedWakeKeys.remove(event.key)
+                    } else if (event.type == KeyEventType.KeyDown && !event.isAltPressed && !unlockFocused()) {
+                        onRequestUnlockFocus()
+                    }
+                    true
+                }
+                // 解除按钮已聚焦：把激活键（含 TV 遥控器确认键 DirectionCenter）放行给真实的解除处理器
+                // （锁层在观测到匹配 KeyDown 后于 KeyUp 成对消费并解除），且不带 Alt。
                 !event.isAltPressed && unlockFocused() && isPageLockActivationKey(event.key) -> false
-                // 焦点被底层抢走时按 Tab：请求回解除按钮并消费本次 Tab（焦点不越层）。
+                // 焦点被底层抢走或自动隐藏时按 Tab：请求回解除按钮并消费本次 Tab（焦点不越层）。
                 event.key == Key.Tab -> {
                     onRequestUnlockFocus()
                     true
                 }
-                // 其余一律消费：非解除焦点的 Enter/Space、所有 Alt+普通应用键、F5、方向键、字母……
+                // 解除按钮未聚焦（自动隐藏后未组合或焦点被底层抢走）：按激活键或 D-pad 方向键唤醒并聚焦
+                // 解除按钮，同时消费本次按压直到对应 KeyUp（含焦点恢复后的重复 KeyDown），不误解除也不穿透到底层。
+                !event.isAltPressed && !unlockFocused() && isPageLockWakeKey(event.key) -> {
+                    if (event.type == KeyEventType.KeyDown) {
+                        suppressedWakeKeys.add(event.key)
+                        onRequestUnlockFocus()
+                    }
+                    true
+                }
+                // 其余一律消费：所有 Alt+普通应用键、F5、已聚焦时的方向键、字母……
                 else -> true
             }
         }
     }
+}
+
+private fun isPageLockWakeKey(key: Key): Boolean =
+    isPageLockActivationKey(key) ||
+        key == Key.DirectionUp ||
+        key == Key.DirectionDown ||
+        key == Key.DirectionLeft ||
+        key == Key.DirectionRight

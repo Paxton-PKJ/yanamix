@@ -127,6 +127,54 @@ class PlayerOverlayVolumeControlsTest {
     }
 
     @Test
+    fun pointerProfileWithDesktopVolumeDoesNotRenderDuplicatePopoverVolumeEntry() = runComposeUiTest {
+        var profile by mutableStateOf(InputProfile.Pointer)
+        setContent {
+            CompositionLocalProvider(LocalInputProfile provides profile) {
+                Box(Modifier.background(Color.Black).size(width = 1000.dp, height = 600.dp)) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Paused,
+                        positionProvider = { PlayerPosition(10.seconds, 100.seconds) },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = {},
+                        onSeek = {},
+                        onStop = {},
+                        onExit = {},
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        pageLock = PlayerPageLockState(),
+                        desktopVolumeState = PlayerVolumeState(volumePercent = 70, isMuted = false),
+                        onDesktopVolumeChange = {},
+                        onDesktopMuteToggle = {},
+                        volumeFraction = 0.7f,
+                        onVolumeChange = {},
+                        brightnessFraction = 0.5f,
+                        onBrightnessChange = {},
+                    )
+                }
+            }
+        }
+
+        // On Pointer with desktop volume support, only the inline slider + mute toggle appear (single volume entry).
+        onNodeWithContentDescription(muteLabel).assertExists()
+        onNodeWithContentDescription(volumeLabel).assertExists()
+        onNodeWithContentDescription("亮度").assertExists()
+
+        // On Touch, desktop inline volume is omitted and the #122 volume/brightness popovers remain available.
+        profile = InputProfile.Touch
+        waitForIdle()
+        onNodeWithContentDescription(muteLabel).assertDoesNotExist()
+        onNodeWithContentDescription(volumeLabel).assertExists()
+        onNodeWithContentDescription("亮度").assertExists()
+    }
+
+    @Test
     fun draggingVolumeSliderUpdatesVolumeAndPausesOverlayAutoHide() = runComposeUiTest {
         var volumeState by mutableStateOf(PlayerVolumeState(volumePercent = 50, isMuted = false))
         val reportedVolumes = mutableListOf<Int>()

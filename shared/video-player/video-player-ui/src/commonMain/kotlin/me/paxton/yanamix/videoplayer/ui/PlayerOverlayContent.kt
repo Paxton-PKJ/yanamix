@@ -34,7 +34,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -47,6 +51,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
@@ -268,11 +273,14 @@ fun PlayerOverlayContent(
     val onPlayPreviousState = rememberUpdatedState(onPlayPrevious)
     val onBrightnessState = rememberUpdatedState(onBrightnessChange)
     val onVolumeState = rememberUpdatedState(onVolumeChange)
+    val desktopVolumeStateState = rememberUpdatedState(desktopVolumeState)
+    val onDesktopVolumeChangeState = rememberUpdatedState(onDesktopVolumeChange)
     val optionsState = rememberUpdatedState(interactionOptions)
     val speedBoostState = rememberUpdatedState(speedBoost)
     // 长按加速的「基准倍率」来源：pointerInput(Unit) 只捕获一次 lambda，故当前倍率经 rememberUpdatedState 取最新值，
     // 避免用到首帧的陈旧值。长按期间宿主忽略 SpeedChanged 回报，故这里读到的恒为加速前基准（Q9 相对加速的原点）。
     val currentSpeedState = rememberUpdatedState(currentSpeed)
+    val onSpeedSelectedState = rememberUpdatedState(onSpeedSelected)
 
     // 持久化根焦点容器与 Play/Pause 焦点恢复：隐藏态子控件卸载时由根容器承接遥控器/媒体键，
     // 唤醒或关闭弹层/倍速轮盘后将焦点交回 Play/Pause 按钮。
@@ -285,7 +293,35 @@ fun PlayerOverlayContent(
 
     // 长按加速指示器当前显示倍率：非空即在 HUD 居中显示「x.x× »」；长按触发时出现、滑动调速刷新、松手清空。
     var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
+    var toggleBoostActive by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+
+    fun toggleSpeedBoost() {
+        val controller = speedBoostState.value ?: return
+        if (toggleBoostActive) {
+            toggleBoostActive = false
+            longPressSpeedLabel = null
+            controller.onEnd()
+        } else {
+            val absolute = longPressBoostedSpeed(
+                currentSpeedState.value.rate,
+                optionsState.value.longPressSpeedMultiplier,
+            )
+            toggleBoostActive = true
+            longPressSpeedLabel = absolute
+            controller.onStart(absolute)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (toggleBoostActive) {
+                toggleBoostActive = false
+                longPressSpeedLabel = null
+                speedBoostState.value?.onEnd?.invoke()
+            }
+        }
+    }
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
     // 倍速轮盘展开（speedWheelExpanded）、音量滑块拖动（volumeDragging）与菜单展开同口径：期间不自动隐藏，结束后恢复计时。
@@ -395,6 +431,44 @@ fun PlayerOverlayContent(
 
                 val wasHidden = visibilityState == OverlayVisibilityState.Hidden
                 val hasOpenModal = speedWheelExpanded || menuExpanded
+                val useDesktopVolumeShortcut =
+                    inputProfile == InputProfile.Pointer &&
+                        desktopVolumeStateState.value != null &&
+                        onDesktopVolumeChangeState.value != null
+                val shortcutVolumeFraction = if (useDesktopVolumeShortcut) {
+                    desktopVolumeStateState.value!!.volumePercent / 100f
+                } else {
+                    volumeState.value
+                }
+                val shortcutOnVolumeChange: ((Float) -> Unit)? = if (useDesktopVolumeShortcut) {
+                    { fraction ->
+                        onDesktopVolumeChangeState.value?.invoke(
+                            (fraction.coerceIn(0f, 1f) * 100f).roundToInt(),
+                        )
+                    }
+                } else {
+                    onVolumeState.value
+                }
+                if (
+                    handlePlayerOverlayKeyEvent(
+                        event = event,
+                        inputProfile = inputProfile,
+                        isLocked = pageLock.isLocked,
+                        menuOrWheelOpen = hasOpenModal,
+                        positionProvider = positionProviderState.value,
+                        onSeek = onSeekState.value,
+                        volumeFraction = shortcutVolumeFraction,
+                        onVolumeChange = shortcutOnVolumeChange,
+                        currentSpeed = currentSpeedState.value,
+                        onSpeedSelected = onSpeedSelectedState.value,
+                        onToggleSpeedBoost = speedBoostState.value?.let { { toggleSpeedBoost() } },
+                        onUserInteraction = ::onUserInteraction,
+                    )
+                ) {
+                    swallowedKeyUpKey = event.key
+                    return@onPreviewKeyEvent true
+                }
+
                 val action = mapPlayerKeyEventToAction(
                     event = event,
                     overlayVisible = !wasHidden,
@@ -759,6 +833,20 @@ fun PlayerOverlayContent(
                         volumeDragging = dragging
                         onUserInteraction()
                     },
+                    volumeFraction = volumeFraction,
+                    onVolumeChange = onVolumeChange?.let { change ->
+                        { fraction ->
+                            onUserInteraction()
+                            change(fraction)
+                        }
+                    },
+                    brightnessFraction = brightnessFraction,
+                    onBrightnessChange = onBrightnessChange?.let { change ->
+                        { fraction ->
+                            onUserInteraction()
+                            change(fraction)
+                        }
+                    },
                     videoEnhancementMode = videoEnhancementMode,
                     onVideoEnhancementModeSelected = onVideoEnhancementModeSelected?.let { select ->
                         { mode ->
@@ -824,6 +912,13 @@ fun PlayerOverlayContent(
                     onSpeedSelected(rate)
                 },
                 onTransitioningChange = { speedTransitioning = it },
+                speedBoostActive = toggleBoostActive,
+                onToggleSpeedBoost = speedBoost?.let {
+                    {
+                        onUserInteraction()
+                        toggleSpeedBoost()
+                    }
+                },
                 strings = strings,
                 contentColor = Color.White,
                 alpha = overlayAlpha,
@@ -880,5 +975,84 @@ fun PlayerOverlayContent(
             longPressSpeedLabel = longPressSpeedLabel,
             strings = strings,
         )
+    }
+}
+
+internal fun handlePlayerOverlayKeyEvent(
+    event: KeyEvent,
+    inputProfile: InputProfile = InputProfile.Pointer,
+    isLocked: Boolean,
+    menuOrWheelOpen: Boolean,
+    positionProvider: () -> PlayerPosition,
+    onSeek: (Duration) -> Unit,
+    volumeFraction: Float?,
+    onVolumeChange: ((Float) -> Unit)?,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
+    onToggleSpeedBoost: (() -> Unit)?,
+    onUserInteraction: () -> Unit,
+): Boolean {
+    if (isLocked || menuOrWheelOpen) return false
+    if (event.type != KeyEventType.KeyDown) return false
+    if (event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return false
+
+    // Remote 档位（TV 遥控器）下将方向键保留给焦点导航与时间轴（并兼容 #121 的遥控器分发逻辑），
+    // 不在根层截获方向键作全局跳播或音量调节。
+    val allowDirectionalShortcuts = inputProfile != InputProfile.Remote
+
+    return when (event.key) {
+        Key.DirectionLeft -> {
+            if (!allowDirectionalShortcuts) return false
+            val target = clampedSeekTarget(positionProvider(), -PlayerSeekStep) ?: return false
+            onUserInteraction()
+            onSeek(target)
+            true
+        }
+        Key.DirectionRight -> {
+            if (!allowDirectionalShortcuts) return false
+            val target = clampedSeekTarget(positionProvider(), PlayerSeekStep) ?: return false
+            onUserInteraction()
+            onSeek(target)
+            true
+        }
+        Key.DirectionUp -> {
+            if (!allowDirectionalShortcuts) return false
+            if (volumeFraction == null || onVolumeChange == null) return false
+            onUserInteraction()
+            onVolumeChange(stepLevelFraction(volumeFraction, PlayerLevelStep))
+            true
+        }
+        Key.DirectionDown -> {
+            if (!allowDirectionalShortcuts) return false
+            if (volumeFraction == null || onVolumeChange == null) return false
+            onUserInteraction()
+            onVolumeChange(stepLevelFraction(volumeFraction, -PlayerLevelStep))
+            true
+        }
+        Key.LeftBracket,
+        Key.Minus,
+        -> {
+            if (onSpeedSelected == null) return false
+            val next = stepPlaybackSpeedPercent((currentSpeed.rate * 100f).roundToInt(), direction = -1)
+            onUserInteraction()
+            if (next != null) onSpeedSelected(next / 100f)
+            true
+        }
+        Key.RightBracket,
+        Key.Equals,
+        -> {
+            if (onSpeedSelected == null) return false
+            val next = stepPlaybackSpeedPercent((currentSpeed.rate * 100f).roundToInt(), direction = 1)
+            onUserInteraction()
+            if (next != null) onSpeedSelected(next / 100f)
+            true
+        }
+        Key.B -> {
+            if (onToggleSpeedBoost == null) return false
+            onUserInteraction()
+            onToggleSpeedBoost()
+            true
+        }
+        else -> false
     }
 }

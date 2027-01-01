@@ -31,7 +31,27 @@ import me.paxton.yanamix.videoplayer.api.PlayerVideoDecoder
  * **flv demuxer 仍未启用**，因此 Flv 不申报。
  * 渲染路径：DesktopComposeCanvas / ComposeCanvas（视频帧经共享 GPU 纹理进入 Compose 合成树）。
  */
-internal fun mediampWindowsCapabilities(): PlayerCapabilities = PlayerCapabilities(
+internal fun mediampWindowsCapabilities(): PlayerCapabilities = mediampDesktopCapabilities(
+    hardwareAcceleration = setOf(PlayerHardwareAcceleration.WindowsD3d11va),
+)
+
+/**
+ * Linux MediaMP（系统 libmpv + Render API）后端能力描述。
+ *
+ * 与 Windows 共享桌面 ComposeCanvas 渲染路径与编解码能力基线，硬件加速声明 Linux 对应的
+ * VA-API / VDPAU / NVDEC，不包含 Windows 专用的 D3D11VA。
+ */
+internal fun mediampLinuxCapabilities(): PlayerCapabilities = mediampDesktopCapabilities(
+    hardwareAcceleration = setOf(
+        PlayerHardwareAcceleration.LinuxVaapi,
+        PlayerHardwareAcceleration.LinuxVdpau,
+        PlayerHardwareAcceleration.NvidiaNvdec,
+    ),
+)
+
+private fun mediampDesktopCapabilities(
+    hardwareAcceleration: Set<PlayerHardwareAcceleration>,
+): PlayerCapabilities = PlayerCapabilities(
     supportsSeek = true,
     supportsMultipleAudioTracks = true,
     supportsMultipleSubtitleTracks = true,
@@ -41,7 +61,7 @@ internal fun mediampWindowsCapabilities(): PlayerCapabilities = PlayerCapabiliti
     supportsPlaybackSpeedChange = true,
     supportsStatsOverlay = true,
     supportsSurfaceBinding = true,
-    playbackProfile = mediampWindowsPlaybackProfile(),
+    playbackProfile = mediampDesktopPlaybackProfile(hardwareAcceleration),
     surfaceCapabilities = PlayerSurfaceCapabilities(
         supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),
         renderPaths = setOf(PlayerRenderPath.ComposeCanvas),
@@ -59,7 +79,9 @@ internal fun mediampWindowsCapabilities(): PlayerCapabilities = PlayerCapabiliti
     ),
 )
 
-private fun mediampWindowsPlaybackProfile(): PlayerPlaybackProfile = PlayerPlaybackProfile(
+private fun mediampDesktopPlaybackProfile(
+    hardwareAcceleration: Set<PlayerHardwareAcceleration>,
+): PlayerPlaybackProfile = PlayerPlaybackProfile(
     // 与 runtime 启用的 demuxer 对应：matroska（mkv/mka/webm）、mov（mp4/m4v/mov）、mpegts（ts/m2ts）、
     // avi、asf（wmv/wma）。rm/rmvb 已启用但 Yanamix 能力枚举无对应项，暂不申报。
     // flv demuxer 未启用，不申报。
@@ -88,7 +110,7 @@ private fun mediampWindowsPlaybackProfile(): PlayerPlaybackProfile = PlayerPlayb
             PlayerVideoDecoder.Mpeg2,
             PlayerVideoDecoder.Vc1,
         ),
-        hardwareAcceleration = setOf(PlayerHardwareAcceleration.WindowsD3d11va),
+        hardwareAcceleration = hardwareAcceleration,
     ),
     audio = PlayerAudioCapabilities(
         // 启用的音频 decoder：aac(+aac_latm)/mp3/mp2/opus/flac/ac3/eac3/dca(DTS 含 DTS-HD MA)/

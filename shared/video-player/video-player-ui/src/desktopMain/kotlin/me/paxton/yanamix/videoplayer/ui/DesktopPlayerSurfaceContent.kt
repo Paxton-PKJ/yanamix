@@ -68,8 +68,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
     seekPreviewImageUrl: (suspend (Duration) -> String?)?,
-    // 长按加速控制器：桌面无触摸手势（长按加速仅 Touch 档位），故接收即忽略，不向 overlay 转发。
-    @Suppress("UNUSED_PARAMETER") speedBoost: PlayerSpeedBoostController?,
+    // 倍速加速控制器：转发给 overlay 供单点切换按钮与键盘快捷键使用。
+    speedBoost: PlayerSpeedBoostController?,
     // 电量百分比：桌面端未接入电量能力（其 actual 恒为 null），故接收即忽略，不向 overlay 转发。
     @Suppress("UNUSED_PARAMETER") batteryPercent: Int?,
     currentSpeed: PlaybackSpeed,
@@ -196,6 +196,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             danmakuIconState = danmakuIconState,
             interactionOptions = interactionOptions,
             seekPreviewImageUrl = seekPreviewImageUrl,
+            speedBoost = speedBoost,
             currentSpeed = currentSpeed,
             onSpeedSelected = onSpeedSelected,
             onScreenshot = onScreenshot,

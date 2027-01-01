@@ -570,7 +570,10 @@ class IconManagementStateHolderTest {
 
         override suspend fun exists(file: FileRef): Boolean {
             val path = normalizePath(file.value)
-            return path in files || path in createdDirectories
+            return path in files ||
+                path in createdDirectories ||
+                files.keys.any { it.startsWith("$path/") } ||
+                createdDirectories.any { it.startsWith("$path/") }
         }
 
         override suspend fun readBytes(file: FileRef): ByteArray =
@@ -598,6 +601,28 @@ class IconManagementStateHolderTest {
 
         override suspend fun createDirectories(directory: FileRef) {
             createdDirectories += normalizePath(directory.value)
+        }
+
+        override suspend fun moveAtomically(source: FileRef, target: FileRef) {
+            val sourcePath = normalizePath(source.value)
+            val targetPath = normalizePath(target.value)
+            if (sourcePath in files) {
+                files[targetPath] = files.remove(sourcePath)!!
+                return
+            }
+            val matchingFiles = files.keys.filter { it.startsWith("$sourcePath/") }
+            val matchingDirs = createdDirectories.filter { it == sourcePath || it.startsWith("$sourcePath/") }
+            check(matchingFiles.isNotEmpty() || matchingDirs.isNotEmpty()) {
+                "Source path not found: ${source.value}"
+            }
+            matchingFiles.forEach { oldPath ->
+                val bytes = files.remove(oldPath)!!
+                files[targetPath + oldPath.removePrefix(sourcePath)] = bytes
+            }
+            matchingDirs.forEach { oldDir ->
+                createdDirectories.remove(oldDir)
+                createdDirectories += targetPath + oldDir.removePrefix(sourcePath)
+            }
         }
 
         private fun normalizePath(path: String): String {
