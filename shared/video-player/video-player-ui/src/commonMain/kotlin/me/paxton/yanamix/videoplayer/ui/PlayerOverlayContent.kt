@@ -33,7 +33,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -52,6 +57,7 @@ import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutHandler
+import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
 import me.paxton.yanamix.ui.foundation.shortcut.ShortcutScope
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -216,6 +222,7 @@ fun PlayerOverlayContent(
 
     val strings = playerOverlayStrings()
     val inputProfile = LocalInputProfile.current
+    val hasDesktopShortcutRegistry = inputProfile == InputProfile.Pointer && LocalDesktopShortcutRegistry.current != null
 
     // 控件可见性状态管理
     var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
@@ -469,7 +476,7 @@ fun PlayerOverlayContent(
     // 自动隐藏卸载子控件后，由根容器接住焦点，避免焦点丢失导致遥控器按键无响应。
     LaunchedEffect(visibilityState) {
         if (visibilityState == OverlayVisibilityState.Hidden &&
-            (inputProfile == InputProfile.Remote || (inputProfile != InputProfile.Pointer && overlayHadFocus))
+            (inputProfile == InputProfile.Remote || overlayHadFocus)
         ) {
             try {
                 rootFocusRequester.requestFocus()
@@ -482,9 +489,7 @@ fun PlayerOverlayContent(
     // 倍速轮盘展开时会通过 Crossfade 卸载收起态按钮；若此前焦点在该按钮上，卸载会导致叠加层失焦，
     // 进而让 Back/Escape 无法到达 onPreviewKeyEvent。展开时由根容器接住焦点，收起后交回 Play/Pause。
     LaunchedEffect(speedWheelExpanded) {
-        if (speedWheelExpanded &&
-            (inputProfile == InputProfile.Remote || (inputProfile != InputProfile.Pointer && overlayHadFocus))
-        ) {
+        if (speedWheelExpanded && (inputProfile == InputProfile.Remote || overlayHadFocus)) {
             try {
                 rootFocusRequester.requestFocus()
             } catch (_: IllegalStateException) {
@@ -510,8 +515,12 @@ fun PlayerOverlayContent(
             .fillMaxSize()
             .testTag(PlayerOverlayRootTestTag)
             .onPreviewKeyEvent { event ->
-                // 桌面（Pointer）快捷键由 DesktopShortcutRegistry 统一分发，避免与遥控器/媒体键路径重复触发。
-                if (inputProfile == InputProfile.Pointer) {
+                if (pageLockState.value.isLocked) {
+                    return@onPreviewKeyEvent false
+                }
+                // 仅跳过由 DesktopShortcutRegistry 接管的桌面快捷键，避免二次处理；
+                // 媒体键与隐藏态唤醒等未由注册器消费的事件继续沿用浮层分发逻辑。
+                if (hasDesktopShortcutRegistry && isDesktopRegistryOwnedOverlayKey(event)) {
                     return@onPreviewKeyEvent false
                 }
                 if (event.type == KeyEventType.KeyUp && event.key == swallowedKeyUpKey) {
@@ -992,5 +1001,28 @@ fun PlayerOverlayContent(
             longPressSpeedLabel = longPressSpeedLabel,
             strings = strings,
         )
+    }
+}
+
+private fun isDesktopRegistryOwnedOverlayKey(event: KeyEvent): Boolean {
+    if (event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) {
+        return false
+    }
+    if (event.isShiftPressed) {
+        return event.key == Key.P || event.key == Key.N
+    }
+    return when (event.key) {
+        Key.Spacebar,
+        Key.K,
+        Key.DirectionLeft,
+        Key.DirectionRight,
+        Key.J,
+        Key.L,
+        Key.F,
+        Key.I,
+        Key.Escape,
+        -> true
+
+        else -> false
     }
 }

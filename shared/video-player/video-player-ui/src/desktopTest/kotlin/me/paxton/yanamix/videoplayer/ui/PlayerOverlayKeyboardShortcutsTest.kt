@@ -11,13 +11,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
@@ -278,13 +283,18 @@ class PlayerOverlayKeyboardShortcutsTest {
     }
 
     @Test
-    fun pointerModeDismissesVideoEnhancementMenuFirstAndIsolatesRemotePreviewKeyHandler() = runComposeUiTest {
+    fun pointerModeDismissesVideoEnhancementMenuFirstAndDispatchesMediaKeysOnce() = runComposeUiTest {
         val registry = DesktopShortcutRegistry()
         var isFullscreen by mutableStateOf(true)
         var playPauseCount = 0
+        var stopCount = 0
+        var prevCount = 0
+        var nextCount = 0
         var exitCount = 0
         var backStackHandled = 0
+        val seeks = mutableListOf<Duration>()
         val selectedModes = mutableListOf<VideoEnhancementMode>()
+        val windowKeyDownConsumed = mutableListOf<Pair<Key, Boolean>>()
         val language = AppLanguageSettings.lockedDisplayLanguage
         val anime4kLabel = resolveAppString(language, AppStrings.player_anime4k_enhancement)
         val qualityLabel = resolveAppString(language, AppStrings.player_enhancement_quality)
@@ -303,7 +313,19 @@ class PlayerOverlayKeyboardShortcutsTest {
                 LocalInputMode provides InputMode.Pointer,
                 LocalDesktopShortcutRegistry provides registry,
             ) {
-                Box(Modifier.background(Color.Black).size(900.dp, 600.dp)) {
+                // Mirror desktop Window(onPreviewKeyEvent = { registry.dispatch(it) }) wrapping PlayerOverlayContent.
+                Box(
+                    Modifier
+                        .background(Color.Black)
+                        .size(900.dp, 600.dp)
+                        .onPreviewKeyEvent { keyEvent ->
+                            val consumed = registry.dispatch(keyEvent)
+                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                windowKeyDownConsumed += keyEvent.key to consumed
+                            }
+                            consumed
+                        },
+                ) {
                     PlayerOverlayContent(
                         state = PlayerState.Paused,
                         positionProvider = { PlayerPosition(position = 20.seconds, duration = 100.seconds) },
@@ -313,8 +335,8 @@ class PlayerOverlayKeyboardShortcutsTest {
                         sources = emptyList(),
                         commandError = null,
                         onPlayPause = { playPauseCount++ },
-                        onSeek = {},
-                        onStop = {},
+                        onSeek = { seeks += it },
+                        onStop = { stopCount++ },
                         onExit = { exitCount++ },
                         onVideoSelected = {},
                         onAudioSelected = {},
@@ -322,6 +344,9 @@ class PlayerOverlayKeyboardShortcutsTest {
                         onSourceSelected = {},
                         isFullscreen = isFullscreen,
                         onToggleFullscreen = { isFullscreen = !isFullscreen },
+                        showEpisodeNavigation = true,
+                        onPlayPrevious = { prevCount++ },
+                        onPlayNext = { nextCount++ },
                         videoEnhancementMode = VideoEnhancementMode.Off,
                         onVideoEnhancementModeSelected = { selectedModes += it },
                         pageLock = PlayerPageLockState(),
@@ -345,14 +370,133 @@ class PlayerOverlayKeyboardShortcutsTest {
         assertEquals(0, exitCount)
         assertEquals(emptyList(), selectedModes)
 
-        // Under Pointer mode, the root Remote onPreviewKeyEvent handler must not trigger playback keys.
+        // Single MediaPlayPause press through window dispatch -> unconsumed by registry -> handled once by overlay.
+        onNodeWithTag(PlayerOverlayRootTestTag).requestFocus()
+        waitForIdle()
         onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.MediaPlayPause) }
         waitForIdle()
+        assertEquals(listOf(Key.MediaPlayPause to false), windowKeyDownConsumed)
+        assertEquals(1, playPauseCount)
+
+        // Single Space press through the same two-layer chain: consumed by registry, not double-handled by overlay.
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.Spacebar) }
+        waitForIdle()
+        assertEquals(Key.Spacebar to true, windowKeyDownConsumed.last())
+        assertEquals(2, playPauseCount)
+
+        // Single DirectionRight press through the same two-layer chain: consumed by registry (5s seek once).
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.DirectionRight) }
+        waitForIdle()
+        assertEquals(Key.DirectionRight to true, windowKeyDownConsumed.last())
+        assertEquals(listOf(25.seconds), seeks)
+
+        // Remaining #121 media transport keys still work once each under Pointer mode.
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput {
+            pressKey(Key.MediaStop)
+            pressKey(Key.MediaRewind)
+            pressKey(Key.MediaFastForward)
+            pressKey(Key.MediaNext)
+            pressKey(Key.MediaPrevious)
+        }
+        waitForIdle()
+        assertEquals(1, stopCount)
+        assertEquals(listOf(25.seconds, 10.seconds, 30.seconds), seeks)
+        assertEquals(1, nextCount)
+        assertEquals(1, prevCount)
+    }
+
+    @Test
+    fun pointerModeRetainsHiddenWakeAndMediaKeysAndRespectsPageLock() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val registry = DesktopShortcutRegistry()
+        val lockState = PlayerPageLockState()
+        var playPauseCount = 0
+        var exitCount = 0
+        val windowKeyDownConsumed = mutableListOf<Pair<Key, Boolean>>()
+
+        setContent {
+            CompositionLocalProvider(
+                LocalInputMode provides InputMode.Pointer,
+                LocalDesktopShortcutRegistry provides registry,
+            ) {
+                Box(
+                    Modifier
+                        .background(Color.Black)
+                        .size(900.dp, 600.dp)
+                        .onPreviewKeyEvent { keyEvent ->
+                            val consumed = registry.dispatch(keyEvent)
+                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                windowKeyDownConsumed += keyEvent.key to consumed
+                            }
+                            consumed
+                        },
+                ) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Playing,
+                        positionProvider = { PlayerPosition(position = 30.seconds, duration = 100.seconds) },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = { playPauseCount++ },
+                        onSeek = {},
+                        onStop = {},
+                        onExit = { exitCount++ },
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        pageLock = lockState,
+                    )
+                }
+            }
+        }
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+
+        // Focus overlay in Pointer mode, then let controls auto-hide.
+        onNodeWithTag(PlayerOverlayRootTestTag).requestFocus()
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        mainClock.advanceTimeBy((OverlayAutoHideDelay + OverlayFadeDuration + 1.seconds).inWholeMilliseconds)
+        waitForIdle()
+        onNodeWithContentDescription("暂停").assertDoesNotExist()
+
+        // Hidden-state wake key (DirectionCenter): unconsumed by window registry, wakes overlay without toggling playback.
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.DirectionCenter) }
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        assertEquals(Key.DirectionCenter to false, windowKeyDownConsumed.last())
+        onNodeWithContentDescription("暂停").assertExists()
         assertEquals(0, playPauseCount)
 
-        // Registry-dispatched Space triggers play/pause exactly once.
-        assertTrue(pressAndRelease(registry, Key.Spacebar))
+        // Let controls auto-hide again, then press MediaPlayPause once: unconsumed by window registry, wakes overlay and triggers once.
+        mainClock.advanceTimeBy((OverlayAutoHideDelay + OverlayFadeDuration + 1.seconds).inWholeMilliseconds)
+        waitForIdle()
+        onNodeWithContentDescription("暂停").assertDoesNotExist()
+
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.MediaPlayPause) }
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        assertEquals(Key.MediaPlayPause to false, windowKeyDownConsumed.last())
+        onNodeWithContentDescription("暂停").assertExists()
+        assertEquals(1, playPauseCount)
+
+        // Page lock suppresses both window shortcuts and overlay media keys.
+        lockState.lock()
+        registry.isPageLocked = true
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        onNodeWithTag(PlayerOverlayRootTestTag).assertDoesNotExist()
+        onRoot().performKeyInput {
+            pressKey(Key.MediaPlayPause)
+            pressKey(Key.Spacebar)
+            pressKey(Key.Escape)
+        }
+        mainClock.advanceTimeByFrame()
         waitForIdle()
         assertEquals(1, playPauseCount)
+        assertEquals(0, exitCount)
     }
 }
