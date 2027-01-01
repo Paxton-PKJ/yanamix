@@ -190,8 +190,8 @@ internal fun decodeEffectivePlaybackOverlayOrNull(
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            if (stop.positionMs == null && stop.durationMs == null && stop.lastPlayedEpochMs == null) {
-                return null
+            require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
+                "ReportStop payload must contain at least one playback value."
             }
             EffectivePlaybackOverlay(
                 positionMs = stop.positionMs,
@@ -207,8 +207,8 @@ internal fun decodeEffectivePlaybackOverlayOrNull(
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            if (prog.positionMs == null && prog.durationMs == null && prog.lastPlayedEpochMs == null) {
-                return null
+            require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
+                "SetProgress payload must contain at least one playback value."
             }
             EffectivePlaybackOverlay(
                 positionMs = prog.positionMs,
