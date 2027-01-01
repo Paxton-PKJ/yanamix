@@ -852,6 +852,157 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun logoutClearsLocalSessionWhenRemoteLogoutFailsWithNetworkFailure() = runTest {
+        assertLocalLogoutSucceedsOnRemoteFailure(
+            DatasourceError.NetworkFailure("Server unreachable", cause = "ConnectException"),
+        )
+    }
+
+    @Test
+    fun logoutClearsLocalSessionWhenRemoteLogoutFailsWithResponseFailure() = runTest {
+        assertLocalLogoutSucceedsOnRemoteFailure(
+            DatasourceError.ResponseFailure("Internal server error", statusCode = 500),
+        )
+    }
+
+    @Test
+    fun logoutClearsLocalSessionWhenRemoteLogoutFailsWithAuthenticationFailed() = runTest {
+        assertLocalLogoutSucceedsOnRemoteFailure(
+            DatasourceError.AuthenticationFailed("Session rejected"),
+        )
+    }
+
+    private suspend fun TestScope.assertLocalLogoutSucceedsOnRemoteFailure(remoteFailure: DatasourceError) {
+        val serverId = ServerId("s1")
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val datasource = FakeAuthDatasource(logoutFailure = remoteFailure)
+        val inFlightInvalidations = mutableListOf<ServerId>()
+        val cacheInvalidations = mutableListOf<ServerId>()
+        val discardedQueues = mutableListOf<ServerId>()
+        val clearedCallbacks = mutableListOf<ServerId>()
+        val identityCallbacks = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = { cacheInvalidations += it },
+            invalidateInFlightCache = { inFlightInvalidations += it },
+            discardPendingOperations = { discardedQueues += it },
+            onSessionCleared = { clearedCallbacks += it },
+            onSessionIdentityChanged = { identityCallbacks += it },
+        )
+
+        val logout = repository.logout(serverId)
+
+        assertIs<DomainResult.Success<Unit>>(logout)
+        assertEquals(1, datasource.logoutCalls.size)
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(serverId)))
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value
+        assertEquals(listOf(serverId), servers.map { it.id })
+        assertFalse(servers.single().loggedIn)
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+            repository.currentUser(serverId),
+        )
+        assertNull(current.value)
+        assertEquals(listOf(serverId), inFlightInvalidations)
+        assertEquals(listOf(serverId), clearedCallbacks)
+        assertEquals(listOf(serverId), identityCallbacks)
+        assertTrue(cacheInvalidations.isEmpty(), "Best-effort logout must retain server disk cache")
+        assertTrue(discardedQueues.isEmpty(), "Best-effort logout must retain pending operations")
+    }
+
+    @Test
+    fun failingRemoteLogoutSkipsStaleCleanupAfterConcurrentRelogin() = runTest {
+        val serverId = ServerId("s1")
+        val logoutStarted = CompletableDeferred<Unit>()
+        val continueLogout = CompletableDeferred<Unit>()
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val clearedCallbacks = mutableListOf<ServerId>()
+        val identityCallbacks = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(
+                logoutFailure = DatasourceError.NetworkFailure("Server offline"),
+                logoutStarted = logoutStarted,
+                continueLogout = continueLogout,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionCleared = { clearedCallbacks += it },
+            onSessionIdentityChanged = { identityCallbacks += it },
+        )
+
+        val pendingLogout = async { repository.logout(serverId) }
+        logoutStarted.await()
+
+        val relogin = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://one.test", "demo", "secret")),
+        )
+        assertEquals(serverId, relogin.value.server.id)
+        val identityCallbacksAfterRelogin = identityCallbacks.size
+
+        continueLogout.complete(Unit)
+
+        assertIs<DomainResult.Success<Unit>>(pendingLogout.await())
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(serverId)))
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value
+        assertEquals(listOf(serverId), servers.map { it.id })
+        assertTrue(servers.single().loggedIn)
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+            repository.currentUser(serverId),
+        ).value
+        assertEquals(UserId("user-1"), current?.profile?.id)
+        assertTrue(clearedCallbacks.isEmpty(), "Stale failing logout must not fire onSessionCleared after concurrent re-login")
+        assertEquals(
+            identityCallbacksAfterRelogin,
+            identityCallbacks.size,
+            "Stale failing logout must not fire onSessionIdentityChanged after concurrent re-login",
+        )
+    }
+
+    @Test
+    fun failingRemoteLogoutSkipsStaleCleanupAfterConcurrentDelete() = runTest {
+        val serverId = ServerId("s1")
+        val logoutStarted = CompletableDeferred<Unit>()
+        val continueLogout = CompletableDeferred<Unit>()
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val clearedCallbacks = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(
+                logoutFailure = DatasourceError.NetworkFailure("Server offline"),
+                logoutStarted = logoutStarted,
+                continueLogout = continueLogout,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionCleared = { clearedCallbacks += it },
+        )
+
+        val pendingLogout = async { repository.logout(serverId) }
+        logoutStarted.await()
+
+        val deletion = async { repository.deleteServer(serverId) }
+        runCurrent()
+        continueLogout.complete(Unit)
+
+        assertIs<DomainResult.Success<Unit>>(pendingLogout.await())
+        assertIs<DomainResult.Success<Unit>>(deletion.await())
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.isEmpty(),
+        )
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(serverId)))
+        assertTrue(clearedCallbacks.isEmpty(), "Stale failing logout must not fire onSessionCleared after concurrent delete")
+    }
+
+    @Test
     fun logoutServerRecordWriteFailureRestoresTokenAndSession() = runTest {
         val settingsStore = MemorySettingsStore().apply {
             seedString(
@@ -2649,6 +2800,7 @@ class RealServerRepositoryTest {
 
     private class FakeAuthDatasource(
         private val restoreFailures: Map<String, DatasourceError> = emptyMap(),
+        private val logoutFailure: DatasourceError? = null,
         private val resolvedServerName: String? = null,
         private val resolvedServerVersion: String? = null,
         private val restoredServerVersion: String? = null,
@@ -2711,7 +2863,7 @@ class RealServerRepositoryTest {
             logoutCalls += session
             logoutStarted?.complete(Unit)
             continueLogout?.await()
-            return DatasourceResult.Success(Unit)
+            return logoutFailure?.let { DatasourceResult.Failure(it) } ?: DatasourceResult.Success(Unit)
         }
 
         override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
