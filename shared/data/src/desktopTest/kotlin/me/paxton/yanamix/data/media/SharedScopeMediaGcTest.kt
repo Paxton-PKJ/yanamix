@@ -575,18 +575,25 @@ class SharedScopeMediaGcTest {
     @Test
     fun joinedGeneratedQueryIsNotifiedOnceForThreeChangedTables() {
         Fixture().use { f ->
-            val query = f.cache.cachedQueryResultQueries
+            val snapshotQuery = f.cache.cachedQueryResultQueries
                 .selectReactiveSnapshotByKey(QUERY_CACHE_KEY, MAIN_SCOPE.serverId.value, MAIN_SCOPE.userId.value)
-            val listener = CountingListener<Unit>()
-            query.addListener(listener)
+            val snapshotListener = CountingListener<Unit>()
+            val multiTableListener = CountingListener<Unit>()
+            snapshotQuery.addListener(snapshotListener)
+            // selectReactiveSnapshotByKey 不再 JOIN CachedMediaUserState（仅依赖 CachedMediaItem）；
+            // 同时注册覆盖 GC 三张表的监听，确保同一提交内三张真实表变更只回调一次。
+            f.driver.addListener(*MEDIA_TABLES.toTypedArray(), listener = multiTableListener)
             try {
                 f.cache.transaction {
                     f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS)
-                    assertEquals(0, listener.calls, "提交前不得通知")
+                    assertEquals(0, snapshotListener.calls, "提交前不得通知")
+                    assertEquals(0, multiTableListener.calls, "提交前不得通知")
                 }
-                assertEquals(1, listener.calls, "同一提交内三张真实表变更只回调一次")
+                assertEquals(1, snapshotListener.calls, "快照查询经 CachedMediaItem 只回调一次")
+                assertEquals(1, multiTableListener.calls, "同一提交内三张真实表变更只回调一次")
             } finally {
-                query.removeListener(listener)
+                snapshotQuery.removeListener(snapshotListener)
+                f.driver.removeListener(*MEDIA_TABLES.toTypedArray(), listener = multiTableListener)
             }
         }
     }

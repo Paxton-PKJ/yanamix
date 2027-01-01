@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +49,7 @@ import me.paxton.yanamix.ui.foundation.theme.readableNonTextOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
@@ -165,11 +167,11 @@ private fun ExternalLinkButton(link: ExternalLink, onClick: (String) -> Unit) {
     val outline = readableNonTextOnPageBackground(MaterialTheme.colorScheme.outline)
     Row(
         modifier = Modifier
-            .height(externalLinkPillHeight)
+            .heightIn(min = externalLinkPillHeight)
             .clip(CircleShape)
             .border(width = 1.dp, color = outline, shape = CircleShape)
             .clickable { onClick(link.url) }
-            .padding(horizontal = spacingM),
+            .padding(horizontal = spacingM, vertical = spacingXS),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
