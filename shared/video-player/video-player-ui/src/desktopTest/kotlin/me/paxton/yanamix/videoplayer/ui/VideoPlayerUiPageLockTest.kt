@@ -554,6 +554,61 @@ class VideoPlayerUiPageLockTest {
         }
     }
 
+    @Test
+    fun anime4kMenuSelectsModeAndNotifiesPlayerAndHost() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        val qualityLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_enhancement_quality)
+        val callbackModes = mutableListOf<VideoEnhancementMode>()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        onVideoEnhancementModeChanged = { callbackModes += it },
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            onNodeWithContentDescription(anime4kLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText(qualityLabel).assertExists().performClick()
+            waitForIdle()
+
+            onNodeWithText(qualityLabel).assertDoesNotExist()
+        }
+        assertEquals(listOf(VideoEnhancementMode.Quality), player.selectedEnhancementModes)
+        assertEquals(VideoEnhancementMode.Quality, player.videoEnhancementMode)
+        assertEquals(listOf(VideoEnhancementMode.Quality), callbackModes)
+    }
+
+    @Test
+    fun anime4kEntryIsOmittedWhenPlayerDoesNotImplementVideoEnhancementSupport() {
+        val player = PlainComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            onNodeWithContentDescription(anime4kLabel).assertDoesNotExist()
+        }
+    }
+
     @Composable
     private fun Theme(content: @Composable () -> Unit) {
         MaterialTheme(content = content)
@@ -604,13 +659,37 @@ class VideoPlayerUiPageLockTest {
             return PlayerResult.Success(Unit)
         }
 
-        override val videoEnhancementMode: VideoEnhancementMode = VideoEnhancementMode.Off
+        override var videoEnhancementMode: VideoEnhancementMode = VideoEnhancementMode.Off
+            private set
+
+        val selectedEnhancementModes = mutableListOf<VideoEnhancementMode>()
 
         override fun setVideoEnhancementViewport(width: Int, height: Int) = Unit
 
         override fun setVideoEnhancementVideoSize(width: Int?, height: Int?) = Unit
 
-        override fun setVideoEnhancementMode(mode: VideoEnhancementMode) = Unit
+        override fun setVideoEnhancementMode(mode: VideoEnhancementMode) {
+            videoEnhancementMode = mode
+            selectedEnhancementModes += mode
+        }
+    }
+
+    private class PlainComposeCanvasFakePlayer(
+        private val delegate: FakeMediaPlayer = FakeMediaPlayer(),
+    ) : MediaPlayer by delegate {
+        override val capabilities = PlayerCapabilities(
+            supportsSurfaceBinding = true,
+            surfaceCapabilities = PlayerSurfaceCapabilities(
+                supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),
+                renderPaths = setOf(PlayerRenderPath.ComposeCanvas),
+            ),
+        )
+
+        override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> =
+            PlayerResult.Success(PlayerSurfaceHandle("plain-compose-canvas-fake"))
+
+        override suspend fun unbindSurface(handle: PlayerSurfaceHandle): PlayerResult<Unit> =
+            PlayerResult.Success(Unit)
     }
 
     private fun SemanticsNodeInteraction.redPixelCount(): Int {

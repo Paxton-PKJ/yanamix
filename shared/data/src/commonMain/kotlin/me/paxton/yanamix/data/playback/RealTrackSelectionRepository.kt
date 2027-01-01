@@ -2,15 +2,16 @@ package me.paxton.yanamix.data.playback
 
 import me.paxton.yanamix.data.mapStorageErrors
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.data.server.ServerRecordStore
+import me.paxton.yanamix.data.server.serverSessionConsistencyGuardFor
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -28,9 +29,12 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 class RealTrackSelectionRepository(
     private val settingsStore: SettingsStore,
 ) : TrackSelectionRepository {
-    // Fires the ref of every successful write so observers re-read. extraBufferCapacity keeps emits
-    // non-suspending; the repository has no own scope, so it cannot launch a replay cache refill.
-    private val writes = MutableSharedFlow<MediaRef>(extraBufferCapacity = 64)
+    private val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
+    private val writes = Mutex()
+
+    // Per-media revision counters keep observers sequential (a slow initial read cannot overtake a
+    // newer write) and avoid dropping updates under burst writes without re-reading unrelated media.
+    private val revisions = MutableStateFlow<Map<MediaRef, Long>>(emptyMap())
 
     override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = withStorageErrorMapping {
         val userId = readUserId(ref.serverId)
@@ -40,24 +44,25 @@ class RealTrackSelectionRepository(
     }
 
     override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> = withStorageErrorMapping {
-        val userId = readUserId(ref.serverId)
-            ?: return@withStorageErrorMapping DomainResult.Failure(
-                DomainError.Unauthorized("No active session for server: ${ref.serverId.value}"),
-            )
-        val selections = readSelections(ref.serverId, userId).toMutableMap()
-        selections[ref.mediaId.value] = selection.toDto()
-        settingsStore.writeString(selectionKey(ref.serverId, userId), json.encodeToString(selections))
-        writes.tryEmit(ref)
-        DomainResult.Success(Unit)
+        writes.withLock {
+            val userId = readUserId(ref.serverId)
+                ?: return@withLock DomainResult.Failure(
+                    DomainError.Unauthorized("No active session for server: ${ref.serverId.value}"),
+                )
+            val selections = readSelections(ref.serverId, userId).toMutableMap()
+            selections[ref.mediaId.value] = selection.toDto()
+            settingsStore.writeString(selectionKey(ref.serverId, userId), json.encodeToString(selections))
+            val currentRevision = revisions.value[ref] ?: 0L
+            revisions.value = revisions.value + (ref to (currentRevision + 1L))
+            DomainResult.Success(Unit)
+        }
     }
 
-    override fun observe(ref: MediaRef): Flow<UserTrackSelection?> {
-        val current = flow { emit(readSelectionOrNull(ref)) }
-        val onWrite = writes
-            .filter { it == ref }
+    override fun observe(ref: MediaRef): Flow<UserTrackSelection?> =
+        revisions
+            .map { it[ref] ?: 0L }
+            .distinctUntilChanged()
             .map { readSelectionOrNull(ref) }
-        return merge(current, onWrite)
-    }
 
     private suspend fun readSelectionOrNull(ref: MediaRef): UserTrackSelection? =
         when (val result = get(ref)) {
@@ -71,8 +76,10 @@ class RealTrackSelectionRepository(
     }
 
     // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：选轨按 (server, user) 分键，userId 与会话读取同源。
-    private suspend fun readUserId(serverId: ServerId): String? =
+    private suspend fun readUserId(serverId: ServerId): String? = consistencyGuard.readConsistent {
+        if (consistencyGuard.isSessionUnconfirmed(serverId)) return@readConsistent null
         ServerRecordStore(settingsStore).read().find { it.id == serverId.value }?.session?.userId
+    }
 
     private fun selectionKey(serverId: ServerId, userId: String): String =
         "trackSelection.${serverId.value}.$userId"

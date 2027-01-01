@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.Image
 import kotlin.math.roundToInt
+import me.paxton.yanamix.ui.adaptive.LocalIsTv
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
@@ -68,6 +71,8 @@ import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
 private val NavigationContentCornerRadius = 24.dp
+internal val TvOverscanHorizontalPadding = 48.dp
+internal val TvOverscanVerticalPadding = 27.dp
 
 // 竖屏侧边栏展开时，非侧边栏区域的浅灰色遮罩。用半透明黑表达浅灰，
 // 同时让用户明确侧边栏处于展开态并可点击遮罩收起。
@@ -578,10 +583,14 @@ fun YanamixNavigationScaffold(
             contentColor = scaffoldContentColor,
             snackbarHost = snackbarHost,
         ) { innerPadding ->
+            val isTv = LocalIsTv.current
+            val tvOverscanHorizontal = if (isTv && showNavigation) TvOverscanHorizontalPadding else 0.dp
+            val tvOverscanVertical = if (isTv && showNavigation) TvOverscanVerticalPadding else 0.dp
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .padding(horizontal = tvOverscanHorizontal, vertical = tvOverscanVertical),
             ) {
                 // 横屏窗口下按总宽 35% 收紧侧边栏最大展开宽度，并钳制在 220dp..280dp 区间内
                 // （当总宽 35% 小于 220dp 时，如 600dp 下为 210dp，优先保留 220dp 简中基线下限），
@@ -628,6 +637,9 @@ fun YanamixNavigationScaffold(
                             onSidebarDragStarted = ::startSidebarDrag,
                             onSidebarDragCancelled = ::cancelSidebarDrag,
                             onSidebarDragStopped = ::stopSidebarDrag,
+                            modifier = Modifier
+                                .focusRestorer()
+                                .focusGroup(),
                             animateWidth = true,
                             contentOverlap = NavigationContentCornerRadius,
                             maxExpandedWidth = sideNavMaxExpandedWidth,
@@ -636,7 +648,9 @@ fun YanamixNavigationScaffold(
                     BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .focusRestorer()
+                            .focusGroup(),
                     ) {
                         // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
                         // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。

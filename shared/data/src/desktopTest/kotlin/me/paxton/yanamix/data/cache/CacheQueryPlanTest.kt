@@ -172,7 +172,7 @@ class CacheQueryPlanTest {
         val directory = createTempDirectory("query-plan-pending-op-fresh-v16")
         val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), noOpLogger())
         try {
-            assertEquals(16L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(17L, driver.singleLong("PRAGMA user_version"))
             assertPendingOperationQueryPlans(driver)
         } finally {
             driver.close()
@@ -193,7 +193,7 @@ class CacheQueryPlanTest {
             driver.execute(null, "PRAGMA user_version = 12", 0, null)
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(16L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(17L, driver.singleLong("PRAGMA user_version"))
             val existingIndexes = driver.executeQuery(
                 identifier = null,
                 sql = "SELECT name FROM sqlite_master WHERE type = 'index'",
@@ -368,7 +368,13 @@ class CacheQueryPlanTest {
         currentLabel = "clearPendingAndFailed"
         recordedPendingOps.clearPendingAndFailed()
 
-        assertEquals(10, statements.size)
+        // Cross-kind playback/watched bucket queries (expected: PendingOperation_bucket_idx)
+        currentLabel = "deleteFailedPlaybackOrWatchedByBucket"
+        recordedPendingOps.deleteFailedPlaybackOrWatchedByBucket("server-0", "user-0", "media-nonexistent")
+        currentLabel = "deleteOlderFailedPlaybackOrWatchedByBucket"
+        recordedPendingOps.deleteOlderFailedPlaybackOrWatchedByBucket("server-0", "user-0", "media-nonexistent", 999_999L)
+
+        assertEquals(12, statements.size)
         val expectedIndexByLabel = mapOf(
             "selectPending" to "PendingOperation_state_id_idx",
             "selectFailed" to "PendingOperation_state_id_idx",
@@ -380,6 +386,8 @@ class CacheQueryPlanTest {
             "deletePendingAndFailedByCoalesceKey" to "PendingOperation_coalesce_id_idx",
             "deleteFailedByCoalesceKey" to "PendingOperation_coalesce_id_idx",
             "selectActiveByCoalesceKeyExcept" to "PendingOperation_coalesce_id_idx",
+            "deleteFailedPlaybackOrWatchedByBucket" to "PendingOperation_bucket_idx",
+            "deleteOlderFailedPlaybackOrWatchedByBucket" to "PendingOperation_bucket_idx",
         )
 
         statements.forEachIndexed { idx, (label, sql) ->
@@ -398,6 +406,18 @@ class CacheQueryPlanTest {
                 "$label must not use TEMP B-TREE: $plan",
             )
         }
+
+        // Verify PendingOperationWatermark queries use its primary key without full table scans.
+        val watermarkSelectPlan = driver.queryPlan(
+            "SELECT max_confirmed_playback_or_watched_id FROM PendingOperationWatermark WHERE server_id = ? AND user_id = ? AND entity_id = ?",
+            listOf("server-0", "user-0", "media-0"),
+        )
+        assertSearches(watermarkSelectPlan, "PendingOperationWatermark")
+        val watermarkDeletePlan = driver.queryPlan(
+            "DELETE FROM PendingOperationWatermark WHERE server_id = ?",
+            listOf("server-0"),
+        )
+        assertSearches(watermarkDeletePlan, "PendingOperationWatermark")
     }
 
     private fun noOpLogger(): AppLogger = object : AppLogger {

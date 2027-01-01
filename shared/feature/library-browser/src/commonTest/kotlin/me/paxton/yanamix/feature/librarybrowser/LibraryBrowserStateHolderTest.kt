@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
@@ -35,8 +36,13 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
+import me.paxton.yanamix.ui.foundation.component.MediaPlaybackFilter
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryBrowserStateHolderTest {
@@ -57,6 +63,55 @@ class LibraryBrowserStateHolderTest {
         }.first()
 
         assertIs<DomainError.Validation>(result.lastFailure)
+    }
+
+    @Test
+    fun applyBrowserFilterReturnsSameInstanceOnDefaultFilterAndMatchesActiveFilters() {
+        val sciFi = MediaItem(
+            ref = MediaRef(serverId, MediaId("sci-fi")),
+            title = "Dune",
+            type = MediaType.Movie,
+            productionYear = 2024,
+            genres = listOf("Sci-Fi"),
+            tags = listOf("IMAX"),
+            contentRating = "PG-13",
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = MediaId("sci-fi"),
+                status = WatchStatus.Watched,
+            ),
+        )
+        val drama = MediaItem(
+            ref = MediaRef(serverId, MediaId("drama")),
+            title = "Breaking Bad",
+            type = MediaType.Series,
+            productionYear = 2008,
+            genres = listOf("Crime", "Drama"),
+            tags = listOf("Award"),
+            contentRating = "TV-MA",
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = MediaId("drama"),
+                status = WatchStatus.InProgress,
+            ),
+        )
+        val items = listOf(sciFi, drama)
+
+        val unfiltered = items.applyBrowserFilter(MediaItemFilterState())
+        assertSame(items, unfiltered)
+
+        val filtered = items.applyBrowserFilter(
+            MediaItemFilterState(
+                selectedGenres = setOf("Crime"),
+                selectedTags = setOf("Award"),
+                selectedYears = setOf(2008),
+                selectedRatings = setOf("TV-MA"),
+                playback = MediaPlaybackFilter.InProgress,
+            ),
+        )
+        assertEquals(listOf(drama), filtered)
     }
 
     @Test

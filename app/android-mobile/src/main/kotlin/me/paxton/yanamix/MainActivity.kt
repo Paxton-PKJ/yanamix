@@ -1,6 +1,5 @@
 package me.paxton.yanamix
 
-import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -36,7 +35,7 @@ class MainActivity : ComponentActivity() {
                         onBack = onBack,
                     )
                 },
-                // 移动端全屏语义：沉浸式隐藏系统栏 + 锁横屏；退出时恢复系统栏与自动方向。
+                // 移动端全屏语义：沉浸式隐藏系统栏（不锁定屏幕方向）；退出时恢复系统栏。
                 onPlayerFullscreenChanged = { fullscreen ->
                     applyFullscreen(fullscreen)
                 },
@@ -46,14 +45,42 @@ class MainActivity : ComponentActivity() {
 
     private fun applyFullscreen(fullscreen: Boolean) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        if (fullscreen) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
+        applyMobileFullscreen(
+            fullscreen = fullscreen,
+            systemBarsController = object : SystemBarsController {
+                override var systemBarsBehavior: Int
+                    get() = controller.systemBarsBehavior
+                    set(value) {
+                        controller.systemBarsBehavior = value
+                    }
+
+                override fun hide(types: Int) {
+                    controller.hide(types)
+                }
+
+                override fun show(types: Int) {
+                    controller.show(types)
+                }
+            },
+        )
+    }
+}
+
+internal interface SystemBarsController {
+    var systemBarsBehavior: Int
+    fun hide(types: Int)
+    fun show(types: Int)
+}
+
+internal fun applyMobileFullscreen(
+    fullscreen: Boolean,
+    systemBarsController: SystemBarsController,
+) {
+    if (fullscreen) {
+        systemBarsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        systemBarsController.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        systemBarsController.show(WindowInsetsCompat.Type.systemBars())
     }
 }
