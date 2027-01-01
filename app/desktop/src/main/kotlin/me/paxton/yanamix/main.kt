@@ -58,6 +58,9 @@ import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.player.settingsDrivenMediaPlayerModule
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.ui.foundation.shortcut.DesktopBackHandler
+import me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutRegistry
+import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
 import me.paxton.yanamix.window.CaptionRect
@@ -212,6 +215,7 @@ private fun launchDesktopApp(
     var interactiveWindowResize by remember { mutableStateOf(false) }
     val danmakuFrameSourceOwner = remember { DesktopDanmakuFrameSourceOwner() }
     DisposableEffect(danmakuFrameSourceOwner) { onDispose { danmakuFrameSourceOwner.close() } }
+    val desktopShortcutRegistry = remember { DesktopShortcutRegistry() }
     val appIcon = rememberDesktopAppIconPainter()
     val requestWindowClose: () -> Unit = {
         requestDesktopApplicationClose(
@@ -228,10 +232,24 @@ private fun launchDesktopApp(
         state = windowState,
         title = "Yanamix",
         icon = appIcon,
+        onPreviewKeyEvent = { keyEvent -> desktopShortcutRegistry.dispatch(keyEvent) },
     ) {
         // The adaptive UI spec requires desktop to shrink to a half-screen portrait phone baseline.
         // Keeping the minimum width below the compact breakpoint lets Diagnostics verify Compact / PortraitUi.
         window.minimumSize = DesktopMinimumWindowSize
+
+        DisposableEffect(window, desktopShortcutRegistry) {
+            val focusResetListener = object : WindowAdapter() {
+                override fun windowLostFocus(event: WindowEvent) {
+                    desktopShortcutRegistry.resetPressedKeys()
+                }
+            }
+            window.addWindowFocusListener(focusResetListener)
+            onDispose {
+                window.removeWindowFocusListener(focusResetListener)
+                desktopShortcutRegistry.resetPressedKeys()
+            }
+        }
 
         if (StallTraceContext.isActive) {
             DisposableEffect(window) {
@@ -310,6 +328,7 @@ private fun launchDesktopApp(
             LocalDanmakuFrameSource provides danmakuFrameSource,
             LocalDanmakuWidthPreparationResolver provides LocalFontFamilyResolver.current,
             LocalDiagnosticPlaybackScenario provides playbackScenario,
+            LocalDesktopShortcutRegistry provides desktopShortcutRegistry,
         ) {
         val windowChromeOverlay: (@Composable () -> Unit)? = if (customTitleBarActive) {
             {
@@ -357,6 +376,13 @@ private fun launchDesktopApp(
             inputMode = InputMode.Pointer,
             uiFormFactor = UiFormFactor.Desktop,
             windowContentTopPadding = resolveDesktopWindowContentTopPadding(customTitleBarActive),
+            systemBackHandler = { enabled, onBack ->
+                DesktopBackHandler(
+                    dispatcher = desktopShortcutRegistry.backDispatcher,
+                    enabled = enabled,
+                    onBack = onBack,
+                )
+            },
             onPortraitPlayerNavigationRequested = {
                 if (windowState.placement == WindowPlacement.Floating &&
                     windowState.size.width < DesktopLandscapeUiMinimumWidth

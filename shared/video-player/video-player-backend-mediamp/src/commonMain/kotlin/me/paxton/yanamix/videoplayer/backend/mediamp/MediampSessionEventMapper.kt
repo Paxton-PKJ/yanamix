@@ -19,7 +19,7 @@ import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
  * 唯一落点分工：
  * - Android 端（PR #19 `AndroidMediampMediaPlayer`）：由 `AndroidMediampMediaPlayerEpoch` 分配并在
  *   `Session.epoch` 中捕获 `originEpoch`，覆写 `MediaPlayer.currentSessionEpoch` 并经本映射器发射事件；
- * - Desktop 端（PR #25 `DesktopMediampLoadEpoch` + PR #22 `DesktopMediampEventBus`）：由
+ * - Desktop 端（PR #25 `DesktopMediampLoadEpoch` + 共享 `MediampEventHub`）：由
  *   `DesktopMediampLoadEpoch.begin()` 分配并在 `startSessionObservers(epochId, ...)` / `executeLoad`
  *   中捕获 `originEpoch`，覆写 `MediaPlayer.currentSessionEpoch` 并经本映射器发射事件。
  */

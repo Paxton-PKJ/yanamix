@@ -1201,7 +1201,7 @@ class DesktopMediampLoadCancellationAndReleaseTest {
     )
 }
 
-private class FakeDesktopMpvHandle : DesktopMpvHandle {
+internal class FakeDesktopMpvHandle : DesktopMpvHandle {
     val properties = ConcurrentHashMap<String, String>()
     val getPropertyCalls = CopyOnWriteArrayList<String>()
     val setPropertyCalls = CopyOnWriteArrayList<Pair<String, String>>()
@@ -1234,7 +1234,7 @@ private class FakeDesktopMpvHandle : DesktopMpvHandle {
 }
 
 @OptIn(InternalForInheritanceMediampApi::class)
-private class FakeMediampPlayer : MediampPlayer {
+internal class FakeMediampPlayer : MediampPlayer {
     private val machineThreadName = "fake-mediamp-machine-${System.nanoTime()}"
     @Volatile
     private var machineThread: Thread? = null
