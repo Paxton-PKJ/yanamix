@@ -10210,6 +10210,7 @@ class CachingMediaRepositoryTest {
         var armedForPostCommitClear = false
         var commitObserved = false
         var clearTriggered = false
+        var observedDetailCalls = 0
         val postCommitCleared = CompletableDeferred<Unit>()
         val refreshEntered = CompletableDeferred<Unit>()
         val refreshRelease = CompletableDeferred<Unit>()
@@ -10223,6 +10224,8 @@ class CachingMediaRepositoryTest {
             onQuery = { sql ->
                 if (armedForPostCommitClear && commitObserved && !clearTriggered && sql.contains("FROM CachedMediaDetail")) {
                     clearTriggered = true
+                    now = 3_000L
+                    serverDetail = recovered
                     triggerPostCommitClear?.invoke()
                     postCommitCleared.complete(Unit)
                 }
@@ -10234,6 +10237,9 @@ class CachingMediaRepositoryTest {
                 session: DatasourceAuthSession,
                 ref: MediaRef,
             ): DatasourceResult<MediaDetail> {
+                if (armedForPostCommitClear) {
+                    observedDetailCalls += 1
+                }
                 if (armedForPostCommitClear && !refreshEntered.isCompleted) {
                     refreshEntered.complete(Unit)
                     refreshRelease.await()
@@ -10275,24 +10281,23 @@ class CachingMediaRepositoryTest {
         testScheduler.advanceUntilIdle()
 
         assertTrue(clearTriggered, "Post-commit clear signal must have fired before read-back")
-        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Cleared read-back must not emit Server success")
-        val failed = emissions.last()
-        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when cache is cleared after commit")
-        assertEquals("Cached overview", failed.value?.overview)
-        assertEquals(true, failed.value?.isFavorite)
-        assertEquals(Resource.Origin.Cache, failed.origin)
-        assertIs<DomainError.NotFound>(failed.lastFailure)
-
-        // Subsequent valid update must recover on the same live subscription.
-        armedForPostCommitClear = false
-        now = 3_000L
-        serverDetail = recovered
-        assertSuccess(fixture.repository.details(initial.ref))
-        testScheduler.advanceUntilIdle()
-
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "ADR-0069 §4.2: post-commit clear must re-subscribe instead of emitting DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Fresh server overview" },
+            "Cleared read-back must not emit Server success for the cleared write",
+        )
+        assertEquals(2, observedDetailCalls, "New read generation must automatically re-fetch after post-commit clear")
+        assertTrue(
+            emissions.any { it.origin == Resource.Origin.Server && it.value?.overview == "Recovered overview" },
+            "Post-clear generation must deliver Server success for recovered snapshot",
+        )
         val afterRecovery = emissions.last()
         assertFalse(afterRecovery.isRevalidating)
         assertEquals(null, afterRecovery.lastFailure)
+        assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered overview", afterRecovery.value?.overview)
         assertEquals(true, afterRecovery.value?.isFavorite)
         job.cancel()
@@ -10967,11 +10972,12 @@ class CachingMediaRepositoryTest {
         assertEquals(null, settled.lastFailure)
         assertEquals("Fresh server overview", settled.value?.overview)
 
-        // Clear cache AFTER full Server -> Cache/Idle handoff.
-        fixture.sqlCacheLifecycle.clearAll()
+        // Delete the cached detail row directly within the same active ReadGeneration (without
+        // advancing SqlCacheLifecycle) AFTER full Server -> Cache/Idle handoff.
+        fixture.cache.cachedMediaDetailQueries.deleteAll()
         testScheduler.advanceUntilIdle()
 
-        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff clearAll()")
+        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff row deletion")
         val afterClear = emissions.last()
         assertFalse(afterClear.isRevalidating)
         assertIs<DomainError.NotFound>(afterClear.lastFailure)
@@ -10990,6 +10996,291 @@ class CachingMediaRepositoryTest {
         assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered overview", afterRecovery.value?.overview)
         job.cancel()
+    }
+
+    @Test
+    fun observeDetailsPausesAndAutomaticallyRefreshesAfterScopeClears() = runTest {
+        val v1 = fullDetail().copy(overview = "Detail v1", isFavorite = false)
+        val v2 = v1.copy(overview = "Detail v2")
+        val v3 = v1.copy(overview = "Detail v3")
+        val v4 = v1.copy(overview = "Detail v4")
+        var serverDetail = v1
+        var now = 1_000L
+        var detailCalls = 0
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                detailCalls += 1
+                return DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls)
+        assertEquals("Detail v1", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 1) clearAll()
+        now = 2_000L
+        serverDetail = v2
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, detailCalls)
+        assertEquals("Detail v2", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 2) invalidateServer(serverId)
+        now = 3_000L
+        serverDetail = v3
+        fixture.sqlCacheLifecycle.invalidateServer(serverId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, detailCalls)
+        assertEquals("Detail v3", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 3) invalidateUser(serverId, userId)
+        now = 4_000L
+        serverDetail = v4
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(4, detailCalls)
+        assertEquals("Detail v4", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "observeDetails must never emit DomainError.NotFound during scope clears: $emissions",
+        )
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsCancelsInFlightRefreshOnCacheClearAndDeliversPostClearSnapshot() = runTest {
+        val cached = fullDetail().copy(overview = "Pre-clear cached", isFavorite = false)
+        val staleInFlight = cached.copy(overview = "Stale in-flight")
+        val postClear = cached.copy(overview = "Post-clear fresh")
+        var now = 1_000L
+        var detailCalls = 0
+        val firstRefreshEntered = CompletableDeferred<Unit>()
+        val firstRefreshGate = CompletableDeferred<Unit>()
+        val base = CountingMediaDatasource(detailResult = cached)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                val call = ++detailCalls
+                return when (call) {
+                    1 -> DatasourceResult.Success(cached)
+                    2 -> {
+                        firstRefreshEntered.complete(Unit)
+                        firstRefreshGate.await()
+                        DatasourceResult.Success(staleInFlight)
+                    }
+                    else -> DatasourceResult.Success(postClear)
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+        assertSuccess(fixture.repository.details(cached.ref))
+
+        now = 2_000L
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(cached.ref).collect { emissions += it }
+        }
+        firstRefreshEntered.await()
+
+        now = 3_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        firstRefreshGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "In-flight clear must not emit DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Stale in-flight" },
+            "Cleared in-flight write must not emit Server success: $emissions",
+        )
+        assertEquals(3, detailCalls)
+        val settled = emissions.last()
+        assertFalse(settled.isRevalidating)
+        assertNull(settled.lastFailure)
+        assertEquals("Post-clear fresh", settled.value?.overview)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsIgnoresUnrelatedServerInvalidation() = runTest {
+        val v1 = fullDetail().copy(overview = "Primary server detail", isFavorite = false)
+        var detailCalls = 0
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                detailCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls)
+        val countBefore = emissions.size
+
+        fixture.sqlCacheLifecycle.invalidateServer(ServerId("other-server"))
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, detailCalls, "Unrelated server invalidation must not trigger an extra datasource call")
+        assertEquals(countBefore, emissions.size, "Unrelated server invalidation must not restart the observer")
+        assertEquals("Primary server detail", emissions.last().value?.overview)
+        assertNull(emissions.last().lastFailure)
+        assertFalse(emissions.last().isRevalidating)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsEmitsUnauthorizedWithoutFetchingWhenAccountChangedBeforeClear() = runTest {
+        val v1 = fullDetail().copy(overview = "User 1 detail", isFavorite = false)
+        var detailCalls = 0
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                detailCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls)
+
+        // Switch active account before clearing cache.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, detailCalls, "Account change before clear must not call datasource in new generation")
+        val unauthorized = emissions.last()
+        assertNull(unauthorized.value)
+        assertEquals(Resource.Origin.None, unauthorized.origin)
+        assertFalse(unauthorized.isRevalidating)
+        assertIs<DomainError.Unauthorized>(unauthorized.lastFailure)
+
+        // A later clear must also respect accountInvalidated and never refresh.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, detailCalls, "Already-invalidated observer must not refresh after a later clear")
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observeDetailsReportsNetworkFailureWithoutStaleDataWhenOfflineAfterClearAndRecoversOnLaterWrite() = runTest {
+        val v1 = fullDetail().copy(overview = "Pre-clear detail", isFavorite = false)
+        val v2 = v1.copy(overview = "Later recovered detail")
+        var serverDetail = v1
+        var offline = false
+        var now = 1_000L
+        val base = CountingMediaDatasource(detailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = if (offline) {
+                DatasourceResult.Failure(DatasourceError.NetworkFailure("offline after clear"))
+            } else {
+                DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals("Pre-clear detail", emissions.last().value?.overview)
+
+        offline = true
+        now = 2_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating)
+        assertNull(failed.value, "Offline post-clear failure must not retain stale pre-clear data")
+        assertEquals(Resource.Origin.None, failed.origin)
+        assertIs<DomainError.NetworkFailure>(failed.lastFailure)
+        assertTrue(emissions.none { it.lastFailure is DomainError.NotFound })
+
+        // Recover when a later write lands.
+        offline = false
+        serverDetail = v2
+        now = 3_000L
+        assertSuccess(fixture.repository.details(v1.ref))
+        testScheduler.advanceUntilIdle()
+
+        val recovered = emissions.last()
+        assertFalse(recovered.isRevalidating)
+        assertNull(recovered.lastFailure)
+        assertEquals("Later recovered detail", recovered.value?.overview)
+        job.cancel()
+        fixture.driver.close()
     }
 
     @Test
@@ -12789,6 +13080,7 @@ class CachingMediaRepositoryTest {
         var armedForPostCommitClear = false
         var commitObserved = false
         var clearTriggered = false
+        var observedPersonCalls = 0
         val postCommitCleared = CompletableDeferred<Unit>()
         val refreshEntered = CompletableDeferred<Unit>()
         val refreshRelease = CompletableDeferred<Unit>()
@@ -12802,6 +13094,8 @@ class CachingMediaRepositoryTest {
             onQuery = { sql ->
                 if (armedForPostCommitClear && commitObserved && !clearTriggered && sql.contains("FROM CachedPersonDetail")) {
                     clearTriggered = true
+                    now = 3_000L
+                    serverPerson = recovered
                     triggerPostCommitClear?.invoke()
                     postCommitCleared.complete(Unit)
                 }
@@ -12813,6 +13107,9 @@ class CachingMediaRepositoryTest {
                 session: DatasourceAuthSession,
                 ref: PersonRef,
             ): DatasourceResult<PersonDetail> {
+                if (armedForPostCommitClear) {
+                    observedPersonCalls += 1
+                }
                 if (armedForPostCommitClear && !refreshEntered.isCompleted) {
                     refreshEntered.complete(Unit)
                     refreshRelease.await()
@@ -12855,24 +13152,23 @@ class CachingMediaRepositoryTest {
         testScheduler.advanceUntilIdle()
 
         assertTrue(clearTriggered, "Post-commit clear signal must have fired before read-back")
-        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Cleared read-back must not emit Server success")
-        val failed = emissions.last()
-        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when cache is cleared after commit")
-        assertEquals("Cached bio", failed.value?.overview)
-        assertEquals(true, failed.value?.movies?.first()?.isFavorite)
-        assertEquals(Resource.Origin.Cache, failed.origin)
-        assertIs<DomainError.NotFound>(failed.lastFailure)
-
-        // Subsequent valid update must recover on the same live subscription.
-        armedForPostCommitClear = false
-        now = 3_000L
-        serverPerson = recovered
-        assertSuccess(fixture.repository.personDetails(initial.ref))
-        testScheduler.advanceUntilIdle()
-
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "ADR-0069 §4.2: post-commit clear must re-subscribe instead of emitting DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Fresh server bio" },
+            "Cleared read-back must not emit Server success for the cleared write",
+        )
+        assertEquals(2, observedPersonCalls, "New read generation must automatically re-fetch after post-commit clear")
+        assertTrue(
+            emissions.any { it.origin == Resource.Origin.Server && it.value?.overview == "Recovered bio" },
+            "Post-clear generation must deliver Server success for recovered snapshot",
+        )
         val afterRecovery = emissions.last()
         assertFalse(afterRecovery.isRevalidating)
         assertEquals(null, afterRecovery.lastFailure)
+        assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered bio", afterRecovery.value?.overview)
         assertEquals(true, afterRecovery.value?.movies?.first()?.isFavorite)
         job.cancel()
@@ -13560,11 +13856,12 @@ class CachingMediaRepositoryTest {
         assertEquals(null, settled.lastFailure)
         assertEquals("Fresh server bio", settled.value?.overview)
 
-        // Clear cache AFTER full Server -> Cache/Idle handoff.
-        fixture.sqlCacheLifecycle.clearAll()
+        // Delete the cached person detail row directly within the same active ReadGeneration (without
+        // advancing SqlCacheLifecycle) AFTER full Server -> Cache/Idle handoff.
+        fixture.cache.cachedPersonDetailQueries.deleteAll()
         testScheduler.advanceUntilIdle()
 
-        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff clearAll()")
+        assertTrue(job.isActive, "Original collector job must stay alive after post-handoff row deletion")
         val afterClear = emissions.last()
         assertFalse(afterClear.isRevalidating)
         assertIs<DomainError.NotFound>(afterClear.lastFailure)
@@ -13583,6 +13880,291 @@ class CachingMediaRepositoryTest {
         assertEquals(Resource.Origin.Cache, afterRecovery.origin)
         assertEquals("Recovered bio", afterRecovery.value?.overview)
         job.cancel()
+    }
+
+    @Test
+    fun observePersonDetailsPausesAndAutomaticallyRefreshesAfterScopeClears() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "Bio v1")
+        val v2 = v1.copy(overview = "Bio v2")
+        val v3 = v1.copy(overview = "Bio v3")
+        val v4 = v1.copy(overview = "Bio v4")
+        var serverPerson = v1
+        var now = 1_000L
+        var personCalls = 0
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                personCalls += 1
+                return DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls)
+        assertEquals("Bio v1", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 1) clearAll()
+        now = 2_000L
+        serverPerson = v2
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, personCalls)
+        assertEquals("Bio v2", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 2) invalidateServer(serverId)
+        now = 3_000L
+        serverPerson = v3
+        fixture.sqlCacheLifecycle.invalidateServer(serverId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, personCalls)
+        assertEquals("Bio v3", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        // 3) invalidateUser(serverId, userId)
+        now = 4_000L
+        serverPerson = v4
+        fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+        testScheduler.advanceUntilIdle()
+        assertEquals(4, personCalls)
+        assertEquals("Bio v4", emissions.last().value?.overview)
+        assertFalse(emissions.last().isRevalidating)
+        assertNull(emissions.last().lastFailure)
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "observePersonDetails must never emit DomainError.NotFound during scope clears: $emissions",
+        )
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsCancelsInFlightRefreshOnCacheClearAndDeliversPostClearSnapshot() = runTest {
+        val cached = fullPersonDetail().copy(overview = "Pre-clear cached bio")
+        val staleInFlight = cached.copy(overview = "Stale in-flight bio")
+        val postClear = cached.copy(overview = "Post-clear fresh bio")
+        var now = 1_000L
+        var personCalls = 0
+        val firstRefreshEntered = CompletableDeferred<Unit>()
+        val firstRefreshGate = CompletableDeferred<Unit>()
+        val base = CountingMediaDatasource(personDetailResult = cached)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                val call = ++personCalls
+                return when (call) {
+                    1 -> DatasourceResult.Success(cached)
+                    2 -> {
+                        firstRefreshEntered.complete(Unit)
+                        firstRefreshGate.await()
+                        DatasourceResult.Success(staleInFlight)
+                    }
+                    else -> DatasourceResult.Success(postClear)
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+        assertSuccess(fixture.repository.personDetails(cached.ref))
+
+        now = 2_000L
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(cached.ref).collect { emissions += it }
+        }
+        firstRefreshEntered.await()
+
+        now = 3_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        firstRefreshGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            emissions.none { it.lastFailure is DomainError.NotFound },
+            "In-flight clear must not emit DomainError.NotFound: $emissions",
+        )
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server && it.value?.overview == "Stale in-flight bio" },
+            "Cleared in-flight write must not emit Server success: $emissions",
+        )
+        assertEquals(3, personCalls)
+        val settled = emissions.last()
+        assertFalse(settled.isRevalidating)
+        assertNull(settled.lastFailure)
+        assertEquals("Post-clear fresh bio", settled.value?.overview)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsIgnoresUnrelatedServerInvalidation() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "Primary server bio")
+        var personCalls = 0
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                personCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls)
+        val countBefore = emissions.size
+
+        fixture.sqlCacheLifecycle.invalidateServer(ServerId("other-server"))
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, personCalls, "Unrelated server invalidation must not trigger an extra datasource call")
+        assertEquals(countBefore, emissions.size, "Unrelated server invalidation must not restart the observer")
+        assertEquals("Primary server bio", emissions.last().value?.overview)
+        assertNull(emissions.last().lastFailure)
+        assertFalse(emissions.last().isRevalidating)
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsEmitsUnauthorizedWithoutFetchingWhenAccountChangedBeforeClear() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "User 1 bio")
+        var personCalls = 0
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                personCalls += 1
+                return DatasourceResult.Success(v1)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls)
+
+        // Switch active account before clearing cache.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, personCalls, "Account change before clear must not call datasource in new generation")
+        val unauthorized = emissions.last()
+        assertNull(unauthorized.value)
+        assertEquals(Resource.Origin.None, unauthorized.origin)
+        assertFalse(unauthorized.isRevalidating)
+        assertIs<DomainError.Unauthorized>(unauthorized.lastFailure)
+
+        // A later clear must also respect accountInvalidated and never refresh.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, personCalls, "Already-invalidated observer must not refresh after a later clear")
+        job.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun observePersonDetailsReportsNetworkFailureWithoutStaleDataWhenOfflineAfterClearAndRecoversOnLaterWrite() = runTest {
+        val v1 = fullPersonDetail().copy(overview = "Pre-clear bio")
+        val v2 = v1.copy(overview = "Later recovered bio")
+        var serverPerson = v1
+        var offline = false
+        var now = 1_000L
+        val base = CountingMediaDatasource(personDetailResult = v1)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> = if (offline) {
+                DatasourceResult.Failure(DatasourceError.NetworkFailure("offline after clear"))
+            } else {
+                DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            storageContext = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(v1.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals("Pre-clear bio", emissions.last().value?.overview)
+
+        offline = true
+        now = 2_000L
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.advanceUntilIdle()
+
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating)
+        assertNull(failed.value, "Offline post-clear failure must not retain stale pre-clear data")
+        assertEquals(Resource.Origin.None, failed.origin)
+        assertIs<DomainError.NetworkFailure>(failed.lastFailure)
+        assertTrue(emissions.none { it.lastFailure is DomainError.NotFound })
+
+        // Recover when a later write lands.
+        offline = false
+        serverPerson = v2
+        now = 3_000L
+        assertSuccess(fixture.repository.personDetails(v1.ref))
+        testScheduler.advanceUntilIdle()
+
+        val recovered = emissions.last()
+        assertFalse(recovered.isRevalidating)
+        assertNull(recovered.lastFailure)
+        assertEquals("Later recovered bio", recovered.value?.overview)
+        job.cancel()
+        fixture.driver.close()
     }
 
     @Test

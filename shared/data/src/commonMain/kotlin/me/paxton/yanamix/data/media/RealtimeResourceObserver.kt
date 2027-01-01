@@ -154,6 +154,7 @@ internal class RealtimeResourceObserver(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     internal fun <T> observeRealtimeResource(
         serverId: ServerId,
         observeCached: (CacheScope) -> Flow<CacheRead<T>>,
@@ -203,19 +204,6 @@ internal class RealtimeResourceObserver(
                 }
                 val scope = CacheScope(serverId, session.user.id)
                 boundUserId = scope.userId
-                val readGeneration = sqlCacheLifecycle.observeReadGeneration(scope).first { !it.isClearing }
-                val snapshots = observeCached(scope)
-                    .shareIn(this@channelFlow, SharingStarted.Eagerly, replay = 1)
-                val initialRead = snapshots.first()
-                var state = RealtimeState(
-                    snapshot = initialRead,
-                    retainedHit = initialRead as? CacheRead.Hit<T>,
-                    revalidation = RealtimeRevalidation.Running,
-                )
-                val stateLock = Mutex()
-                var confirmedCommitEpochMs: Long? = null
-                var unpersistedFallback: UnpersistedFallback<T>? = null
-                var unpersistedUserStateJob: Job? = null
                 var accountInvalidated = false
                 var lastSent: Resource<T>? = null
 
@@ -232,106 +220,377 @@ internal class RealtimeResourceObserver(
                     AccountOwnership.StorageError(error)
                 }
 
-                fun clearUnpersistedFallbackLocked() {
-                    unpersistedFallback = null
-                    unpersistedUserStateJob?.cancel()
-                    unpersistedUserStateJob = null
-                }
-
-                suspend fun emitStateLocked(nextState: RealtimeState<T>) {
-                    state = nextState
-                    val resource = nextState.toResource()
-                    if (resource != lastSent) {
-                        lastSent = resource
-                        send(resource)
-                    }
-                }
-
-                suspend fun invalidateAccountLocked(
-                    error: DomainError = DomainError.Unauthorized(
-                        "Active Emby session for server ${serverId.value} is no longer bound to this account.",
-                    ),
-                ) {
-                    accountInvalidated = true
-                    confirmedCommitEpochMs = null
-                    clearUnpersistedFallbackLocked()
-                    emitStateLocked(
-                        RealtimeState(
-                            snapshot = CacheRead.Miss,
-                            retainedHit = null,
-                            revalidation = RealtimeRevalidation.Failed(error),
-                        ),
-                    )
-                }
-
-                suspend fun emitSessionVerificationStorageFailureLocked(error: Throwable) {
-                    logger?.log(
-                        LogLevel.Warning,
-                        tag = cacheLogTag,
-                        message = "校验当前会话归属失败：${error::class.simpleName}",
-                        context = LogContext(domain = LogDomain.Library),
-                    )
-                    confirmedCommitEpochMs = null
-                    clearUnpersistedFallbackLocked()
-                    emitStateLocked(
-                        RealtimeState(
-                            snapshot = CacheRead.Miss,
-                            retainedHit = null,
-                            revalidation = RealtimeRevalidation.Failed(sessionVerificationStorageFailure()),
-                        ),
-                    )
-                }
-
-                stateLock.withLock {
-                    when (val ownership = checkAccountOwnership()) {
-                        AccountOwnership.SameAccount -> emitStateLocked(state)
-                        AccountOwnership.AccountChangedOrMissing -> {
-                            invalidateAccountLocked()
-                            return@withNewTrace
+                // ADR-0069 §4.2: pause live realtime observers during cache clear, discard pre-clear
+                // state, re-subscribe to SQLite, and refresh under the new read generation.
+                sqlCacheLifecycle.observeReadGeneration(scope).flatMapLatest { readGeneration ->
+                    if (readGeneration.isClearing || accountInvalidated) return@flatMapLatest emptyFlow()
+                    channelFlow {
+                        val snapshots = observeCached(scope)
+                            .shareIn(this, SharingStarted.Eagerly, replay = 1)
+                        val initialRead = snapshots.first()
+                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                            return@channelFlow
                         }
-                        is AccountOwnership.StorageError -> {
-                            emitSessionVerificationStorageFailureLocked(ownership.error)
-                        }
-                    }
-                }
+                        var state = RealtimeState(
+                            snapshot = initialRead,
+                            retainedHit = initialRead as? CacheRead.Hit<T>,
+                            revalidation = RealtimeRevalidation.Running,
+                        )
+                        val stateLock = Mutex()
+                        var confirmedCommitEpochMs: Long? = null
+                        var unpersistedFallback: UnpersistedFallback<T>? = null
+                        var unpersistedUserStateJob: Job? = null
+                        var lastEmittedInGeneration: Resource<T>? = null
 
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    snapshots.collect { read ->
+                        fun clearUnpersistedFallbackLocked() {
+                            unpersistedFallback = null
+                            unpersistedUserStateJob?.cancel()
+                            unpersistedUserStateJob = null
+                        }
+
+                        suspend fun emitStateLocked(nextState: RealtimeState<T>) {
+                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return
+                            state = nextState
+                            val resource = nextState.toResource()
+                            if (resource != lastEmittedInGeneration) {
+                                lastEmittedInGeneration = resource
+                                send(resource)
+                            }
+                        }
+
+                        suspend fun invalidateAccountLocked(
+                            error: DomainError = DomainError.Unauthorized(
+                                "Active Emby session for server ${serverId.value} is no longer bound to this account.",
+                            ),
+                        ) {
+                            accountInvalidated = true
+                            confirmedCommitEpochMs = null
+                            clearUnpersistedFallbackLocked()
+                            emitStateLocked(
+                                RealtimeState(
+                                    snapshot = CacheRead.Miss,
+                                    retainedHit = null,
+                                    revalidation = RealtimeRevalidation.Failed(error),
+                                ),
+                            )
+                        }
+
+                        suspend fun emitSessionVerificationStorageFailureLocked(error: Throwable) {
+                            logger?.log(
+                                LogLevel.Warning,
+                                tag = cacheLogTag,
+                                message = "校验当前会话归属失败：${error::class.simpleName}",
+                                context = LogContext(domain = LogDomain.Library),
+                            )
+                            confirmedCommitEpochMs = null
+                            clearUnpersistedFallbackLocked()
+                            emitStateLocked(
+                                RealtimeState(
+                                    snapshot = CacheRead.Miss,
+                                    retainedHit = null,
+                                    revalidation = RealtimeRevalidation.Failed(sessionVerificationStorageFailure()),
+                                ),
+                            )
+                        }
+
+                        var shouldLaunchRefresh = false
                         stateLock.withLock {
-                            if (accountInvalidated) return@withLock
+                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                return@channelFlow
+                            }
                             when (val ownership = checkAccountOwnership()) {
-                                AccountOwnership.SameAccount -> Unit
+                                AccountOwnership.SameAccount -> {
+                                    emitStateLocked(state)
+                                    shouldLaunchRefresh = true
+                                }
                                 AccountOwnership.AccountChangedOrMissing -> {
                                     invalidateAccountLocked()
-                                    return@withLock
+                                    return@channelFlow
                                 }
                                 is AccountOwnership.StorageError -> {
                                     emitSessionVerificationStorageFailureLocked(ownership.error)
-                                    return@withLock
                                 }
                             }
-                            val current = state
-                            val activeUnpersisted = unpersistedFallback
-                            val confirmed = confirmedCommitEpochMs
-                            val effectiveRead = when {
-                                activeUnpersisted != null -> when (read) {
-                                    is CacheRead.Hit -> if (
-                                        activeUnpersisted.baselinePersistedEpochMs != null &&
-                                        read.lastLoadedAtEpochMs <= activeUnpersisted.baselinePersistedEpochMs
-                                    ) {
-                                        val reoverlaid = try {
-                                            applyEffectiveUserStates(scope, activeUnpersisted.serverValue)
+                        }
+
+                        launch(start = CoroutineStart.UNDISPATCHED) {
+                            snapshots.collect { read ->
+                                stateLock.withLock {
+                                    if (accountInvalidated) return@withLock
+                                    if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                    when (val ownership = checkAccountOwnership()) {
+                                        AccountOwnership.SameAccount -> Unit
+                                        AccountOwnership.AccountChangedOrMissing -> {
+                                            invalidateAccountLocked()
+                                            return@withLock
+                                        }
+                                        is AccountOwnership.StorageError -> {
+                                            emitSessionVerificationStorageFailureLocked(ownership.error)
+                                            return@withLock
+                                        }
+                                    }
+                                    val current = state
+                                    val activeUnpersisted = unpersistedFallback
+                                    val confirmed = confirmedCommitEpochMs
+                                    val effectiveRead = when {
+                                        activeUnpersisted != null -> when (read) {
+                                            is CacheRead.Hit -> if (
+                                                activeUnpersisted.baselinePersistedEpochMs != null &&
+                                                read.lastLoadedAtEpochMs <= activeUnpersisted.baselinePersistedEpochMs
+                                            ) {
+                                                val reoverlaid = try {
+                                                    applyEffectiveUserStates(scope, activeUnpersisted.serverValue)
+                                                } catch (error: CancellationException) {
+                                                    throw error
+                                                } catch (error: Throwable) {
+                                                    if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                                        return@withLock
+                                                    }
+                                                    logger?.log(
+                                                        LogLevel.Warning,
+                                                        tag = cacheLogTag,
+                                                        message = "详情缓存写失败后的后续用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                                        context = LogContext(domain = LogDomain.Library),
+                                                    )
+                                                    emitStateLocked(
+                                                        current.copy(
+                                                            revalidation = RealtimeRevalidation.Failed(
+                                                                DomainError.StorageFailure(
+                                                                    "Failed to read effective user states after detail cache write failure.",
+                                                                    error.message,
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    )
+                                                    return@withLock
+                                                }
+                                                CacheRead.Hit(reoverlaid, activeUnpersisted.loadedAtEpochMs)
+                                            } else {
+                                                clearUnpersistedFallbackLocked()
+                                                read
+                                            }
+                                            CacheRead.Miss, is CacheRead.Corrupt -> {
+                                                clearUnpersistedFallbackLocked()
+                                                read
+                                            }
+                                        }
+                                        confirmed != null && (
+                                            read !is CacheRead.Hit ||
+                                                read.lastLoadedAtEpochMs < confirmed ||
+                                                (read.lastLoadedAtEpochMs == confirmed && read != current.snapshot)
+                                            ) -> {
+                                            val verified = try {
+                                                readCached(scope)
+                                            } catch (error: CancellationException) {
+                                                throw error
+                                            } catch (error: Throwable) {
+                                                if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                                    return@withLock
+                                                }
+                                                logger?.log(
+                                                    LogLevel.Warning,
+                                                    tag = cacheLogTag,
+                                                    message = "详情快照复核读取失败：${error.message ?: error::class.simpleName}",
+                                                    context = LogContext(domain = LogDomain.Library),
+                                                )
+                                                emitStateLocked(
+                                                    current.copy(
+                                                        revalidation = RealtimeRevalidation.Failed(
+                                                            DomainError.StorageFailure(
+                                                                "Detail cache verification failed after refresh.",
+                                                                error.message,
+                                                            ),
+                                                        ),
+                                                    ),
+                                                )
+                                                return@withLock
+                                            }
+                                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                                return@withLock
+                                            }
+                                            if (verified is CacheRead.Hit && verified.lastLoadedAtEpochMs >= confirmed) {
+                                                if (verified.lastLoadedAtEpochMs > confirmed) {
+                                                    confirmedCommitEpochMs = verified.lastLoadedAtEpochMs
+                                                }
+                                                verified
+                                            } else {
+                                                confirmedCommitEpochMs = null
+                                                verified
+                                            }
+                                        }
+                                        else -> {
+                                            if (confirmed != null && read is CacheRead.Hit && read.lastLoadedAtEpochMs > confirmed) {
+                                                confirmedCommitEpochMs = read.lastLoadedAtEpochMs
+                                            }
+                                            read
+                                        }
+                                    }
+                                    if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                    val nextRetainedHit = when (effectiveRead) {
+                                        is CacheRead.Hit -> effectiveRead
+                                        CacheRead.Miss, is CacheRead.Corrupt -> current.retainedHit
+                                    }
+                                    val nextRevalidation = when {
+                                        current.revalidation is RealtimeRevalidation.Running -> current.revalidation
+                                        effectiveRead is CacheRead.Miss -> RealtimeRevalidation.Failed(
+                                            DomainError.NotFound("Cached detail snapshot was cleared or is no longer available."),
+                                        )
+                                        effectiveRead is CacheRead.Corrupt -> RealtimeRevalidation.Failed(
+                                            DomainError.Validation(effectiveRead.reason),
+                                        )
+                                        current.revalidation is RealtimeRevalidation.Failed &&
+                                            effectiveRead is CacheRead.Hit &&
+                                            effectiveRead != current.snapshot -> RealtimeRevalidation.Idle
+                                        else -> current.revalidation
+                                    }
+                                    emitStateLocked(
+                                        RealtimeState(
+                                            snapshot = effectiveRead,
+                                            retainedHit = nextRetainedHit,
+                                            revalidation = nextRevalidation,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!shouldLaunchRefresh) return@channelFlow
+
+                        val refreshed = refresh(session, scope)
+                        when (val result = refreshed.result) {
+                            is DomainResult.Success -> {
+                                val committedAtEpochMs = refreshed.committedAtEpochMs
+                                if (committedAtEpochMs != null) {
+                                    stateLock.withLock {
+                                        if (accountInvalidated) return@withLock
+                                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                        when (val ownership = checkAccountOwnership()) {
+                                            AccountOwnership.SameAccount -> Unit
+                                            AccountOwnership.AccountChangedOrMissing -> {
+                                                invalidateAccountLocked()
+                                                return@withLock
+                                            }
+                                            is AccountOwnership.StorageError -> {
+                                                emitSessionVerificationStorageFailureLocked(ownership.error)
+                                                return@withLock
+                                            }
+                                        }
+                                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                        val readBack = try {
+                                            readCached(scope)
                                         } catch (error: CancellationException) {
                                             throw error
                                         } catch (error: Throwable) {
+                                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                                return@withLock
+                                            }
                                             logger?.log(
                                                 LogLevel.Warning,
                                                 tag = cacheLogTag,
-                                                message = "详情缓存写失败后的后续用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                                message = "详情刷新提交后回读失败：${error.message ?: error::class.simpleName}",
                                                 context = LogContext(domain = LogDomain.Library),
                                             )
                                             emitStateLocked(
-                                                current.copy(
+                                                state.copy(
+                                                    revalidation = RealtimeRevalidation.Failed(
+                                                        DomainError.StorageFailure(
+                                                            "Detail cache read-back failed after refresh.",
+                                                            error.message,
+                                                        ),
+                                                    ),
+                                                ),
+                                            )
+                                            return@withLock
+                                        }
+                                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                        when (readBack) {
+                                            is CacheRead.Hit -> if (readBack.lastLoadedAtEpochMs >= committedAtEpochMs) {
+                                                val currentHit = state.snapshot as? CacheRead.Hit<T>
+                                                val authoritativeHit = if (
+                                                    currentHit != null &&
+                                                    currentHit.lastLoadedAtEpochMs > readBack.lastLoadedAtEpochMs
+                                                ) {
+                                                    currentHit
+                                                } else {
+                                                    readBack
+                                                }
+                                                confirmedCommitEpochMs = authoritativeHit.lastLoadedAtEpochMs
+                                                emitStateLocked(
+                                                    RealtimeState(
+                                                        snapshot = authoritativeHit,
+                                                        retainedHit = authoritativeHit,
+                                                        revalidation = RealtimeRevalidation.Succeeded(
+                                                            value = authoritativeHit.value,
+                                                            loadedAt = Instant.fromEpochMilliseconds(authoritativeHit.lastLoadedAtEpochMs),
+                                                        ),
+                                                    ),
+                                                )
+                                                emitStateLocked(
+                                                    state.copy(revalidation = RealtimeRevalidation.Idle),
+                                                )
+                                            } else {
+                                                emitStateLocked(
+                                                    state.copy(
+                                                        revalidation = RealtimeRevalidation.Failed(
+                                                            DomainError.NotFound(
+                                                                "Cache refresh completed but the committed snapshot was not found.",
+                                                            ),
+                                                        ),
+                                                    ),
+                                                )
+                                            }
+                                            CacheRead.Miss -> emitStateLocked(
+                                                state.copy(
+                                                    snapshot = CacheRead.Miss,
+                                                    revalidation = RealtimeRevalidation.Failed(
+                                                        DomainError.NotFound(
+                                                            "Cache refresh completed but the cached snapshot was not found.",
+                                                        ),
+                                                    ),
+                                                ),
+                                            )
+                                            is CacheRead.Corrupt -> emitStateLocked(
+                                                state.copy(
+                                                    snapshot = readBack,
+                                                    revalidation = RealtimeRevalidation.Failed(
+                                                        DomainError.Validation(readBack.reason),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    stateLock.withLock {
+                                        if (accountInvalidated) return@withLock
+                                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                        when (val ownership = checkAccountOwnership()) {
+                                            AccountOwnership.SameAccount -> Unit
+                                            AccountOwnership.AccountChangedOrMissing -> {
+                                                invalidateAccountLocked()
+                                                return@withLock
+                                            }
+                                            is AccountOwnership.StorageError -> {
+                                                emitSessionVerificationStorageFailureLocked(ownership.error)
+                                                return@withLock
+                                            }
+                                        }
+                                        val baselinePersistedEpochMs = (state.snapshot as? CacheRead.Hit<T>)?.lastLoadedAtEpochMs
+                                        val overlaid = try {
+                                            applyEffectiveUserStates(scope, result.value)
+                                        } catch (error: CancellationException) {
+                                            throw error
+                                        } catch (error: Throwable) {
+                                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                                return@withLock
+                                            }
+                                            logger?.log(
+                                                LogLevel.Warning,
+                                                tag = cacheLogTag,
+                                                message = "详情缓存写失败后的有效用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                                context = LogContext(domain = LogDomain.Library),
+                                            )
+                                            emitStateLocked(
+                                                state.copy(
                                                     revalidation = RealtimeRevalidation.Failed(
                                                         DomainError.StorageFailure(
                                                             "Failed to read effective user states after detail cache write failure.",
@@ -342,355 +601,122 @@ internal class RealtimeResourceObserver(
                                             )
                                             return@withLock
                                         }
-                                        CacheRead.Hit(reoverlaid, activeUnpersisted.loadedAtEpochMs)
-                                    } else {
-                                        clearUnpersistedFallbackLocked()
-                                        read
-                                    }
-                                    CacheRead.Miss, is CacheRead.Corrupt -> {
-                                        clearUnpersistedFallbackLocked()
-                                        read
-                                    }
-                                }
-                                confirmed != null && (
-                                    read !is CacheRead.Hit ||
-                                        read.lastLoadedAtEpochMs < confirmed ||
-                                        (read.lastLoadedAtEpochMs == confirmed && read != current.snapshot)
-                                    ) -> {
-                                    val verified = try {
-                                        readCached(scope)
-                                    } catch (error: CancellationException) {
-                                        throw error
-                                    } catch (error: Throwable) {
-                                        logger?.log(
-                                            LogLevel.Warning,
-                                            tag = cacheLogTag,
-                                            message = "详情快照复核读取失败：${error.message ?: error::class.simpleName}",
-                                            context = LogContext(domain = LogDomain.Library),
+                                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                        val loadedAtEpochMs = clock()
+                                        val fallback = UnpersistedFallback(
+                                            serverValue = result.value,
+                                            loadedAtEpochMs = loadedAtEpochMs,
+                                            baselinePersistedEpochMs = baselinePersistedEpochMs,
                                         )
-                                        emitStateLocked(
-                                            current.copy(
-                                                revalidation = RealtimeRevalidation.Failed(
-                                                    DomainError.StorageFailure(
-                                                        "Detail cache verification failed after refresh.",
-                                                        error.message,
-                                                    ),
-                                                ),
-                                            ),
-                                        )
-                                        return@withLock
-                                    }
-                                    if (verified is CacheRead.Hit && verified.lastLoadedAtEpochMs >= confirmed) {
-                                        if (verified.lastLoadedAtEpochMs > confirmed) {
-                                            confirmedCommitEpochMs = verified.lastLoadedAtEpochMs
-                                        }
-                                        verified
-                                    } else {
-                                        confirmedCommitEpochMs = null
-                                        verified
-                                    }
-                                }
-                                else -> {
-                                    if (confirmed != null && read is CacheRead.Hit && read.lastLoadedAtEpochMs > confirmed) {
-                                        confirmedCommitEpochMs = read.lastLoadedAtEpochMs
-                                    }
-                                    read
-                                }
-                            }
-                            val nextRetainedHit = when (effectiveRead) {
-                                is CacheRead.Hit -> effectiveRead
-                                CacheRead.Miss, is CacheRead.Corrupt -> current.retainedHit
-                            }
-                            val nextRevalidation = when {
-                                current.revalidation is RealtimeRevalidation.Running -> current.revalidation
-                                effectiveRead is CacheRead.Miss -> RealtimeRevalidation.Failed(
-                                    DomainError.NotFound("Cached detail snapshot was cleared or is no longer available."),
-                                )
-                                effectiveRead is CacheRead.Corrupt -> RealtimeRevalidation.Failed(
-                                    DomainError.Validation(effectiveRead.reason),
-                                )
-                                current.revalidation is RealtimeRevalidation.Failed &&
-                                    effectiveRead is CacheRead.Hit &&
-                                    effectiveRead != current.snapshot -> RealtimeRevalidation.Idle
-                                else -> current.revalidation
-                            }
-                            emitStateLocked(
-                                RealtimeState(
-                                    snapshot = effectiveRead,
-                                    retainedHit = nextRetainedHit,
-                                    revalidation = nextRevalidation,
-                                ),
-                            )
-                        }
-                    }
-                }
-
-                val refreshed = refresh(session, scope)
-                when (val result = refreshed.result) {
-                    is DomainResult.Success -> {
-                        val committedAtEpochMs = refreshed.committedAtEpochMs
-                        if (committedAtEpochMs != null) {
-                            stateLock.withLock {
-                                if (accountInvalidated) return@withLock
-                                when (val ownership = checkAccountOwnership()) {
-                                    AccountOwnership.SameAccount -> Unit
-                                    AccountOwnership.AccountChangedOrMissing -> {
-                                        invalidateAccountLocked()
-                                        return@withLock
-                                    }
-                                    is AccountOwnership.StorageError -> {
-                                        emitSessionVerificationStorageFailureLocked(ownership.error)
-                                        return@withLock
-                                    }
-                                }
-                                if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
-                                    emitStateLocked(
-                                        state.copy(
-                                            snapshot = CacheRead.Miss,
-                                            revalidation = RealtimeRevalidation.Failed(
-                                                DomainError.NotFound(
-                                                    "Cache refresh completed but the cached snapshot was cleared.",
-                                                ),
-                                            ),
-                                        ),
-                                    )
-                                    return@withLock
-                                }
-                                val readBack = try {
-                                    readCached(scope)
-                                } catch (error: CancellationException) {
-                                    throw error
-                                } catch (error: Throwable) {
-                                    logger?.log(
-                                        LogLevel.Warning,
-                                        tag = cacheLogTag,
-                                        message = "详情刷新提交后回读失败：${error.message ?: error::class.simpleName}",
-                                        context = LogContext(domain = LogDomain.Library),
-                                    )
-                                    emitStateLocked(
-                                        state.copy(
-                                            revalidation = RealtimeRevalidation.Failed(
-                                                DomainError.StorageFailure(
-                                                    "Detail cache read-back failed after refresh.",
-                                                    error.message,
-                                                ),
-                                            ),
-                                        ),
-                                    )
-                                    return@withLock
-                                }
-                                if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
-                                    emitStateLocked(
-                                        state.copy(
-                                            snapshot = CacheRead.Miss,
-                                            revalidation = RealtimeRevalidation.Failed(
-                                                DomainError.NotFound(
-                                                    "Cache refresh completed but the cached snapshot was cleared.",
-                                                ),
-                                            ),
-                                        ),
-                                    )
-                                    return@withLock
-                                }
-                                when (readBack) {
-                                    is CacheRead.Hit -> if (readBack.lastLoadedAtEpochMs >= committedAtEpochMs) {
-                                        val currentHit = state.snapshot as? CacheRead.Hit<T>
-                                        val authoritativeHit = if (
-                                            currentHit != null &&
-                                            currentHit.lastLoadedAtEpochMs > readBack.lastLoadedAtEpochMs
-                                        ) {
-                                            currentHit
-                                        } else {
-                                            readBack
-                                        }
-                                        confirmedCommitEpochMs = authoritativeHit.lastLoadedAtEpochMs
+                                        clearUnpersistedFallbackLocked()
+                                        unpersistedFallback = fallback
+                                        val syntheticHit = CacheRead.Hit(overlaid, loadedAtEpochMs)
                                         emitStateLocked(
                                             RealtimeState(
-                                                snapshot = authoritativeHit,
-                                                retainedHit = authoritativeHit,
+                                                snapshot = syntheticHit,
+                                                retainedHit = syntheticHit,
                                                 revalidation = RealtimeRevalidation.Succeeded(
-                                                    value = authoritativeHit.value,
-                                                    loadedAt = Instant.fromEpochMilliseconds(authoritativeHit.lastLoadedAtEpochMs),
+                                                    value = overlaid,
+                                                    loadedAt = Instant.fromEpochMilliseconds(loadedAtEpochMs),
                                                 ),
                                             ),
                                         )
                                         emitStateLocked(
                                             state.copy(revalidation = RealtimeRevalidation.Idle),
                                         )
-                                    } else {
-                                        emitStateLocked(
-                                            state.copy(
-                                                revalidation = RealtimeRevalidation.Failed(
-                                                    DomainError.NotFound(
-                                                        "Cache refresh completed but the committed snapshot was not found.",
-                                                    ),
-                                                ),
-                                            ),
-                                        )
-                                    }
-                                    CacheRead.Miss -> emitStateLocked(
-                                        state.copy(
-                                            snapshot = CacheRead.Miss,
-                                            revalidation = RealtimeRevalidation.Failed(
-                                                DomainError.NotFound(
-                                                    "Cache refresh completed but the cached snapshot was not found.",
-                                                ),
-                                            ),
-                                        ),
-                                    )
-                                    is CacheRead.Corrupt -> emitStateLocked(
-                                        state.copy(
-                                            snapshot = readBack,
-                                            revalidation = RealtimeRevalidation.Failed(
-                                                DomainError.Validation(readBack.reason),
-                                            ),
-                                        ),
-                                    )
-                                }
-                            }
-                        } else {
-                            stateLock.withLock {
-                                if (accountInvalidated) return@withLock
-                                when (val ownership = checkAccountOwnership()) {
-                                    AccountOwnership.SameAccount -> Unit
-                                    AccountOwnership.AccountChangedOrMissing -> {
-                                        invalidateAccountLocked()
-                                        return@withLock
-                                    }
-                                    is AccountOwnership.StorageError -> {
-                                        emitSessionVerificationStorageFailureLocked(ownership.error)
-                                        return@withLock
-                                    }
-                                }
-                                val baselinePersistedEpochMs = (state.snapshot as? CacheRead.Hit<T>)?.lastLoadedAtEpochMs
-                                val overlaid = try {
-                                    applyEffectiveUserStates(scope, result.value)
-                                } catch (error: CancellationException) {
-                                    throw error
-                                } catch (error: Throwable) {
-                                    logger?.log(
-                                        LogLevel.Warning,
-                                        tag = cacheLogTag,
-                                        message = "详情缓存写失败后的有效用户态叠加读取失败：${error.message ?: error::class.simpleName}",
-                                        context = LogContext(domain = LogDomain.Library),
-                                    )
-                                    emitStateLocked(
-                                        state.copy(
-                                            revalidation = RealtimeRevalidation.Failed(
-                                                DomainError.StorageFailure(
-                                                    "Failed to read effective user states after detail cache write failure.",
-                                                    error.message,
-                                                ),
-                                            ),
-                                        ),
-                                    )
-                                    return@withLock
-                                }
-                                val loadedAtEpochMs = clock()
-                                val fallback = UnpersistedFallback(
-                                    serverValue = result.value,
-                                    loadedAtEpochMs = loadedAtEpochMs,
-                                    baselinePersistedEpochMs = baselinePersistedEpochMs,
-                                )
-                                clearUnpersistedFallbackLocked()
-                                unpersistedFallback = fallback
-                                val syntheticHit = CacheRead.Hit(overlaid, loadedAtEpochMs)
-                                emitStateLocked(
-                                    RealtimeState(
-                                        snapshot = syntheticHit,
-                                        retainedHit = syntheticHit,
-                                        revalidation = RealtimeRevalidation.Succeeded(
-                                            value = overlaid,
-                                            loadedAt = Instant.fromEpochMilliseconds(loadedAtEpochMs),
-                                        ),
-                                    ),
-                                )
-                                emitStateLocked(
-                                    state.copy(revalidation = RealtimeRevalidation.Idle),
-                                )
-                                unpersistedUserStateJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                                    try {
-                                        observeEffectiveUserStates(scope, fallback.serverValue).collect { overlaidValue ->
-                                            stateLock.withLock {
-                                                if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
-                                                when (val ownership = checkAccountOwnership()) {
-                                                    AccountOwnership.SameAccount -> {
-                                                        val updatedHit = CacheRead.Hit(overlaidValue, fallback.loadedAtEpochMs)
-                                                        val nextRevalidation = if (
-                                                            state.revalidation is RealtimeRevalidation.Failed &&
-                                                            updatedHit != state.snapshot
-                                                        ) {
-                                                            RealtimeRevalidation.Idle
-                                                        } else {
-                                                            state.revalidation
+                                        unpersistedUserStateJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                                            try {
+                                                observeEffectiveUserStates(scope, fallback.serverValue).collect { overlaidValue ->
+                                                    stateLock.withLock {
+                                                        if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
+                                                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                                        when (val ownership = checkAccountOwnership()) {
+                                                            AccountOwnership.SameAccount -> {
+                                                                val updatedHit = CacheRead.Hit(overlaidValue, fallback.loadedAtEpochMs)
+                                                                val nextRevalidation = if (
+                                                                    state.revalidation is RealtimeRevalidation.Failed &&
+                                                                    updatedHit != state.snapshot
+                                                                ) {
+                                                                    RealtimeRevalidation.Idle
+                                                                } else {
+                                                                    state.revalidation
+                                                                }
+                                                                emitStateLocked(
+                                                                    RealtimeState(
+                                                                        snapshot = updatedHit,
+                                                                        retainedHit = updatedHit,
+                                                                        revalidation = nextRevalidation,
+                                                                    ),
+                                                                )
+                                                            }
+                                                            AccountOwnership.AccountChangedOrMissing -> {
+                                                                invalidateAccountLocked()
+                                                            }
+                                                            is AccountOwnership.StorageError -> {
+                                                                emitSessionVerificationStorageFailureLocked(ownership.error)
+                                                            }
                                                         }
-                                                        emitStateLocked(
-                                                            RealtimeState(
-                                                                snapshot = updatedHit,
-                                                                retainedHit = updatedHit,
-                                                                revalidation = nextRevalidation,
+                                                    }
+                                                }
+                                            } catch (error: CancellationException) {
+                                                throw error
+                                            } catch (error: Throwable) {
+                                                stateLock.withLock {
+                                                    if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
+                                                    if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                                    logger?.log(
+                                                        LogLevel.Warning,
+                                                        tag = cacheLogTag,
+                                                        message = "未落库详情的有效用户态订阅读取失败：${error::class.simpleName}",
+                                                        context = LogContext(domain = LogDomain.Library),
+                                                    )
+                                                    when (val ownership = checkAccountOwnership()) {
+                                                        AccountOwnership.SameAccount -> emitStateLocked(
+                                                            state.copy(
+                                                                revalidation = RealtimeRevalidation.Failed(
+                                                                    DomainError.StorageFailure(
+                                                                        "Failed to observe effective user states after detail cache write failure.",
+                                                                        error.message,
+                                                                    ),
+                                                                ),
                                                             ),
                                                         )
-                                                    }
-                                                    AccountOwnership.AccountChangedOrMissing -> {
-                                                        invalidateAccountLocked()
-                                                    }
-                                                    is AccountOwnership.StorageError -> {
-                                                        emitSessionVerificationStorageFailureLocked(ownership.error)
+                                                        AccountOwnership.AccountChangedOrMissing -> invalidateAccountLocked()
+                                                        is AccountOwnership.StorageError -> {
+                                                            emitSessionVerificationStorageFailureLocked(ownership.error)
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                    } catch (error: CancellationException) {
-                                        throw error
-                                    } catch (error: Throwable) {
-                                        stateLock.withLock {
-                                            if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
-                                            logger?.log(
-                                                LogLevel.Warning,
-                                                tag = cacheLogTag,
-                                                message = "未落库详情的有效用户态订阅读取失败：${error::class.simpleName}",
-                                                context = LogContext(domain = LogDomain.Library),
-                                            )
-                                            when (val ownership = checkAccountOwnership()) {
-                                                AccountOwnership.SameAccount -> emitStateLocked(
-                                                    state.copy(
-                                                        revalidation = RealtimeRevalidation.Failed(
-                                                            DomainError.StorageFailure(
-                                                                "Failed to observe effective user states after detail cache write failure.",
-                                                                error.message,
-                                                            ),
-                                                        ),
-                                                    ),
-                                                )
-                                                AccountOwnership.AccountChangedOrMissing -> invalidateAccountLocked()
-                                                is AccountOwnership.StorageError -> {
-                                                    emitSessionVerificationStorageFailureLocked(ownership.error)
-                                                }
-                                            }
+                                    }
+                                }
+                            }
+                            is DomainResult.Failure -> {
+                                stateLock.withLock {
+                                    if (accountInvalidated) return@withLock
+                                    if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
+                                    when (val ownership = checkAccountOwnership()) {
+                                        AccountOwnership.SameAccount -> emitStateLocked(
+                                            state.copy(
+                                                revalidation = RealtimeRevalidation.Failed(result.error),
+                                            ),
+                                        )
+                                        AccountOwnership.AccountChangedOrMissing -> {
+                                            invalidateAccountLocked(error = result.error)
+                                        }
+                                        is AccountOwnership.StorageError -> {
+                                            emitSessionVerificationStorageFailureLocked(ownership.error)
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    is DomainResult.Failure -> {
-                        stateLock.withLock {
-                            if (accountInvalidated) return@withLock
-                            when (val ownership = checkAccountOwnership()) {
-                                AccountOwnership.SameAccount -> emitStateLocked(
-                                    state.copy(
-                                        revalidation = RealtimeRevalidation.Failed(result.error),
-                                    ),
-                                )
-                                AccountOwnership.AccountChangedOrMissing -> {
-                                    invalidateAccountLocked(error = result.error)
-                                }
-                                is AccountOwnership.StorageError -> {
-                                    emitSessionVerificationStorageFailureLocked(ownership.error)
-                                }
-                            }
-                        }
+                }.collect { resource ->
+                    if (resource != lastSent) {
+                        lastSent = resource
+                        send(resource)
                     }
                 }
             }
