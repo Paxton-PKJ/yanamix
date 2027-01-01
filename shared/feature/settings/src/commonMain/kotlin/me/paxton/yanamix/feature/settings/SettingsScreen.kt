@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,12 @@ import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -82,6 +89,21 @@ fun SettingsScreen(
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     val appearanceStrings = appearanceStrings()
+    val snackbarManager = LocalAppSnackbarManager.current
+    val cacheClearErrorText = content.cacheClearError?.let { error ->
+        appStringResource(AppStrings.settings_cache_clear_failed, error)
+    }
+    LaunchedEffect(snackbarManager, cacheClearErrorText) {
+        if (cacheClearErrorText != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = cacheClearErrorText,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "settings-cache-clear-error:$cacheClearErrorText",
+                ),
+            )
+        }
+    }
 
     // 宽窗下设置项限宽居中，但标题不跟随居中：标题在 FormContentHost 外（全宽），
     // 内容列在 FormContentHost 内 + formContentWidth()（限宽居中）。
@@ -227,9 +249,7 @@ fun SettingsScreen(
                     summary = if (content.isClearingCache) appStringResource(AppStrings.settings_clearing_cache)
                     else appStringResource(AppStrings.settings_current_cache, formatSizeBytes(content.cacheSize.totalBytes)),
                     enabled = !content.isClearingCache,
-                    error = content.cacheClearError?.let { error ->
-                        appStringResource(AppStrings.settings_cache_clear_failed, error)
-                    },
+                    error = cacheClearErrorText,
                     onClick = { showClearCacheDialog = true },
                     contentPadding = pad,
                 )
@@ -387,10 +407,13 @@ private fun SettingsHomeEntryRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (error != null) {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                AppBanner(
+                    message = error,
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
                 )
             }
         }

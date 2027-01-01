@@ -10,6 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -45,9 +46,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -123,7 +126,12 @@ import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.resolveAppBannerColors
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -215,6 +223,23 @@ fun LibraryScreen(
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     var showCategorySheet by remember { mutableStateOf(false) }
+    val snackbarManager = LocalAppSnackbarManager.current
+    val partialFailureNotice = libraryPartialFailureNotice()
+    val retryLabel = appStringResource(AppStrings.common_retry)
+    val hasPartialFailure = state is LibraryUiState.Partial
+    LaunchedEffect(snackbarManager, hasPartialFailure, server.id) {
+        if (hasPartialFailure && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = partialFailureNotice,
+                    severity = AppSnackbarSeverity.Warning,
+                    actionLabel = retryLabel,
+                    dedupeKey = "library-partial-refresh:${server.id.value}",
+                    onAction = onRefresh,
+                ),
+            )
+        }
+    }
 
     // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
     // Content 态由 LibraryContent 依主导页上报当前背景图 URL。
@@ -860,17 +885,41 @@ internal fun ServerBadge(
         // 原先内容区顶部错误文本行的理由（那行会挤压布局、令失败瞬间整页上移）。
         // 刻意不列库名与错误原因：具体失败分区由该分区自己的 SectionStatus 就地表达。
         if (hasPartialFailure) {
-            Text(
-                text = libraryPartialFailureNotice(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            val warningColors = resolveAppBannerColors(
+                severity = AppBannerSeverity.Warning,
+                colorScheme = MaterialTheme.colorScheme,
+            )
+            val notice = libraryPartialFailureNotice()
+            Surface(
+                shape = CircleShape,
+                color = warningColors.containerColor,
+                contentColor = warningColors.contentColor,
+                border = BorderStroke(1.dp, warningColors.borderColor),
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .padding(start = spacingS)
-                    .statusLiveRegion(StatusLiveRegionRole.Status),
-            )
+                    .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = null,
+                        tint = warningColors.iconColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = warningColors.contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
         // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；

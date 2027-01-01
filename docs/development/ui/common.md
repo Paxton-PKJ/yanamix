@@ -111,3 +111,16 @@ Playing才投影暂停动作，菜单/倍速轮盘/过渡暂停自动隐藏；3s
 - 调用方只把领域状态投影为 `isRefreshing`：`true` 显示按钮既有加载态并禁用，`false` 显示 Refresh 图标并调用 `onRefresh`。不得把 `PartitionStatus`、请求 Job、generation/token 或退避策略下沉到 foundation。
 - `contentDescription` 缺省时继续使用页面级本地化“刷新”；分区重试必须传入遵循 `AppLanguageSettings.lockedDisplayLanguage` 的“重试”描述，不得以可见文字替代图标。按钮内部统一用 fade in/out 切换内容。
 - 紧凑标题行不得叠加额外 item spacing；复用按钮自身视觉边缘即可。回归测试至少覆盖 Loading、Success、Degraded：所有终态均可重试、标题 x 坐标在状态切换前/中/后不变、按钮与标题间距符合页面要求，并验证过渡中间帧与真实页面截图内容。
+
+## Inline & Transient Feedback Component Selection Matrix
+
+All user-facing error, warning, info, and success feedback in production UI modules must use shared `:shared:ui:foundation` feedback primitives (enforced by `python tools/ci/check_feedback_ui.py`). Bare inline `Text(..., color = MaterialTheme.colorScheme.error)` or `Text(..., color = MaterialTheme.colorScheme.semanticColors.warning)` calls are disallowed outside approved foundation primitives and domain log throwable stacktrace rows.
+
+| Scenario | Component | Severity / Accessibility | Notes |
+| --- | --- | --- | --- |
+| Full-screen load failure (no usable content) | `ErrorState` | Error icon + message + Retry button | Do not hand-roll centered error `Box`/`Column` containers (e.g. log viewers). |
+| Persistent inline / section / sheet / dialog feedback | `AppBanner` (`Default` or `Compact` density) | `Info`, `Success`, `Warning`, `Error` via `ColorScheme.semanticColors`; `Modifier.statusLiveRegion` (`Alert` for Error, `Status` otherwise) | Supports optional primary/secondary action and dismiss controls; pass `announceLiveRegion = false` only when an outer wrapper already owns `statusLiveRegion`. |
+| Transient action failure or non-blocking notification | `LocalAppSnackbarManager` (`AppSnackbarMessage` via `AppSnackbarHost`) | `Info`, `Success`, `Warning`, `Error` with `dedupeKey` | Provided at `App.kt` root while preserving `shellChrome.snackbar` gating; use for zero-layout-shift transient alerts (e.g. `LibraryScreen` partial refresh, cache clear failure). |
+| Form field validation error | `YanamixTextField(isError = true, supportingText = ...)` | Error border + supporting text | Keep field-specific validation attached to the input field instead of detached bare `Text`. |
+| Compact capsule status indicator (zero layout shift) | Structured `Surface` pill with severity `Icon` + `Text` + `statusLiveRegion` | `resolveAppBannerColors(AppBannerSeverity.Warning, ...)` + `Icons.Filled.Warning` | Used in `LibraryScreen` `ServerBadge` paired with deduplicated `AppSnackbarMessage` (see ADR `7c8e4b1a-5d2f-4e90-a631-9f4c2b8d10e5`). |
+

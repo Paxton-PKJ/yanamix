@@ -224,21 +224,17 @@ private fun SidebarServersError(
     onRetry: () -> Unit,
 ) {
     if (expanded) {
-        Column(
+        AppBanner(
+            message = message,
+            severity = AppBannerSeverity.Error,
+            density = AppBannerDensity.Compact,
+            actionLabel = retryLabel,
+            onAction = onRetry,
+            liveRegionRole = StatusLiveRegionRole.Status,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = spacingM, vertical = spacingS),
-        ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
-            )
-            TextButton(onClick = onRetry) {
-                Text(retryLabel)
-            }
-        }
+        )
     } else {
         Box(
             modifier = Modifier

@@ -42,6 +42,10 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -444,19 +448,21 @@ internal fun ServerTagEditorPanel(
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
             editor.message?.let { message ->
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                AppBanner(
+                    message = message,
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    liveRegionRole = StatusLiveRegionRole.Status,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             duplicateError?.let { message ->
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                AppBanner(
+                    message = message,
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    liveRegionRole = StatusLiveRegionRole.Status,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             ReorderableTagFlowRow(

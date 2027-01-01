@@ -42,6 +42,9 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
@@ -99,10 +102,9 @@ fun DanmakuSettingsScreen(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
         (state.loadErrorText?.asString() ?: state.loadError)?.let { errorMessage ->
-            Text(
-                text = errorMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
+            AppBanner(
+                message = errorMessage,
+                severity = AppBannerSeverity.Error,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = spacingM, vertical = spacingS),
@@ -418,14 +420,14 @@ private fun DanmakuFontManagerPanel(
             }
             if (fontError != null) {
                 item {
-                    Text(
-                        text = fontError.asString(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                    AppBanner(
+                        message = fontError.asString(),
+                        severity = AppBannerSeverity.Error,
+                        density = AppBannerDensity.Compact,
+                        onDismiss = onDismissFontError,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onDismissFontError() }
-                            .padding(8.dp),
+                            .padding(vertical = 4.dp),
                     )
                 }
             }

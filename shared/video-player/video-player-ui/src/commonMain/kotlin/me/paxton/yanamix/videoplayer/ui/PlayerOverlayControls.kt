@@ -57,6 +57,9 @@ import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -206,10 +209,12 @@ internal fun PlayerOverlayControls(
             if (commandError != null) {
                 Column {
                     Spacer(modifier = Modifier.height(spacingS))
-                    Text(
-                        text = commandError.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = errorColor,
+                    AppBanner(
+                        message = commandError.message,
+                        severity = AppBannerSeverity.Error,
+                        density = AppBannerDensity.Compact,
+                        announceLiveRegion = false,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

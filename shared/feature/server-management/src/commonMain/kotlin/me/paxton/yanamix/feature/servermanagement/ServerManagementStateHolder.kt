@@ -218,7 +218,10 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
-                    load(message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message))
+                    load(
+                        message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message),
+                        messageSeverity = ServerManagementMessageSeverity.Success,
+                    )
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {
@@ -226,9 +229,11 @@ class ServerManagementStateHolder(
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
                         message = logoutFailedMessage(result.error),
+                        messageSeverity = ServerManagementMessageSeverity.Error,
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
                         message = logoutFailedMessage(result.error),
+                        messageSeverity = ServerManagementMessageSeverity.Error,
                     )
                 }
             }
@@ -727,7 +732,10 @@ class ServerManagementStateHolder(
         _state.value = content.copy(categoryManager = manager.copy(phase = phase))
     }
 
-    private suspend fun load(message: String? = null) {
+    private suspend fun load(
+        message: String? = null,
+        messageSeverity: ServerManagementMessageSeverity = ServerManagementMessageSeverity.Error,
+    ) {
         val previous = currentContent()
         val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
         val displayMode = previous?.displayMode ?: readDisplayMode()
@@ -761,10 +769,17 @@ class ServerManagementStateHolder(
                 }
                 val visibilityFailureMessage = (usernameVisibility as? ServerUsernameVisibilityState.Failure)?.message
                     ?: (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Failure)?.message
+                val resolvedMessage = message ?: visibilityFailureMessage
+                val resolvedSeverity = if (message != null) {
+                    messageSeverity
+                } else {
+                    ServerManagementMessageSeverity.Error
+                }
                 _state.value = latest?.copy(
                     servers = loadedServers,
                     operation = ServerManagementOperation.Idle,
-                    message = message ?: visibilityFailureMessage,
+                    message = resolvedMessage,
+                    messageSeverity = resolvedSeverity,
                     displayMode = displayMode,
                     iconPresentation = iconPresentation,
                     cardDetails = cardDetails,
@@ -772,7 +787,8 @@ class ServerManagementStateHolder(
                     lastPlayedVisibility = lastPlayedVisibility,
                 ) ?: ServerManagementUiState.Content(
                     servers = loadedServers,
-                    message = message ?: visibilityFailureMessage,
+                    message = resolvedMessage,
+                    messageSeverity = resolvedSeverity,
                     displayMode = displayMode,
                     iconPresentation = iconPresentation,
                     cardDetails = cardDetails,
@@ -786,6 +802,7 @@ class ServerManagementStateHolder(
                 _state.value = latest?.copy(
                     operation = ServerManagementOperation.Idle,
                     message = result.error.toDisplayMessage(),
+                    messageSeverity = ServerManagementMessageSeverity.Error,
                     usernameVisibility = usernameVisibility,
                     lastPlayedVisibility = lastPlayedVisibility,
                 ) ?: ServerManagementUiState.Error(result.error.toDisplayMessage())

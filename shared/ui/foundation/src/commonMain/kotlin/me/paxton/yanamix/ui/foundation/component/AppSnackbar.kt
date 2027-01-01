@@ -24,6 +24,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +84,12 @@ class AppSnackbarManager {
         message.dedupeKey?.let { key -> mutex.withLock { activeDedupeKeys.remove(key) } }
     }
 }
+
+/**
+ * Provides the app-shell [AppSnackbarManager] to feature screens so they can enqueue
+ * transient feedback without direct access to `App.kt`. Null when no host is mounted.
+ */
+val LocalAppSnackbarManager = compositionLocalOf<AppSnackbarManager?> { null }
 
 @Composable
 fun AppSnackbarHost(

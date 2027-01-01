@@ -57,6 +57,9 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
@@ -160,6 +163,7 @@ fun ServerManagementScreen(
                 iconPresentation = state.iconPresentation,
                 operation = state.operation,
                 message = state.message,
+                messageSeverity = state.messageSeverity,
                 dialogMessage = state.dialogMessage,
                 onDialogMessageCleared = onDialogMessageCleared,
                 onTestConnection = onTestConnection,
@@ -229,6 +233,7 @@ private fun ServerListContent(
     iconPresentation: ServerIconPresentation,
     operation: ServerManagementOperation,
     message: String?,
+    messageSeverity: ServerManagementMessageSeverity,
     dialogMessage: ServerManagementDialogMessage?,
     onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
@@ -338,11 +343,17 @@ private fun ServerListContent(
 
             if (!showAddDialog && editTarget == null && deleteConfirmTarget == null) {
                 message?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                    AppBanner(
+                        message = it,
+                        severity = when (messageSeverity) {
+                            ServerManagementMessageSeverity.Info -> AppBannerSeverity.Info
+                            ServerManagementMessageSeverity.Success -> AppBannerSeverity.Success
+                            ServerManagementMessageSeverity.Error -> AppBannerSeverity.Error
+                        },
+                        density = AppBannerDensity.Compact,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }

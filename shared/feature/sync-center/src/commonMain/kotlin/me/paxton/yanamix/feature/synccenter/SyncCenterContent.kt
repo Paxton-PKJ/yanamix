@@ -20,6 +20,9 @@ import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -164,19 +167,17 @@ private fun ServerGroupSection(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
-            if (group.blocked) {
-                Text(
-                    text = blockedServerText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(
-                    onClick = { onReLogin(group.serverId) },
-                    modifier = Modifier.testTag(syncGroupReLoginTestTag(group.serverId)),
-                ) {
-                    Text(reLoginText)
-                }
-            }
+        }
+        if (group.blocked) {
+            AppBanner(
+                message = blockedServerText,
+                severity = AppBannerSeverity.Error,
+                density = AppBannerDensity.Compact,
+                actionLabel = reLoginText,
+                onAction = { onReLogin(group.serverId) },
+                actionTestTag = syncGroupReLoginTestTag(group.serverId),
+                modifier = Modifier.fillMaxWidth().padding(vertical = spacingXS),
+            )
         }
         group.rows.forEach { row ->
             RowItem(row = row, onCancel = onCancel, onRetry = onRetry, onDiscard = onDiscard)

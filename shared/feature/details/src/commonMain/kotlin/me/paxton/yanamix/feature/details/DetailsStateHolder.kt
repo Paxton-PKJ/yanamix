@@ -339,6 +339,19 @@ class DetailsStateHolder(
     }
 
     /**
+     * 重新触发当前播放目标的音轨/字幕轨解析，用于 [DetailsUiState.Content.tracksError] 的重试入口。
+     */
+    fun retryTracks() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val targetRef = current.playbackTargetRef ?: return
+        _state.value = current.copy(
+            trackPreviewState = TrackPreviewState.Loading,
+            tracksError = null,
+        )
+        resolveTracksFor(targetRef)
+    }
+
+    /**
      * 提交一份新 `Content` 时卡片区的初始状态（ADR-0055）。
      *
      * 聚合关 ⇒ [CrossServerMatchState.Hidden]（整栏不渲染，唯一隐藏入口，不变）。

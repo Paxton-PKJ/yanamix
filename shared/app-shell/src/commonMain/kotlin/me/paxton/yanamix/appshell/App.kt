@@ -88,6 +88,7 @@ import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.LocalNavigationWorkObserver
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
@@ -799,6 +800,7 @@ private fun AppShell(
         LocalImageIdentityRevision provides sidebarServers.revision,
         LocalImagePageScope provides imagePageScope,
         LocalNavigationWorkObserver provides navigationWorkObserver,
+        LocalAppSnackbarManager provides snackbarManager,
     ) {
         // 根级键门控：锁定播放页时消费普通应用键（Tab/方向/F5 等）；仅当解除按钮**确实持有焦点**时才把
         // Enter/Space 放行给真实的解除处理器，此外只放行明确的 OS 窗口组合 Alt+F4。挂在这里是因为只有根上的
