@@ -321,6 +321,13 @@ private fun AppShell(
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRouteState = nav.currentRoute.collectAsState()
     val currentRoute by currentRouteState
+    var previousRouteForSnackbar by remember { mutableStateOf(currentRoute) }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != previousRouteForSnackbar) {
+            previousRouteForSnackbar = currentRoute
+            snackbarManager.clear()
+        }
+    }
     val activeTab by nav.activeTab.collectAsState()
     // 顶层 tab fade 的单一 Transition 权威（ADR-0033 v1.6）：同一实例既驱动后方 AnimatedContent，
     // 也为场景主题目标协调提供真实 running/idle 状态。currentState != targetState 覆盖 target 已改变、
@@ -815,6 +822,7 @@ private fun AppShell(
     )
 
     CompositionLocalProvider(
+        LocalAppSnackbarManager provides snackbarManager,
         LocalImageLoader provides imageLoader,
         LocalFailedImageRegistry provides failedImageRegistry,
         LocalImageSourceIdentityResolver provides imageSourceIdentityResolver,
