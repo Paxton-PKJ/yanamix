@@ -138,7 +138,7 @@ internal fun rememberAppPlayerOverlayState(
         }
     }
     val fullscreenActive = playerActive && playerFullscreen
-    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏并锁横屏。
+    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏（不锁定屏幕方向）。
     LaunchedEffect(fullscreenActive) {
         onPlayerFullscreenChanged(fullscreenActive)
     }
