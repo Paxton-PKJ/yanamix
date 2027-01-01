@@ -1,6 +1,10 @@
 package me.paxton.yanamix.videoplayer.api.diagnostics
 
+import java.io.File
+import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -9,6 +13,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.diagnostics.LogRedactor
+import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
+import me.paxton.yanamix.platform.api.system.formatLogFileTimestamp
 
 /**
  * mpv 日志的进程内环形缓冲，实现 [MpvLogSink]。
@@ -35,10 +43,14 @@ import kotlinx.coroutines.sync.withLock
  * 故不沿用应用日志实际装配的 2000。超限时按到达顺序淘汰最旧的一条，并连带清掉已无条目的会话记录。
  */
 class MpvLogStore(
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val maxEntries: Int = 5000,
+    initialLogsDirectory: File? = null,
     private val redactor: (String) -> String = { it },
 ) : MpvLogSink {
+
+    @Volatile
+    private var logsDirectory: File? = initialLogsDirectory
 
     private sealed interface Signal {
         data class Begin(val label: String?, val at: Long) : Signal
@@ -83,9 +95,63 @@ class MpvLogStore(
                     val next = incoming.tryReceive().getOrNull() ?: break
                     batch += next
                 }
-                mutex.withLock { batch.forEach(::applyLocked) }
+                val flushPreviousSessionSnapshot = mutex.withLock {
+                    var shouldFlush = false
+                    for (signal in batch) {
+                        if (signal is Signal.Begin && buffer.isNotEmpty() && logsDirectory != null) {
+                            shouldFlush = true
+                        }
+                        applyLocked(signal)
+                    }
+                    if (shouldFlush) {
+                        MpvLogSnapshot(
+                            entries = buffer.asReversed().toList(),
+                            sessions = sessions.toList(),
+                            totalCount = buffer.size,
+                        )
+                    } else {
+                        null
+                    }
+                }
                 _changes.tryEmit(Unit)
+                val targetDir = logsDirectory
+                if (flushPreviousSessionSnapshot != null && targetDir != null) {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            writeRedactedSnapshotFile(
+                                snapshot = flushPreviousSessionSnapshot,
+                                directory = targetDir,
+                                timestampMillis = nowMillis(),
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /** Configures the directory used when flushing mpv log snapshots to disk. */
+    fun configureSnapshotDirectory(directory: File?) {
+        logsDirectory = directory
+    }
+
+    /**
+     * Flushes a redacted snapshot of the current mpv log buffer to [directory] (`mpv-log-<yyyyMMdd-HHmmss>.txt`)
+     * on [Dispatchers.IO]. Returns null if the buffer is empty or no target directory is configured.
+     */
+    suspend fun flushSnapshotToDisk(
+        directory: File? = logsDirectory,
+        timestampMillis: Long = nowMillis(),
+    ): File? {
+        val targetDir = directory ?: return null
+        val currentSnapshot = snapshot()
+        if (currentSnapshot.entries.isEmpty()) return null
+        return withContext(Dispatchers.IO) {
+            writeRedactedSnapshotFile(
+                snapshot = currentSnapshot,
+                directory = targetDir,
+                timestampMillis = timestampMillis,
+            )
         }
     }
 
@@ -199,4 +265,90 @@ class MpvLogStore(
  * 本模块两个 target（android / desktop）都是 JVM，故可编译。若将来引入非 JVM target，这一处改为
  * expect/actual 即可，与既有代码同一处理方式。
  */
+internal fun writeRedactedSnapshotFile(
+    snapshot: MpvLogSnapshot,
+    directory: File,
+    timestampMillis: Long,
+    renameFile: (File, File) -> Boolean = { source, target -> source.renameTo(target) },
+): File {
+    if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+        throw IllegalStateException("Cannot create mpv log snapshot directory: ${directory.absolutePath}")
+    }
+    val content = formatRedactedMpvSnapshot(snapshot)
+    val tempFile = File.createTempFile("mpv-log-", ".tmp", directory)
+    var targetFile: File? = null
+    var committed = false
+    try {
+        tempFile.writeText(content, StandardCharsets.UTF_8)
+        val reserved = reserveUniqueMpvSnapshotFile(directory, timestampMillis)
+        targetFile = reserved
+        if (!renameFile(tempFile, reserved)) {
+            tempFile.inputStream().use { input ->
+                reserved.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            tempFile.delete()
+        }
+        committed = true
+        return reserved
+    } catch (cancellation: CancellationException) {
+        tempFile.delete()
+        if (!committed) {
+            targetFile?.delete()
+        }
+        throw cancellation
+    } catch (error: Throwable) {
+        tempFile.delete()
+        if (!committed) {
+            targetFile?.delete()
+        }
+        throw error
+    }
+}
+
+private fun reserveUniqueMpvSnapshotFile(directory: File, timestampMillis: Long): File {
+    val baseName = "mpv-log-${formatLogFileTimestamp(timestampMillis)}"
+    val primary = File(directory, "$baseName.txt")
+    if (primary.createNewFile()) return primary
+    var suffix = 1
+    while (true) {
+        val candidate = File(directory, "$baseName-$suffix.txt")
+        if (candidate.createNewFile()) return candidate
+        suffix++
+    }
+}
+
+private fun formatRedactedMpvSnapshot(snapshot: MpvLogSnapshot): String {
+    val sessionsById = snapshot.sessions.associateBy { it.id }
+    val chronological = snapshot.entries.asReversed()
+    return buildString {
+        var lastSessionId: Long? = null
+        for (entry in chronological) {
+            if (entry.sessionId != lastSessionId) {
+                lastSessionId = entry.sessionId
+                val label = sessionsById[entry.sessionId]?.label?.let(LogRedactor::redactText)
+                append("# session=")
+                append(entry.sessionId)
+                if (!label.isNullOrBlank()) {
+                    append(" label=")
+                    append(label)
+                }
+                append('\n')
+            }
+            val time = formatLocalTimeOfDay(entry.timestamp) ?: entry.timestamp.toString()
+            val safePrefix = LogRedactor.redactText(entry.prefix)
+            val safeLine = LogRedactor.redactText(entry.line)
+            append(time)
+            append(" [")
+            append(entry.level.name.uppercase())
+            append("] [")
+            append(safePrefix)
+            append("] ")
+            append(safeLine)
+            append('\n')
+        }
+    }
+}
+
 private fun nowMillis(): Long = System.currentTimeMillis()

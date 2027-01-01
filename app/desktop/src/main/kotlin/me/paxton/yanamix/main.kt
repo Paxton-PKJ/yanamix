@@ -16,6 +16,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import java.io.File
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.CancellationException
@@ -212,6 +213,10 @@ private fun launchDesktopApp(
         processScope.cancel()
         throw failure
     }
+    val logsDirectory = File(
+        container.koin.get<me.paxton.yanamix.platform.api.PlatformServices>().fileSystem.directories.logs.value,
+    )
+    mpvLogStore.configureSnapshotDirectory(logsDirectory)
     appLoggerRef.set(container.koin.getOrNull<AppLogger>())
     crashReporterRef.set(container.koin.getOrNull<CrashReporter>())
     val uncaughtHandlerHandle = installUncaughtExceptionHandler(
@@ -428,6 +433,11 @@ private fun launchDesktopApp(
         applicationFailure = failure
         throw failure
     } finally {
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                mpvLogStore.flushSnapshotToDisk(logsDirectory)
+            }
+        }
         uncaughtHandlerHandle.restore()
         appLoggerRef.set(null)
         crashReporterRef.set(null)
