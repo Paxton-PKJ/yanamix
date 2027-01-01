@@ -345,4 +345,151 @@ class MediampInitializationOptionsTest {
             "expected the exact rejection warning; captured=\n$text",
         )
     }
+
+    @Test
+    fun defaultNetworkOptionsProvideTimeoutAndReconnectDefaults() {
+        assertEquals(
+            listOf(
+                "network-timeout" to "15",
+                "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+            ),
+            mediampDefaultNetworkOptions(),
+        )
+    }
+
+    @Test
+    fun applyNetworkSettingsWritesOptionsInOrderUsingInjectedWriter() {
+        val originalErr = System.err
+        val captured = java.io.ByteArrayOutputStream()
+        val writes = mutableListOf<Pair<String, String>>()
+        try {
+            System.setErr(java.io.PrintStream(captured, true))
+            applyNetworkSettings { name, value ->
+                writes += name to value
+                true
+            }
+        } finally {
+            System.setErr(originalErr)
+        }
+        assertEquals(
+            listOf(
+                "network-timeout" to "15",
+                "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+            ),
+            writes,
+            "network options must be written in declared order",
+        )
+        assertTrue(
+            captured.toString(Charsets.UTF_8).isEmpty(),
+            "accepted network options must not emit warnings",
+        )
+    }
+
+    @Test
+    fun applyNetworkSettingsLogsWarningAndContinuesWhenOptionRejected() {
+        val originalErr = System.err
+        val captured = java.io.ByteArrayOutputStream()
+        val writes = mutableListOf<Pair<String, String>>()
+        try {
+            System.setErr(java.io.PrintStream(captured, true))
+            applyNetworkSettings { name, value ->
+                writes += name to value
+                name != "network-timeout"
+            }
+        } finally {
+            System.setErr(originalErr)
+        }
+        assertEquals(
+            listOf(
+                "network-timeout" to "15",
+                "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+            ),
+            writes,
+            "a rejected network option must not prevent subsequent network options from being written",
+        )
+        val text = captured.toString(Charsets.UTF_8)
+        val expected = "[Yanamix mediamp][warn] mpv rejected network option " +
+            "network-timeout=15; network behaviour falls back to upstream defaults"
+        assertTrue(
+            text.lines().any { it == expected },
+            "expected the exact network rejection warning; captured=\n$text",
+        )
+    }
+
+    @Test
+    fun networkSettingsUseTheInjectedOptionWriter() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        val handle = MPVHandle(Any())
+        try {
+            val writes = mutableListOf<Pair<String, String>>()
+            applyNetworkSettings(handle) { name, value ->
+                writes += name to value
+                true
+            }
+            assertEquals(
+                mediampDefaultNetworkOptions(),
+                writes,
+                "the MPVHandle overload must delegate all network options to the injected writer in order",
+            )
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun defaultNetworkOptionsReachNativeMpvHandle() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        runBlocking {
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                ).createPlayer()
+            }
+            try {
+                val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
+                assertEquals(
+                    15.0,
+                    handle.getPropertyString("network-timeout")?.toDoubleOrNull(),
+                    "default network-timeout must reach native MPVHandle",
+                )
+                assertEquals(
+                    "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+                    handle.getPropertyString("stream-lavf-o"),
+                    "default stream-lavf-o reconnect options must reach native MPVHandle",
+                )
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun userMpvOptionsOverrideDefaultNetworkOptions() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        runBlocking {
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                    engineSettings = PlayerEngineSettings(
+                        mpvOptionsText = "network-timeout=30\nstream-lavf-o=reconnect=0",
+                    ),
+                ).createPlayer()
+            }
+            try {
+                val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
+                assertEquals(
+                    30.0,
+                    handle.getPropertyString("network-timeout")?.toDoubleOrNull(),
+                    "user network-timeout in mpvOptionsText must override project default",
+                )
+                assertEquals(
+                    "reconnect=0",
+                    handle.getPropertyString("stream-lavf-o"),
+                    "user stream-lavf-o in mpvOptionsText must override project default",
+                )
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
 }

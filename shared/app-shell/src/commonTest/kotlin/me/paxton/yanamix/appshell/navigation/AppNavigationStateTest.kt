@@ -3,15 +3,21 @@ package me.paxton.yanamix.appshell.navigation
 import androidx.navigation3.runtime.NavEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -519,5 +525,81 @@ class AppNavigationStateTest {
         assertEquals(second.contentKey, adaptedSecond.contentKey)
         assertTrue(adaptedFirst.contentKey is String)
         assertTrue(adaptedFirst.contentKey != adaptedSecond.contentKey)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun entryHolderCancelsScopeAndLeavesTableCleanWhenFactoryThrows() = runTest {
+        val nav = AppNavigationState(holderScope = backgroundScope)
+        nav.navigateTo(AppRoute.Library)
+        nav.navigateTo(details())
+        val existingEntry = nav.backStackFor(NavTab.Library).last()
+        val existingScope = nav.entryHolder(existingEntry) { it }
+
+        nav.navigateTo(AppRoute.LogViewer)
+        val failingEntry = nav.backStackFor(NavTab.Library).last()
+        var failedScope: CoroutineScope? = null
+        var launchedChild: Job? = null
+        val expectedError = IllegalStateException("LogStorage not available")
+
+        val thrown = assertFailsWith<IllegalStateException> {
+            nav.entryHolder(failingEntry) { scope ->
+                failedScope = scope
+                launchedChild = scope.launch { awaitCancellation() }
+                throw expectedError
+            }
+        }
+        runCurrent()
+
+        assertSame(expectedError, thrown)
+        assertFalse(assertNotNull(failedScope).isActive)
+        assertTrue(assertNotNull(launchedChild).isCancelled)
+        assertTrue(backgroundScope.isActive)
+        assertTrue(existingScope.isActive)
+
+        var retryCalls = 0
+        val recoveredScope = nav.entryHolder(failingEntry) { scope ->
+            retryCalls++
+            scope
+        }
+        assertEquals(1, retryCalls)
+        assertNotSame(failedScope, recoveredScope)
+        assertTrue(recoveredScope.isActive)
+        assertSame(recoveredScope, nav.entryHolder<CoroutineScope>(failingEntry) { error("Recovered holder must be cached") })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun entryHolderCancelsScopeAndLeavesTableCleanWhenFactoryThrowsCancellationException() = runTest {
+        val nav = AppNavigationState(holderScope = backgroundScope)
+        nav.navigateTo(AppRoute.Library)
+        nav.navigateTo(details())
+        val existingEntry = nav.backStackFor(NavTab.Library).last()
+        val existingScope = nav.entryHolder(existingEntry) { it }
+
+        nav.navigateTo(AppRoute.LogViewer)
+        val failingEntry = nav.backStackFor(NavTab.Library).last()
+        var failedScope: CoroutineScope? = null
+        var launchedChild: Job? = null
+        val expectedError = CancellationException("factory aborted")
+
+        val thrown = assertFailsWith<CancellationException> {
+            nav.entryHolder(failingEntry) { scope ->
+                failedScope = scope
+                launchedChild = scope.launch { awaitCancellation() }
+                throw expectedError
+            }
+        }
+        runCurrent()
+
+        assertSame(expectedError, thrown)
+        assertFalse(assertNotNull(failedScope).isActive)
+        assertTrue(assertNotNull(launchedChild).isCancelled)
+        assertTrue(backgroundScope.isActive)
+        assertTrue(existingScope.isActive)
+
+        val recoveredScope = nav.entryHolder(failingEntry) { scope -> scope }
+        assertNotSame(failedScope, recoveredScope)
+        assertTrue(recoveredScope.isActive)
     }
 }

@@ -41,6 +41,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import me.paxton.yanamix.ui.foundation.shortcut.DesktopBackHandler
+import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
+import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
@@ -68,7 +71,7 @@ fun YanamixTextField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = fieldModifier,
+        modifier = fieldModifier.desktopTextInputShortcutGuard(),
         enabled = enabled,
         label = { Text(label) },
         placeholder = placeholder?.let { text ->
@@ -95,6 +98,13 @@ fun YanamixDialog(
     titleContent: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    LocalDesktopShortcutRegistry.current?.let { registry ->
+        DesktopBackHandler(
+            dispatcher = registry.backDispatcher,
+            enabled = true,
+            onBack = onDismissRequest,
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
