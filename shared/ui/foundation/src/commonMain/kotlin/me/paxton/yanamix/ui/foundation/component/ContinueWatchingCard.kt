@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.media.WatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
@@ -54,8 +55,8 @@ fun ContinueWatchingCard(
     media: MediaItem,
     display: WatchHistoryCardDisplay,
     loadImage: Boolean = true,
-    width: Dp = continueWatchingCardWidth,
-    imageHeight: Dp = continueWatchingCardImageHeight,
+    width: Dp = LocalAdaptiveLayoutSpec.current.continueWatchingCardWidth,
+    imageHeight: Dp = LocalAdaptiveLayoutSpec.current.continueWatchingCardImageHeight,
     onImageSuccess: () -> Unit = {},
     onImageError: () -> Unit = {},
     onImageTerminalError: () -> Unit = {},

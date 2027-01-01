@@ -35,6 +35,7 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
@@ -248,6 +249,7 @@ internal fun AggregateHistoryScreen(
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
     val strings = aggregateHistoryStrings()
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     // 聚合历史页级刷新态：仅 Content 携带 isRefreshing，其余态无内容可刷新叠加，取 false（入口仍可用）。
     val isRefreshing = (state as? AggregateHistoryUiState.Content)?.isRefreshing == true
     Column(modifier = Modifier.fillMaxSize()) {
@@ -255,7 +257,7 @@ internal fun AggregateHistoryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = spacingL, vertical = spacingM),
+                .padding(horizontal = layoutSpec.pageHorizontalPadding, vertical = spacingM),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -315,10 +317,11 @@ private fun AggregateHistoryContent(
     onMediaClick: (MediaRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = spacingL),
-        verticalArrangement = Arrangement.spacedBy(spacingM),
+        contentPadding = PaddingValues(bottom = layoutSpec.sectionSpacing),
+        verticalArrangement = Arrangement.spacedBy(layoutSpec.sectionSpacing),
     ) {
         if (content.singleServerFallback) {
             item(key = "single-server-notice") {

@@ -57,6 +57,7 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
@@ -311,12 +312,14 @@ private fun ServerListContent(
         }
     }
 
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val horizontalPadding = layoutSpec.pageHorizontalPadding
     Box(modifier = Modifier.fillMaxSize()) {
         // Main content area
         Column(modifier = Modifier.fillMaxSize()) {
             // Header: title + menu button
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -342,7 +345,7 @@ private fun ServerListContent(
                         text = it,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = horizontalPadding),
                     )
                 }
             }
@@ -454,10 +457,10 @@ private fun ServerListContent(
                         ServerDisplayMode.List -> {
                             LazyColumn(
                                 state = lazyListState,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing),
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = ServerListHorizontalPadding)
+                                    .padding(horizontal = horizontalPadding)
                                     .testTag(serverDisplayModeContentTestTag(ServerDisplayMode.List)),
                             ) {
                                 itemsIndexed(orderedServers, key = { _, it -> it.id.value }) { index, server ->
@@ -485,12 +488,12 @@ private fun ServerListContent(
 
                         ServerDisplayMode.Grid -> {
                             LazyVerticalGrid(
-                                // 用户确认：Grid 缩为 160dp 高、220dp 最小列宽；List 不使用该尺寸契约。
-                                columns = GridCells.Adaptive(minSize = ServerGridMinCellWidth),
+                                // 随 AdaptiveLayoutSpec 档位自适应最小列宽（默认基线仍为 220dp）；List 不使用该尺寸契约。
+                                columns = GridCells.Adaptive(minSize = layoutSpec.serverGridMinCellWidth),
                                 state = lazyGridState,
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = horizontalPadding),
+                                verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+                                horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag(serverDisplayModeContentTestTag(ServerDisplayMode.Grid)),
@@ -530,7 +533,7 @@ private fun ServerListContent(
             },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp),
+                .padding(horizontalPadding),
             containerColor = MaterialTheme.colorScheme.primaryContainer,
         ) {
             Icon(

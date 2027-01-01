@@ -15,6 +15,7 @@ import me.paxton.yanamix.data.sync.SyncAttention
 import me.paxton.yanamix.data.sync.SyncQueueSnapshot
 import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.OrientationUi
+import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
@@ -192,12 +193,13 @@ internal fun newlyFailed(announced: Set<Long>, current: Set<Long>): Set<Long> = 
 internal fun navigationLayoutFor(
     orientationUi: OrientationUi,
     adaptiveLayoutSize: AdaptiveLayoutSize,
+    windowSizeClass: WindowSizeClass = WindowSizeClass.Expanded,
 ): YanamixNavigationLayout = when (orientationUi) {
     OrientationUi.PortraitUi -> YanamixNavigationLayout.Bottom
-    OrientationUi.LandscapeUi -> when (adaptiveLayoutSize) {
-        AdaptiveLayoutSize.Touch -> YanamixNavigationLayout.Rail
-        AdaptiveLayoutSize.Pointer,
-        AdaptiveLayoutSize.Remote,
-        -> YanamixNavigationLayout.Side
+    OrientationUi.LandscapeUi -> when {
+        adaptiveLayoutSize == AdaptiveLayoutSize.Remote -> YanamixNavigationLayout.Side
+        adaptiveLayoutSize == AdaptiveLayoutSize.Touch -> YanamixNavigationLayout.Rail
+        windowSizeClass == WindowSizeClass.Medium -> YanamixNavigationLayout.Rail
+        else -> YanamixNavigationLayout.Side
     }
 }

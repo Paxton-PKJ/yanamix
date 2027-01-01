@@ -70,7 +70,9 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.foundation.component.adaptiveLibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
 import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
@@ -681,15 +683,16 @@ private fun SearchResultList(
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     when (displayStyle) {
-        MediaCardDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+        MediaCardDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing)) {
             items(results.size, key = { results[it].stableKey() }) { index ->
                 SearchResultRow(result = results[index], strings = strings, onMediaClick = onMediaClick, onPersonClick = onPersonClick)
             }
         }
         // 海报网格：直接复用媒体库 [LibraryMediaPosterCard]。
         MediaCardDisplayStyle.PosterGrid -> YanamixMediaGrid(
-            minCellWidth = LibraryMediaPosterCardMinCellWidth,
+            minCellWidth = adaptiveLibraryMediaPosterCardMinCellWidth(),
             modifier = Modifier.fillMaxSize(),
         ) {
             items(results, key = { it.stableKey() }) { result ->
@@ -706,7 +709,7 @@ private fun SearchResultList(
                 }
             }
         }
-        MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
+        MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = layoutSpec.backdropCardMinWidth, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 SearchLandscapeCard(
                     result = result,
@@ -717,7 +720,7 @@ private fun SearchResultList(
                 )
             }
         }
-        MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
+        MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = layoutSpec.bannerCardMinWidth, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 SearchLandscapeCard(
                     result = result,

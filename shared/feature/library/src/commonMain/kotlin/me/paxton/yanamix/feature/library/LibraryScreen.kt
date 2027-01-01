@@ -152,6 +152,7 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.media.watchHistorySectionTitle
 import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -435,10 +436,12 @@ private fun LibraryContent(
     val recommendationVisibleReady = remember(latestItems) { mutableStateOf(latestItems.isEmpty()) }
     val warmLedger = remember(identityRevision) { mutableStateOf(LibraryWarmLedger()) }
 
-    val mediaWidthPx = with(density) { posterWidth.roundToPx() }
-    val mediaHeightPx = with(density) { posterHeight.roundToPx() }
-    val historyWidthPx = with(density) { continueWatchingCardWidth.roundToPx() }
-    val historyHeightPx = with(density) { continueWatchingCardImageHeight.roundToPx() }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val horizontalMargin = layoutSpec.pageHorizontalPadding
+    val mediaWidthPx = with(density) { layoutSpec.posterCardWidth.roundToPx() }
+    val mediaHeightPx = with(density) { layoutSpec.posterCardHeight.roundToPx() }
+    val historyWidthPx = with(density) { layoutSpec.continueWatchingCardWidth.roundToPx() }
+    val historyHeightPx = with(density) { layoutSpec.continueWatchingCardImageHeight.roundToPx() }
     val categoryWidthPx = with(density) { 180.dp.roundToPx() }
     val categoryHeightPx = with(density) { 100.dp.roundToPx() }
     val warmUnits = remember(sections, watchHistoryItems, mediaWidthPx, mediaHeightPx, historyWidthPx, historyHeightPx, categoryWidthPx, categoryHeightPx) {
@@ -571,7 +574,7 @@ private fun LibraryContent(
             modifier = Modifier.fillMaxSize(),
             // 顶部不留内边距，让 hero 直达应用边框上边界；底部沿用 scaffold 安全区。
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-            verticalArrangement = Arrangement.spacedBy(spacingS),
+            verticalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing),
         ) {
             // 推荐区恒存在（用户要求）：有推荐条目 → 渲染 RecommendationPager；无（端点无数据 + 本地合成也为空，
             // 即可见分区无可推荐 Movie/Series）→ 渲染空态占位卡。推荐列表的降级合成在状态持有方完成
@@ -626,9 +629,9 @@ private fun LibraryContent(
                         onTitleClick = onManageCategories,
                         showChevron = true,
                         modifier = Modifier.padding(
-                            start = startInset + spacingL,
+                            start = startInset + horizontalMargin,
                             top = 8.dp,
-                            end = endInset + spacingL,
+                            end = endInset + horizontalMargin,
                         ),
                     )
                     Spacer(modifier = Modifier.height(spacingS))
@@ -636,8 +639,8 @@ private fun LibraryContent(
                         sections = sections,
                         onLibraryClick = onLibraryClick,
                         contentPadding = PaddingValues(
-                            start = startInset + spacingL,
-                            end = endInset + spacingL,
+                            start = startInset + horizontalMargin,
+                            end = endInset + horizontalMargin,
                         ),
                         onVisibleRequestsChanged = { visibleRequestsByUnit[CATEGORY_RAIL_UNIT_KEY] = it },
                         onVisibleRequestResult = ::reportVisibleResult,
@@ -674,23 +677,23 @@ private fun LibraryContent(
                             null
                         },
                         modifier = Modifier.padding(
-                            start = startInset + spacingL,
+                            start = startInset + horizontalMargin,
                             top = 8.dp,
-                            end = endInset + spacingL,
+                            end = endInset + horizontalMargin,
                         ),
                     )
                     Spacer(modifier = Modifier.height(spacingS))
                     val historyPadding = PaddingValues(
-                        start = startInset + spacingL,
-                        end = endInset + spacingL,
+                        start = startInset + horizontalMargin,
+                        end = endInset + horizontalMargin,
                     )
                     if (watchHistoryDegradedWithoutContent) {
                         // 占位尺寸走继续观看卡自己的约定（横版 16:9），不能套海报卡的 posterHeight。
                         LibraryRailPlaceholder(
                             message = placeholderStrings.watchHistoryFailed,
                             contentPadding = historyPadding,
-                            cardWidth = continueWatchingCardWidth,
-                            imageHeight = continueWatchingCardImageHeight,
+                            cardWidth = layoutSpec.continueWatchingCardWidth,
+                            imageHeight = layoutSpec.continueWatchingCardImageHeight,
                             titleStyle = MaterialTheme.typography.bodyMedium,
                         )
                     } else {
@@ -744,15 +747,15 @@ private fun LibraryContent(
                         null
                     },
                     modifier = Modifier.padding(
-                        start = startInset + spacingL,
+                        start = startInset + horizontalMargin,
                         top = 8.dp,
-                        end = endInset + spacingL,
+                        end = endInset + horizontalMargin,
                     ),
                 )
                 Spacer(modifier = Modifier.height(spacingS))
                 val railPadding = PaddingValues(
-                    start = startInset + spacingL,
-                    end = endInset + spacingL,
+                    start = startInset + horizontalMargin,
+                    end = endInset + horizontalMargin,
                 )
                 when {
                     // 失败且本地无内容 / 本就没有内容：两种都用等高占位，与真实卡片行高一致（不跳变）。
@@ -763,8 +766,8 @@ private fun LibraryContent(
                             placeholderStrings.sectionEmpty
                         },
                         contentPadding = railPadding,
-                        cardWidth = posterWidth,
-                        imageHeight = posterHeight,
+                        cardWidth = layoutSpec.posterCardWidth,
+                        imageHeight = layoutSpec.posterCardHeight,
                         titleStyle = MaterialTheme.typography.titleSmall,
                     )
                     else -> MediaRow(

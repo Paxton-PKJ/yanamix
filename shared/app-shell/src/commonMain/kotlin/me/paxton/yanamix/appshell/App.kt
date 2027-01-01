@@ -655,6 +655,7 @@ private fun AppShell(
     val navigationLayout = navigationLayoutFor(
         orientationUi = orientationUi,
         adaptiveLayoutSize = adaptiveLayoutSize,
+        windowSizeClass = windowSizeClass,
     )
     // 竖屏左上角有悬浮导航按钮时，媒体库页服务器标识需紧贴按钮右侧；横屏顶层 Library
     // 无悬浮按钮，贴左上角即可。该值作为内容左上避让偏移传入 LibraryRoute。

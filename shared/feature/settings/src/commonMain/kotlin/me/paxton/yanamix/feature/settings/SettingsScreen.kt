@@ -47,6 +47,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
 import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
@@ -82,6 +83,7 @@ fun SettingsScreen(
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     val appearanceStrings = appearanceStrings()
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
 
     // 宽窗下设置项限宽居中，但标题不跟随居中：标题在 FormContentHost 外（全宽），
     // 内容列在 FormContentHost 内 + formContentWidth()（限宽居中）。
@@ -102,7 +104,7 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = layoutSpec.pageHorizontalPadding, vertical = 12.dp)
                 .heightIn(min = buttonMinHeight),
             verticalAlignment = Alignment.CenterVertically,
         ) {

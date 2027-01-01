@@ -1,8 +1,10 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -14,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSpec
 
 /**
  * side sheet 面板宽度。取自 ADR-0072 决策 E：比侧边栏展开宽 `SideNavigationExpandedWidth = 220.dp`
@@ -62,45 +65,48 @@ fun YanamixSideSheet(
     restoreFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    YanamixInTreeModalOverlay(
-        visible = open,
-        onDismissRequest = onDismissRequest,
-        scrimContentDescription = scrimContentDescription,
-        layerPriority = SideSheetOverlayLayerPriority,
-        modifier = modifier,
-        restoreFocusRequester = restoreFocusRequester,
-    ) {
-        Surface(
-            modifier = Modifier
-                .width(SideSheetWidth)
-                .fillMaxHeight()
-                .testTag(SideSheetPanelTestTag)
-                // 面板质感跟随**侧边栏**（ADR-0072 决策 E v1.6）：非毛玻璃 = 不透明抬升面，
-                // 与 SideNavigation 的 `surface + tonalElevation = 1.dp`
-                // （`YanamixNavigationScaffold.kt:1374`）逐字等价；毛玻璃 = 侧边栏同强度的
-                // `background @ sidebarScrimAlpha` 遮罩，透出下方整窗模糊底 ⇒ 两层相邻覆盖层
-                // 始终同一质感。复用 `Modifier.navigationOverlaySurface`（媒体库页服务器胶囊
-                // 用的是同一套），不复制第二份公式。
-                //
-                // 该 modifier 读 `LocalNavigationFrosted`（private），只在导航壳的 `overlay` 槽位
-                // 之内有效。本组件若被放回导航壳**外层**，它会静默退回默认上下文（alpha = 0）⇒
-                // 面板变回纯色平面，**不报错**。故 App.kt 的接线位置是这条质感契约的一部分。
-                .navigationOverlaySurface(
-                    shape = RectangleShape,
-                    baseColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp),
-                ),
-            // 底色由上面那层绘制承担，Surface 自身必须透明：两层同画会把抬升色与磨砂遮罩叠两次。
-            color = Color.Transparent,
-            // 原来 `Surface(color = surface)` 的 `contentColorFor(surface)` 结果就是 onSurface；
-            // 色改透明后拿不到色板命中项，故显式写死，保证非毛玻璃观感逐字不变。
-            contentColor = MaterialTheme.colorScheme.onSurface,
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val resolvedSheetWidth = AdaptiveLayoutSpec.resolveSideSheetWidth(maxWidth)
+        YanamixInTreeModalOverlay(
+            visible = open,
+            onDismissRequest = onDismissRequest,
+            scrimContentDescription = scrimContentDescription,
+            layerPriority = SideSheetOverlayLayerPriority,
+            modifier = Modifier.fillMaxSize(),
+            restoreFocusRequester = restoreFocusRequester,
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
+                    .width(resolvedSheetWidth)
                     .fillMaxHeight()
-                    .yanamixSafeDrawingPadding(),
-                content = content,
-            )
+                    .testTag(SideSheetPanelTestTag)
+                    // 面板质感跟随**侧边栏**（ADR-0072 决策 E v1.6）：非毛玻璃 = 不透明抬升面，
+                    // 与 SideNavigation 的 `surface + tonalElevation = 1.dp`
+                    // （`YanamixNavigationScaffold.kt:1374`）逐字等价；毛玻璃 = 侧边栏同强度的
+                    // `background @ sidebarScrimAlpha` 遮罩，透出下方整窗模糊底 ⇒ 两层相邻覆盖层
+                    // 始终同一质感。复用 `Modifier.navigationOverlaySurface`（媒体库页服务器胶囊
+                    // 用的是同一套），不复制第二份公式。
+                    //
+                    // 该 modifier 读 `LocalNavigationFrosted`（private），只在导航壳的 `overlay` 槽位
+                    // 之内有效。本组件若被放回导航壳**外层**，它会静默退回默认上下文（alpha = 0）⇒
+                    // 面板变回纯色平面，**不报错**。故 App.kt 的接线位置是这条质感契约的一部分。
+                    .navigationOverlaySurface(
+                        shape = RectangleShape,
+                        baseColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp),
+                    ),
+                // 底色由上面那层绘制承担，Surface 自身必须透明：两层同画会把抬升色与磨砂遮罩叠两次。
+                color = Color.Transparent,
+                // 原来 `Surface(color = surface)` 的 `contentColorFor(surface)` 结果就是 onSurface；
+                // 色改透明后拿不到色板命中项，故显式写死，保证非毛玻璃观感逐字不变。
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .yanamixSafeDrawingPadding(),
+                    content = content,
+                )
+            }
         }
     }
 }

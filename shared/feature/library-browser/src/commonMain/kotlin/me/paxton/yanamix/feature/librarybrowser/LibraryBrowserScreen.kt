@@ -73,8 +73,9 @@ import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
-import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
+import me.paxton.yanamix.ui.foundation.component.adaptiveLibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyleSheet
@@ -526,9 +527,10 @@ private fun StyledMediaItems(
         EmptyState(message = emptyMessage)
         return
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     when (displayStyle) {
         MediaCardDisplayStyle.List -> YanamixList(
-            verticalArrangement = Arrangement.spacedBy(spacingS),
+            verticalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing),
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -544,11 +546,11 @@ private fun StyledMediaItems(
             onMediaClick = onMediaClick,
         )
         MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(
-            minCellWidth = 280.dp,
+            minCellWidth = layoutSpec.backdropCardMinWidth,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-            verticalArrangement = Arrangement.spacedBy(spacingM),
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+            horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
         ) {
             items(items, key = { it.ref.mediaId.value }) { item ->
                 BrowserLandscapeCard(
@@ -559,11 +561,11 @@ private fun StyledMediaItems(
             }
         }
         MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(
-            minCellWidth = 360.dp,
+            minCellWidth = layoutSpec.bannerCardMinWidth,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-            verticalArrangement = Arrangement.spacedBy(spacingM),
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+            horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
         ) {
             items(items, key = { it.ref.mediaId.value }) { item ->
                 BrowserLandscapeCard(
@@ -740,12 +742,13 @@ private fun ContinueWatchingGrid(
         EmptyState(message = emptyMessage)
         return
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     YanamixMediaGrid(
-        minCellWidth = continueWatchingCardWidth,
+        minCellWidth = layoutSpec.continueWatchingCardWidth + cardHighlightPadding * 2,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-        verticalArrangement = Arrangement.spacedBy(spacingM),
-        horizontalArrangement = Arrangement.spacedBy(spacingM),
+        verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+        horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
     ) {
         items(items, key = { it.ref.mediaId.value }) { media ->
             val display = media.toWatchHistoryCardDisplay()
@@ -762,8 +765,6 @@ private fun ContinueWatchingGrid(
                     ContinueWatchingCard(
                         media = media,
                         display = display,
-                        width = continueWatchingCardWidth,
-                        imageHeight = continueWatchingCardImageHeight,
                     )
                 }
             }
@@ -831,12 +832,13 @@ private fun MediaGrid(
         EmptyState(message = emptyMessage)
         return
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     YanamixMediaGrid(
-        minCellWidth = LibraryMediaPosterCardMinCellWidth,
+        minCellWidth = adaptiveLibraryMediaPosterCardMinCellWidth(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-        verticalArrangement = Arrangement.spacedBy(spacingM),
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+        horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
     ) {
         items(items, key = { item -> item.ref.mediaId.value }) { item ->
             BrowserPosterCardSlot {
@@ -860,12 +862,13 @@ private fun GenreGrid(
         EmptyState(message = emptyMessage)
         return
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     YanamixMediaGrid(
-        minCellWidth = LibraryMediaPosterCardMinCellWidth,
+        minCellWidth = adaptiveLibraryMediaPosterCardMinCellWidth(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-        verticalArrangement = Arrangement.spacedBy(spacingM),
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+        horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
     ) {
         items(genres, key = { genre -> genre.id.value }) { genre ->
             BrowserPosterCardSlot {
@@ -898,12 +901,13 @@ private fun TagGrid(
         EmptyState(message = emptyMessage)
         return
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     YanamixMediaGrid(
-        minCellWidth = LibraryMediaPosterCardMinCellWidth,
+        minCellWidth = adaptiveLibraryMediaPosterCardMinCellWidth(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-        verticalArrangement = Arrangement.spacedBy(spacingM),
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+        horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
     ) {
         items(tags, key = { tag -> tag.id.value }) { tag ->
             BrowserPosterCardSlot {
@@ -936,12 +940,13 @@ private fun FolderGrid(
         EmptyState(message = emptyMessage)
         return
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     YanamixMediaGrid(
-        minCellWidth = LibraryMediaPosterCardMinCellWidth,
+        minCellWidth = adaptiveLibraryMediaPosterCardMinCellWidth(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
-        verticalArrangement = Arrangement.spacedBy(spacingM),
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
+        horizontalArrangement = Arrangement.spacedBy(layoutSpec.gridSpacing),
     ) {
         items(folders, key = { folder -> folder.ref.mediaId.value }) { folder ->
             BrowserPosterCardSlot {

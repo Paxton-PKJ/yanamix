@@ -13,14 +13,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import me.paxton.yanamix.ui.foundation.theme.spacingL
-import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 
 @Composable
 fun YanamixList(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(spacingL),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(spacingS),
+    contentPadding: PaddingValues = PaddingValues(LocalAdaptiveLayoutSpec.current.pageHorizontalPadding),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(LocalAdaptiveLayoutSpec.current.itemSpacing),
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(
@@ -35,8 +34,8 @@ fun YanamixList(
 fun YanamixMediaRail(
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
-    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL),
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
+    contentPadding: PaddingValues = PaddingValues(horizontal = LocalAdaptiveLayoutSpec.current.pageHorizontalPadding),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(LocalAdaptiveLayoutSpec.current.itemSpacing),
     content: LazyListScope.() -> Unit,
 ) {
     LazyRow(
@@ -52,9 +51,9 @@ fun YanamixMediaRail(
 fun YanamixMediaGrid(
     columns: GridCells,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(spacingL),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(spacingS),
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
+    contentPadding: PaddingValues = PaddingValues(LocalAdaptiveLayoutSpec.current.pageHorizontalPadding),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(LocalAdaptiveLayoutSpec.current.gridSpacing),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(LocalAdaptiveLayoutSpec.current.gridSpacing),
     content: LazyGridScope.() -> Unit,
 ) {
     LazyVerticalGrid(
@@ -71,9 +70,9 @@ fun YanamixMediaGrid(
 fun YanamixMediaGrid(
     minCellWidth: Dp,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(spacingL),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(spacingS),
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
+    contentPadding: PaddingValues = PaddingValues(LocalAdaptiveLayoutSpec.current.pageHorizontalPadding),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(LocalAdaptiveLayoutSpec.current.gridSpacing),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(LocalAdaptiveLayoutSpec.current.gridSpacing),
     content: LazyGridScope.() -> Unit,
 ) {
     YanamixMediaGrid(

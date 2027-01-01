@@ -50,8 +50,9 @@ import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
-import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
+import me.paxton.yanamix.ui.foundation.component.adaptiveLibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyleSheet
@@ -337,8 +338,9 @@ private fun FavoritesResultList(
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     if (tab == FavoritesTab.Episodes) {
-        YanamixMediaGrid(minCellWidth = episodeCardMinWidth, modifier = Modifier.fillMaxSize()) {
+        YanamixMediaGrid(minCellWidth = layoutSpec.episodeCardMinWidth, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 FavoritesEpisodeCard(
                     result = result,
@@ -350,7 +352,7 @@ private fun FavoritesResultList(
         return
     }
     when (displayStyle) {
-        MediaCardDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+        MediaCardDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing)) {
             items(results.size, key = { results[it].stableKey() }) { index ->
                 FavoritesResultRow(
                     result = results[index],
@@ -360,9 +362,9 @@ private fun FavoritesResultList(
                 )
             }
         }
-        // 海报网格：直接复用媒体库 [LibraryMediaPosterCard]，列宽下限与库页外包尺寸一致。
+        // 海报网格：直接复用媒体库 [LibraryMediaPosterCard]，列宽下限随当前自适应规格联动。
         MediaCardDisplayStyle.PosterGrid -> YanamixMediaGrid(
-            minCellWidth = LibraryMediaPosterCardMinCellWidth,
+            minCellWidth = adaptiveLibraryMediaPosterCardMinCellWidth(),
             modifier = Modifier.fillMaxSize(),
         ) {
             items(results, key = { it.stableKey() }) { result ->
@@ -378,7 +380,7 @@ private fun FavoritesResultList(
                 }
             }
         }
-        MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
+        MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = layoutSpec.backdropCardMinWidth, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 FavoritesLandscapeCard(
                     result = result,
@@ -389,7 +391,7 @@ private fun FavoritesResultList(
                 )
             }
         }
-        MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
+        MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = layoutSpec.bannerCardMinWidth, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 FavoritesLandscapeCard(
                     result = result,

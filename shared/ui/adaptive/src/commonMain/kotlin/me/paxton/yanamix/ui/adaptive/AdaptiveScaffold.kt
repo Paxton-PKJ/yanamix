@@ -42,6 +42,16 @@ fun AdaptiveScaffold(
         SideEffect { lastWindowSizeClass.value = windowSizeClass }
         val layoutProfile = LayoutProfile.fromWindowSizeClass(windowSizeClass)
         val orientationUi = OrientationUi.fromWindowSizeClass(windowSizeClass)
+        val isTv = uiFormFactor == UiFormFactor.Tv
+        val layoutSpec = AdaptiveLayoutSpec.from(
+            windowWidth = maxWidth,
+            windowHeight = maxHeight,
+            windowSizeClass = windowSizeClass,
+            layoutProfile = layoutProfile,
+            orientationUi = orientationUi,
+            adaptiveLayoutSize = adaptiveLayoutSize,
+            isTv = isTv,
+        )
 
         CompositionLocalProvider(
             LocalWindowSizeClass provides windowSizeClass,
@@ -49,8 +59,9 @@ fun AdaptiveScaffold(
             LocalInputMode provides inputMode,
             LocalAdaptiveLayoutSize provides adaptiveLayoutSize,
             LocalUiFormFactor provides uiFormFactor,
-            LocalIsTv provides (uiFormFactor == UiFormFactor.Tv),
+            LocalIsTv provides isTv,
             LocalOrientationUi provides orientationUi,
+            LocalAdaptiveLayoutSpec provides layoutSpec,
         ) {
             content()
         }

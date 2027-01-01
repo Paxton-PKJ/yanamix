@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.shortcut.DesktopBackHandler
 import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
 import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
@@ -105,9 +107,10 @@ fun YanamixDialog(
             onBack = onDismissRequest,
         )
     }
+    val dialogMaxWidth = LocalAdaptiveLayoutSpec.current.dialogMaxWidth
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        modifier = modifier,
+        modifier = Modifier.widthIn(max = dialogMaxWidth).then(modifier),
         title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
         text = {
             androidx.compose.foundation.layout.Column(
@@ -160,10 +163,14 @@ fun YanamixModalSheet(
     sheetState: SheetState = rememberModalBottomSheetState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val sheetMaxWidth = LocalAdaptiveLayoutSpec.current.modalSheetMaxWidth.let { configured ->
+        if (configured != Dp.Unspecified) configured else BottomSheetDefaults.SheetMaxWidth
+    }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
+        sheetMaxWidth = sheetMaxWidth,
         content = content,
     )
 }
@@ -199,10 +206,19 @@ fun YanamixCenteredPanel(
     containerColor: Color = MaterialTheme.colorScheme.surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // WrapContent 模式需按窗口高度的百分比换算出最大高度上限（R6 明确产品需求：
-    // 弹窗随内容伸缩但不得超过窗口高度的固定比例）。窗口高度取自 LocalWindowInfo。
-    val windowHeightPx = LocalWindowInfo.current.containerSize.height
-    val maxHeight = with(LocalDensity.current) { (windowHeightPx * heightFraction).toDp() }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val density = LocalDensity.current
+    val containerSize = LocalWindowInfo.current.containerSize
+    val windowWidthDp = with(density) { containerSize.width.toDp() }
+    val windowHeightPx = containerSize.height
+    val maxHeight = with(density) { (windowHeightPx * heightFraction).toDp() }
+    val effectiveMaxWidth = maxWidth ?: layoutSpec.dialogMaxWidth
+    val widthModifier = if (containerSize.width > 0) {
+        val targetWidth = (windowWidthDp * widthFraction).coerceAtMost(effectiveMaxWidth)
+        Modifier.width(targetWidth)
+    } else {
+        Modifier.widthIn(max = effectiveMaxWidth).fillMaxWidth()
+    }
     val heightModifier = when (heightMode) {
         YanamixPanelHeight.Fixed -> Modifier.fillMaxHeight(heightFraction)
         // 仅设上限、不设下限：内容少时贴合内容自然高度，超上限时由内部可滚动内容承接。
@@ -214,17 +230,7 @@ fun YanamixCenteredPanel(
     ) {
         Surface(
             modifier = modifier
-                // 宽度约束顺序至关重要：widthIn 必须在外层先把「可用宽度上限」压到 maxWidth，
-                // 内层 fillMaxWidth() 再填满这段被压过的可用宽度。若反过来先 fillMaxWidth(fraction)，
-                // 会把宽度锁成 fraction×窗口宽（min=max 固定），外层 widthIn 便无法再收窄——上限形同虚设。
-                // maxWidth 为 null 时退回按 widthFraction 取比例宽。
-                .then(
-                    if (maxWidth != null) {
-                        Modifier.widthIn(max = maxWidth).fillMaxWidth()
-                    } else {
-                        Modifier.fillMaxWidth(widthFraction)
-                    },
-                )
+                .then(widthModifier)
                 .then(heightModifier),
             shape = shape,
             color = containerColor,

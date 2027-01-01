@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +46,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import coil3.Image
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -61,8 +61,10 @@ import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationRecord
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -221,12 +223,17 @@ private fun DetailsContent(
     val resolvedVersionDisplayNames = remember(state.displaySources, versionNameContext) {
         versionDisplayNames(state.displaySources, versionNameContext)
     }
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     val layoutDirection = LocalLayoutDirection.current
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
     val coroutineScope = rememberCoroutineScope()
-    val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
+    val horizontalMargin = layoutSpec.pageHorizontalPadding
+    val sectionSpacing = layoutSpec.sectionSpacing
+    val horizontal = Modifier.padding(start = startInset + horizontalMargin, end = endInset + horizontalMargin)
+    val railPadding = PaddingValues(start = startInset + horizontalMargin, end = endInset + horizontalMargin)
+    val overviewMaxWidth = layoutSpec.readableContentMaxWidth.takeIf { it.isSpecified } ?: 600.dp
 
     var showOverviewSheet by remember { mutableStateOf(false) }
     var episodeRailSyncNonce by remember { mutableStateOf(0) }
@@ -243,7 +250,7 @@ private fun DetailsContent(
     var heroImageLuminance by remember { mutableStateOf<Float?>(null) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val heroHeight = maxHeight * 0.55f
+        val heroHeight = layoutSpec.detailsHeroHeight(maxHeight)
         val heroHeightPx = with(LocalDensity.current) { heroHeight.toPx() }
         val buttonAreaHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
 
@@ -325,43 +332,84 @@ private fun DetailsContent(
             // 整块 crossfade 会带来 SizeTransform 尺寸弹簧，既让下方简介被顶上去（问题①），
             // 又使胶囊无法就地做 Ready→Loading 相位过渡（问题②）。改为块内各元素各自就地过渡：
             // 播放按钮文案 crossfade + 进度伸缩，胶囊段内 spinner↔文字 crossfade，标签行等高占位固定。
-            Column(modifier = horizontal) {
-                ActionRow(
-                    state = state,
-                    versionDisplayNames = resolvedVersionDisplayNames,
-                    onPlay = onPlay,
-                    onSelectAudioTrack = onSelectAudioTrack,
-                    onSelectSubtitleTrack = onSelectSubtitleTrack,
-                    onSelectSource = onSelectSource,
-                )
-            }
-
-            // 简介块：与选轨器过渡完全解耦，只在简介文本变化时自身 crossfade。
-            // 竖屏时简介在选轨器下方，切集时随内容淡入淡出即可，不受选轨器加载态影响。
-            AnimatedContent(
-                targetState = state.overview,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "detailsOverview",
-            ) { overview ->
-                if (overview != null) {
-                    val expandOverviewLabel = appStringResource(AppStrings.a11y_details_overview_expand)
-                    Column(modifier = horizontal) {
-                        Spacer(Modifier.height(spacingM))
+            // 宽窗（Expanded）下将选轨器与简介并排成双栏，充分利用横向空间；窄窗/中窗维持纵向堆叠。
+            if (layoutSpec.useTwoColumnDetailsHeader && state.overview != null) {
+                Row(
+                    modifier = horizontal.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(sectionSpacing),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        ActionRow(
+                            state = state,
+                            versionDisplayNames = resolvedVersionDisplayNames,
+                            onPlay = onPlay,
+                            onSelectAudioTrack = onSelectAudioTrack,
+                            onSelectSubtitleTrack = onSelectSubtitleTrack,
+                            onSelectSource = onSelectSource,
+                        )
+                    }
+                    AnimatedContent(
+                        targetState = state.overview,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "detailsOverview",
+                        modifier = Modifier.weight(1f),
+                    ) { overview ->
+                        val expandOverviewLabel = appStringResource(AppStrings.a11y_details_overview_expand)
                         Text(
                             text = overview,
-                            // 简介与元信息行统一：走中性黑白（不吃封面动态染色）+ 主题自适应阴影，
-                            // 毛玻璃模式浮在模糊封面上、非毛玻璃模式坐在页面背景上，两种模式颜色都稳定。
                             style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
                             color = rememberDetailsHeroContentColor(emphasized = false),
-                            maxLines = 4,
+                            maxLines = 5,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .widthIn(max = 600.dp)
+                                .widthIn(max = overviewMaxWidth)
                                 .clickable(
                                     role = Role.Button,
                                     onClickLabel = expandOverviewLabel,
                                 ) { showOverviewSheet = true },
                         )
+                    }
+                }
+            } else {
+                Column(modifier = horizontal) {
+                    ActionRow(
+                        state = state,
+                        versionDisplayNames = resolvedVersionDisplayNames,
+                        onPlay = onPlay,
+                        onSelectAudioTrack = onSelectAudioTrack,
+                        onSelectSubtitleTrack = onSelectSubtitleTrack,
+                        onSelectSource = onSelectSource,
+                    )
+                }
+
+                // 简介块：与选轨器过渡完全解耦，只在简介文本变化时自身 crossfade。
+                // 竖屏时简介在选轨器下方，切集时随内容淡入淡出即可，不受选轨器加载态影响。
+                AnimatedContent(
+                    targetState = state.overview,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "detailsOverview",
+                ) { overview ->
+                    if (overview != null) {
+                        val expandOverviewLabel = appStringResource(AppStrings.a11y_details_overview_expand)
+                        Column(modifier = horizontal) {
+                            Spacer(Modifier.height(spacingM))
+                            Text(
+                                text = overview,
+                                // 简介与元信息行统一：走中性黑白（不吃封面动态染色）+ 主题自适应阴影，
+                                // 毛玻璃模式浮在模糊封面上、非毛玻璃模式坐在页面背景上，两种模式颜色都稳定。
+                                style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
+                                color = rememberDetailsHeroContentColor(emphasized = false),
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = overviewMaxWidth)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = expandOverviewLabel,
+                                    ) { showOverviewSheet = true },
+                            )
+                        }
                     }
                 }
             }
@@ -426,7 +474,7 @@ private fun DetailsContent(
             }
 
             if (detail.type == MediaType.Series && state.seasonEpisodes.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 Row(
                     modifier = horizontal,
                     verticalAlignment = Alignment.CenterVertically,
@@ -466,7 +514,7 @@ private fun DetailsContent(
                     onToggleEpisodeWatched = { episodeId ->
                         onToggleEpisodeWatched(MediaRef(detail.ref.serverId, episodeId))
                     },
-                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                    contentPadding = railPadding,
                 )
             }
 
@@ -476,7 +524,7 @@ private fun DetailsContent(
             // 点击某章节即以当前目标从该章节起始位置起播（startPosition 直传播放页 seek）。
             val chapters = state.currentTargetChapters
             if (chapters.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 SectionTitle(appStringResource(AppStrings.details_chapter_section_title), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 ChapterRail(
@@ -485,12 +533,12 @@ private fun DetailsContent(
                         val targetRef = state.playbackTargetRef ?: detail.ref
                         onPlay(targetRef, true, chapter.startPosition)
                     },
-                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                    contentPadding = railPadding,
                 )
             }
 
             if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 SectionTitle(appStringResource(AppStrings.details_section_seasons), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 SeasonRail(
@@ -502,18 +550,18 @@ private fun DetailsContent(
                     onSelectSeason = onSelectSeason,
                     onToggleSeasonFavorite = onToggleSeasonFavorite,
                     onToggleSeasonWatched = onToggleSeasonWatched,
-                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                    contentPadding = railPadding,
                 )
             }
 
             if (detail.credits.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 SectionTitle(appStringResource(AppStrings.details_section_credits), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 CreditRail(
                     credits = detail.credits,
                     onPersonClick = onPersonClick,
-                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                    contentPadding = railPadding,
                 )
             }
 
@@ -526,7 +574,7 @@ private fun DetailsContent(
                 onPartitionRetry = onCrossServerPartitionRetry,
                 onFindSameMedia = onFindSameMediaAcrossServers,
                 titleModifier = horizontal,
-                railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                railContentPadding = railPadding,
             )
 
             // 外部链接：当前目标（电影/选中集/选中季，跟随简介的层级选择）的 Emby ExternalUrls。
@@ -536,7 +584,7 @@ private fun DetailsContent(
             // 详情缓存态（ADR-0056）**要**渲染：它是上一次 details 响应的原样存档，外部链接就在里面，
             // 空就是真的空。故这里的判据是「字段是否完整」而不是「是否来自服务器」。
             if (state.hasFullDetailFields) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 ExternalLinksSection(
                     links = state.currentTargetExternalLinks,
                     modifier = horizontal,
@@ -553,14 +601,14 @@ private fun DetailsContent(
             // 另等切页动画结束（[mediaInfoEnabled]）再组合：进场滑动期来源页与目标页两棵树同时存活，
             // 此时把全部版本的逐轨卡片算进首帧会拉高 C1/C2。选轨胶囊仍用同一份 displaySources，不受此门控。
             if (mediaInfoEnabled && state.displaySources.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 MediaInfoSection(
                     sources = state.displaySources,
                     selectedSourceId = state.selectedTracks.preferredSourceId,
                     versionDisplayNames = resolvedVersionDisplayNames,
                     dateCreated = state.currentTargetDateCreated,
                     titleModifier = horizontal,
-                    railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                    railContentPadding = railPadding,
                 )
             }
 
@@ -568,10 +616,10 @@ private fun DetailsContent(
         }
     }
 
-    // ModalBottomSheet 显示全文简介
+    // 自适应底部弹窗显示全文简介
     if (showOverviewSheet) {
         state.overview?.let { overview ->
-            ModalBottomSheet(onDismissRequest = { showOverviewSheet = false }) {
+            YanamixModalSheet(onDismissRequest = { showOverviewSheet = false }) {
                 Text(
                     text = overview,
                     style = MaterialTheme.typography.bodyMedium,

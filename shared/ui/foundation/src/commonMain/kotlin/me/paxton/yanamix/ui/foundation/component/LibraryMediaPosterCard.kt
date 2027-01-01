@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeries
 import me.paxton.yanamix.ui.foundation.media.libraryMediaCardSubtitle
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -21,9 +22,14 @@ import me.paxton.yanamix.ui.foundation.theme.posterWidth
  * 媒体库详情网格 / 分类 rail 等场景须**直接复用本组件**，不得再平行拼一套
  * HighlightableCard + MediaPoster 以免尺寸或交互漂移。
  *
- * 外包宽度 = [posterWidth] + 两侧 [cardHighlightPadding]；海报本体固定 [posterWidth]×默认 [posterHeight]。
+ * 外包宽度 = [posterWidth] + 两侧 [cardHighlightPadding]；海报本体默认遵循 [LocalAdaptiveLayoutSpec]。
  */
 val LibraryMediaPosterCardMinCellWidth: Dp = posterWidth + cardHighlightPadding * 2
+
+/** 响应当前 [LocalAdaptiveLayoutSpec] 的海报网格最小单元宽度。 */
+@Composable
+fun adaptiveLibraryMediaPosterCardMinCellWidth(): Dp =
+    LocalAdaptiveLayoutSpec.current.posterCardWidth + cardHighlightPadding * 2
 
 @Composable
 fun LibraryMediaPosterCard(

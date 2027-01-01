@@ -74,6 +74,7 @@ import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -117,8 +118,9 @@ internal fun CrossServerSection(
     railContentPadding: PaddingValues,
 ) {
     if (state is CrossServerMatchState.Hidden) return
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     val strings = crossServerStrings()
-    Spacer(Modifier.height(spacingL))
+    Spacer(Modifier.height(layoutSpec.sectionSpacing))
     SectionTitle(strings.sectionTitle, modifier = titleModifier)
     Spacer(Modifier.height(spacingS))
     when (state) {
@@ -163,7 +165,7 @@ internal fun CrossServerSection(
                 Spacer(Modifier.height(spacingS))
             }
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(spacingM),
+                horizontalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing),
                 contentPadding = railContentPadding,
             ) {
                 items(state.orderedPartitions, key = { it.server.id.value }) { partition ->
@@ -190,10 +192,13 @@ private fun CrossServerPartitionCard(
     onMatchClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val cardWidth = layoutSpec.posterCardWidth
+    val cardHeight = layoutSpec.posterCardHeight
     Box(
         modifier = modifier
-            .width(posterWidth + cardHighlightPadding * 2)
-            .heightIn(min = posterHeight + cardHighlightPadding * 2),
+            .width(cardWidth + cardHighlightPadding * 2)
+            .heightIn(min = cardHeight + cardHighlightPadding * 2),
         contentAlignment = Alignment.Center,
     ) {
         val cardState = partition.crossServerCardState(evaluationState)
@@ -239,16 +244,19 @@ private fun CrossServerStatusCard(
     strings: CrossServerStrings,
     onRetry: () -> Unit,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val cardWidth = layoutSpec.posterCardWidth
+    val cardHeight = layoutSpec.posterCardHeight
     Box(
         modifier = Modifier
-            .width(posterWidth + cardHighlightPadding * 2)
-            .heightIn(min = posterHeight + cardHighlightPadding * 2),
+            .width(cardWidth + cardHighlightPadding * 2)
+            .heightIn(min = cardHeight + cardHighlightPadding * 2),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .width(posterWidth)
-                .heightIn(min = posterHeight)
+                .width(cardWidth)
+                .heightIn(min = cardHeight)
                 .clip(RoundedCornerShape(cornerRadiusM))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(cornerRadiusM))
@@ -257,7 +265,7 @@ private fun CrossServerStatusCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = posterHeight - spacingM * 2),
+                    .heightIn(min = cardHeight - spacingM * 2),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -430,17 +438,20 @@ private fun CrossServerMatchCard(
         recommendationText?.let { add(it) }
         if (presentation.isWeakMatch) add(strings.maybeMatch)
     }.joinToString(", ")
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val cardWidth = layoutSpec.posterCardWidth
+    val cardHeight = layoutSpec.posterCardHeight
     Box(
         modifier = Modifier
-            .width(posterWidth + cardHighlightPadding * 2)
-            .heightIn(min = posterHeight + cardHighlightPadding * 2)
+            .width(cardWidth + cardHighlightPadding * 2)
+            .heightIn(min = cardHeight + cardHighlightPadding * 2)
             .hoverable(hoverInteractionSource),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .width(posterWidth)
-                .heightIn(min = posterHeight)
+                .width(cardWidth)
+                .heightIn(min = cardHeight)
                 .graphicsLayer {
                     scaleX = cardScale
                     scaleY = cardScale
@@ -453,7 +464,7 @@ private fun CrossServerMatchCard(
                 onClick = { onClick?.invoke() },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = posterHeight),
+                    .heightIn(min = cardHeight),
                 enabled = onClick != null,
                 interactionSource = cardInteractionSource,
                 shape = cardShape,
@@ -486,7 +497,7 @@ private fun CrossServerMatchCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = posterHeight),
+                        .heightIn(min = cardHeight),
                 ) {
                     posterUrl?.let { url ->
                         AsyncMediaImage(
@@ -538,7 +549,7 @@ private fun CrossServerMatchCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = posterHeight)
+                            .heightIn(min = cardHeight)
                             .padding(7.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {

@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import coil3.Image
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -54,6 +55,7 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
@@ -134,12 +136,16 @@ private fun PersonDetailsContent(
     contentPadding: PaddingValues,
     onTopButtonThemeChange: (Boolean?) -> Unit,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
     val layoutDirection = LocalLayoutDirection.current
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
-    val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
-    val railPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL)
+    val horizontalMargin = layoutSpec.pageHorizontalPadding
+    val sectionSpacing = layoutSpec.sectionSpacing
+    val horizontal = Modifier.padding(start = startInset + horizontalMargin, end = endInset + horizontalMargin)
+    val railPadding = PaddingValues(start = startInset + horizontalMargin, end = endInset + horizontalMargin)
+    val overviewMaxWidth = layoutSpec.readableContentMaxWidth.takeIf { it.isSpecified } ?: 720.dp
 
     val scrollState = rememberScrollState()
     // Hero 图片亮度分析：图片加载成功后分析顶部区域亮度，缓存结果供滚动判定使用。
@@ -149,7 +155,7 @@ private fun PersonDetailsContent(
     val themeLuminance = MaterialTheme.colorScheme.background.luminance()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val heroHeight = maxHeight * 0.55f
+        val heroHeight = layoutSpec.detailsHeroHeight(maxHeight)
         val heroHeightPx = with(LocalDensity.current) { heroHeight.toPx() }
         val buttonAreaHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
 
@@ -195,19 +201,19 @@ private fun PersonDetailsContent(
                     text = overview,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = horizontal.then(Modifier.widthIn(max = 720.dp)),
+                    modifier = horizontal.then(Modifier.widthIn(max = overviewMaxWidth)),
                 )
             }
 
             if (detail.movies.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 SectionHeader(title = appStringResource(AppStrings.person_details_movies), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 WorkRail(items = detail.movies, onMediaClick = onMediaClick, contentPadding = railPadding)
             }
 
             if (detail.series.isNotEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 SectionHeader(title = appStringResource(AppStrings.person_details_series), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 WorkRail(items = detail.series, onMediaClick = onMediaClick, contentPadding = railPadding)
@@ -215,7 +221,7 @@ private fun PersonDetailsContent(
 
             // 电影与剧集都为空时，在作品区显示占位。
             if (detail.movies.isEmpty() && detail.series.isEmpty()) {
-                Spacer(Modifier.height(spacingL))
+                Spacer(Modifier.height(sectionSpacing))
                 Text(
                     text = appStringResource(AppStrings.person_details_no_works),
                     style = MaterialTheme.typography.bodyMedium,
@@ -238,6 +244,8 @@ private fun PersonHero(
     modifier: Modifier = Modifier,
     onImageLoaded: ((Image) -> Unit)? = null,
 ) {
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val horizontalMargin = layoutSpec.pageHorizontalPadding
     val photoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: detail.images.firstOrNull()?.url
 
@@ -259,7 +267,7 @@ private fun PersonHero(
                 contentDescription = detail.name,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = spacingL),
+                    .padding(horizontal = horizontalMargin),
                 contentScale = ContentScale.Fit,
                 onImageLoaded = { image ->
                     onImageLoaded?.invoke(image)
@@ -284,7 +292,7 @@ private fun PersonHero(
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(horizontal = spacingL, vertical = spacingL)
+                .padding(horizontal = horizontalMargin, vertical = spacingL)
                 .semantics { heading() },
         )
     }

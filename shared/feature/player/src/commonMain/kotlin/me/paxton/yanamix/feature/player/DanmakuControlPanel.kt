@@ -87,6 +87,7 @@ import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
@@ -146,6 +147,14 @@ internal fun DanmakuControlPanel(
     val panelExpandTarget = LocalPanelExpandTarget.current
     val cardsExpandTarget = panelExpandTarget && !showManualDialog && !showFilterAddDialog
 
+    val layoutSpec = LocalAdaptiveLayoutSpec.current
+    val overlayViewportWidthPx = LocalOverlayViewportSize.current.width
+    val overlayViewportWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+        if (overlayViewportWidthPx > 0) overlayViewportWidthPx.toDp() else layoutSpec.windowWidth
+    }
+    val panelMaxWidth = layoutSpec.sideSheetWidth(availableWidth = overlayViewportWidth)
+    val panelMinWidth = 280.dp.coerceAtMost(panelMaxWidth)
+
     // 不在此处加 verticalScroll：本面板渲染在 PlayerOverlayDropdownMenu 的 Popup 内，该 Popup 的
     // Column 已带 verticalScroll。双层 verticalScroll 嵌套会让内层在无限高度约束下测量而崩溃。
     // 宽度用 widthIn 而非 fillMaxWidth，避免与 Popup 的 IntrinsicSize.Max 宽度交互坍缩。
@@ -153,7 +162,7 @@ internal fun DanmakuControlPanel(
     CompositionLocalProvider(LocalPanelExpandTarget provides cardsExpandTarget) {
         Column(
             modifier = modifier
-                .widthIn(min = 280.dp, max = 360.dp)
+                .widthIn(min = panelMinWidth, max = panelMaxWidth)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

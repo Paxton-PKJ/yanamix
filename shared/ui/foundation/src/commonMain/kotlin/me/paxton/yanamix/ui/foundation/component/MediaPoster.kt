@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSpec
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
@@ -48,8 +49,8 @@ fun MediaPosterImage(
     images: List<MediaImage>,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    width: Dp = posterWidth,
-    height: Dp = posterHeight,
+    width: Dp = LocalAdaptiveLayoutSpec.current.posterCardWidth,
+    height: Dp = LocalAdaptiveLayoutSpec.current.posterCardHeight,
     loadImage: Boolean = true,
     imageScale: Float = 1f,
     // 海报角标数据：episodeCount 仅剧集/季传入（电影不传），communityRating 有评分即传。
@@ -131,8 +132,8 @@ fun MediaPoster(
     images: List<MediaImage>,
     subtitle: String? = null,
     modifier: Modifier = Modifier,
-    width: Dp = posterWidth,
-    height: Dp = posterHeight,
+    width: Dp = LocalAdaptiveLayoutSpec.current.posterCardWidth,
+    height: Dp = LocalAdaptiveLayoutSpec.current.posterCardHeight,
     loadImage: Boolean = true,
     imageScale: Float = 1f,
     episodeCount: Int? = null,
