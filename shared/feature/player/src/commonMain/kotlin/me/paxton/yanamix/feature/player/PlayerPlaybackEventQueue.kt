@@ -52,6 +52,7 @@ internal class PlayerPlaybackEventQueue(
         ownership: PlayerSessionErrorGuard.BridgeEventOwnership?,
     ) -> Unit)? = null,
     private val onEventResult: (bridge: PlayerPlaybackEventBridge, event: PlayerEvent, result: DomainResult<Unit>) -> Unit = { _, _, _ -> },
+    private val onWorkerFailure: ((event: PlayerEvent, error: Throwable) -> Unit)? = null,
 ) {
     private data class QueuedEvent(
         val event: PlayerEvent,
@@ -107,46 +108,52 @@ internal class PlayerPlaybackEventQueue(
                 ensureActive()
                 val event = queued.event
                 val ownership = queued.ownership
-                if (!shouldDispatchEvent(event, ownership)) {
-                    continue
-                }
-                if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
-                    val startPosition = bridge.markPlayingObserved()
-                    val shouldLaunchStart = withPlayerEventQueueLock(lock) {
-                        if (closed) {
-                            false
-                        } else {
-                            pendingStartRequest = PendingStartRequest(
-                                event = event,
-                                ownership = ownership,
-                                position = startPosition,
-                            )
-                            activeStartJob?.isActive != true
+                try {
+                    if (!shouldDispatchEvent(event, ownership)) {
+                        continue
+                    }
+                    if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
+                        val startPosition = bridge.markPlayingObserved()
+                        val shouldLaunchStart = withPlayerEventQueueLock(lock) {
+                            if (closed) {
+                                false
+                            } else {
+                                pendingStartRequest = PendingStartRequest(
+                                    event = event,
+                                    ownership = ownership,
+                                    position = startPosition,
+                                )
+                                activeStartJob?.isActive != true
+                            }
                         }
+                        if (shouldLaunchStart) {
+                            launchStartLane()
+                        }
+                        continue
                     }
-                    if (shouldLaunchStart) {
-                        launchStartLane()
+                    val isUserTrackEvent =
+                        event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User
+                    if (isUserTrackEvent && isSupersededUserTrackSelection(event)) {
+                        continue
                     }
-                    continue
-                }
-                val isUserTrackEvent =
-                    event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User
-                if (isUserTrackEvent && isSupersededUserTrackSelection(event)) {
-                    continue
-                }
-                if (isUserTrackEvent) {
-                    markUserTrackWriteStarted()
-                }
-                val outcome = bridge.onEventWithOutcome(event)
-                val result = outcome.result
-                if (isUserTrackEvent && result is DomainResult.Success) {
-                    markUserTrackSelectionCompleted(event)
-                }
-                ensureActive()
-                val isClosed = withPlayerEventQueueLock(lock) { closed }
-                if (!isClosed) {
-                    onEventOutcome?.invoke(bridge, event, outcome, ownership)
-                    onEventResult(bridge, event, result)
+                    if (isUserTrackEvent) {
+                        markUserTrackWriteStarted()
+                    }
+                    val outcome = bridge.onEventWithOutcome(event)
+                    val result = outcome.result
+                    if (isUserTrackEvent && result is DomainResult.Success) {
+                        markUserTrackSelectionCompleted(event)
+                    }
+                    ensureActive()
+                    val isClosed = withPlayerEventQueueLock(lock) { closed }
+                    if (!isClosed) {
+                        onEventOutcome?.invoke(bridge, event, outcome, ownership)
+                        onEventResult(bridge, event, result)
+                    }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    handleWorkerFailure(event, error)
                 }
             } else {
                 val signal = wakeup.receiveCatching()
@@ -430,15 +437,21 @@ internal class PlayerPlaybackEventQueue(
                 while (true) {
                     val request = pollPendingStartRequest() ?: break
                     ensureActive()
-                    if (!shouldDispatchEvent(request.event, request.ownership)) {
-                        continue
-                    }
-                    val outcome = bridge.reportStartedWithOutcome(request.position)
-                    ensureActive()
-                    val isClosed = withPlayerEventQueueLock(lock) { closed }
-                    if (!isClosed && !outcome.ignoredAfterTerminal) {
-                        onEventOutcome?.invoke(bridge, request.event, outcome, request.ownership)
-                        onEventResult(bridge, request.event, outcome.result)
+                    try {
+                        if (!shouldDispatchEvent(request.event, request.ownership)) {
+                            continue
+                        }
+                        val outcome = bridge.reportStartedWithOutcome(request.position)
+                        ensureActive()
+                        val isClosed = withPlayerEventQueueLock(lock) { closed }
+                        if (!isClosed && !outcome.ignoredAfterTerminal) {
+                            onEventOutcome?.invoke(bridge, request.event, outcome, request.ownership)
+                            onEventResult(bridge, request.event, outcome.result)
+                        }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        handleWorkerFailure(request.event, error)
                     }
                 }
             } finally {
@@ -465,6 +478,17 @@ internal class PlayerPlaybackEventQueue(
         }
         if (cancelImmediately) {
             job.cancel()
+        }
+    }
+
+    private suspend fun handleWorkerFailure(event: PlayerEvent, error: Throwable) {
+        currentCoroutineContext().ensureActive()
+        try {
+            onWorkerFailure?.invoke(event, error)
+        } catch (callbackCancellation: CancellationException) {
+            throw callbackCancellation
+        } catch (_: Throwable) {
+            // Guard against a throwing diagnostic callback so it cannot kill the worker loop or scope.
         }
     }
 

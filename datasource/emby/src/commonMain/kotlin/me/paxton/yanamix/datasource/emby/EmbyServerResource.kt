@@ -21,6 +21,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 
 internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
     suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> {
@@ -28,7 +29,7 @@ internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
         runtime.logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
-            message = "测试连接: serverUrl=${request.serverUrl}",
+            message = "测试连接: serverUrl=${LogRedactor.redactUrl(request.serverUrl)}",
             context = embyLogContext(LogDomain.Server, "测试连接", null),
         )
         return when (val result = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))) {
@@ -67,7 +68,7 @@ internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
         runtime.logger?.log(
             LogLevel.Debug,
             tag = embyLogTag,
-            message = "解析服务器信息: serverUrl=${request.serverUrl}",
+            message = "解析服务器信息: serverUrl=${LogRedactor.redactUrl(request.serverUrl)}",
             context = embyLogContext(LogDomain.Server, "解析服务器信息", null),
         )
         val publicInfo = when (
@@ -120,7 +121,7 @@ internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
         runtime.logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
-            message = "用户认证请求: username=${maskedUsername}, serverUrl=${request.serverUrl}",
+            message = "用户认证请求: username=${maskedUsername}, serverUrl=${LogRedactor.redactUrl(request.serverUrl)}",
             context = embyLogContext(LogDomain.Server, "用户认证", null),
         )
         val result = client.send<EmbyAuthenticateByNameRequestDto, EmbyAuthenticationResultDto>(
@@ -138,7 +139,7 @@ internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
                 runtime.logger?.log(
                     LogLevel.Info,
                     tag = embyLogTag,
-                    message = "认证成功: username=${maskedUsername}, userId=${result.value.user?.id}",
+                    message = "认证成功: username=${maskedUsername}, userId=${LogRedactor.maskIdentifier(result.value.user?.id)}",
                     context = embyLogContext(LogDomain.Server, "用户认证", null),
                 )
                 result.value.toSession(request.serverId, request.serverUrl)
@@ -154,7 +155,7 @@ internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
         runtime.logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
-            message = "恢复会话: userId=${session.user.id.value}, serverUrl=${session.serverUrl}",
+            message = "恢复会话: userId=${LogRedactor.maskIdentifier(session.user.id.value)}, serverUrl=${LogRedactor.redactUrl(session.serverUrl)}",
             context = embyLogContext(LogDomain.Server, "恢复会话", session),
         )
         val result = client.send<EmbySystemInfoDto>(
@@ -190,7 +191,7 @@ internal class EmbyServerResource(private val runtime: EmbyDatasourceRuntime) {
         runtime.logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
-            message = "用户登出: userId=${session.user.id.value}",
+            message = "用户登出: userId=${LogRedactor.maskIdentifier(session.user.id.value)}",
             context = embyLogContext(LogDomain.Server, "用户登出", session),
         )
         return client.sendUnit(
