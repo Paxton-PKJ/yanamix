@@ -44,6 +44,11 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import androidx.compose.ui.platform.testTag
+import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
+import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
@@ -234,6 +239,7 @@ private fun FavoritesContent(
                     text = strings.empty,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                 )
             }
         } else {
@@ -270,6 +276,8 @@ private fun FavoritesContent(
     }
 }
 
+internal const val FavoritesCountLiveRegionTag = "favorites-count-live-region"
+
 @Composable
 private fun FavoritesToolbar(
     resultCount: Int,
@@ -278,17 +286,25 @@ private fun FavoritesToolbar(
     onFilterClick: () -> Unit,
     onDisplayClick: () -> Unit,
 ) {
+    val resultCountText = strings.resultCount(resultCount)
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = strings.resultCount(resultCount),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
+        Box(modifier = Modifier.weight(1f)) {
+            Text(
+                text = resultCountText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            DebouncedStatusRegion(
+                message = resultCountText,
+                role = StatusLiveRegionRole.Status,
+                debounceMillis = DefaultStatusDebounceMillis,
+                modifier = Modifier.testTag(FavoritesCountLiveRegionTag),
+            )
+        }
         YanamixIconButton(onClick = onFilterClick, contentDescription = strings.filter) {
             Icon(Icons.Filled.FilterList, contentDescription = null)
         }

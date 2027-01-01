@@ -38,11 +38,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -64,6 +67,8 @@ internal val PlayerSeekStep: Duration = 10.seconds
 
 // 仅用于测试观测按键是否绕过根层 onPreviewKeyEvent 真正到达时间轴子控件，生产环境默认为 null（零开销）。
 internal val LocalTimelineKeyEventObserver = staticCompositionLocalOf<((KeyEvent) -> Unit)?> { null }
+
+internal const val PlayerCommandErrorLiveRegionTag = "player-command-error-live-region"
 
 internal fun clampedSeekTarget(position: PlayerPosition, delta: Duration): Duration? {
     val duration = position.duration ?: return null
@@ -174,13 +179,21 @@ internal fun PlayerOverlayControls(
                 onInteraction = onFocusActivity,
             )
         }
-        if (commandError != null) {
-            Spacer(modifier = Modifier.height(spacingS))
-            Text(
-                text = commandError.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = errorColor,
-            )
+        Box(
+            modifier = Modifier
+                .testTag(PlayerCommandErrorLiveRegionTag)
+                .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+        ) {
+            if (commandError != null) {
+                Column {
+                    Spacer(modifier = Modifier.height(spacingS))
+                    Text(
+                        text = commandError.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = errorColor,
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(spacingM))
         PlayerControlRow(

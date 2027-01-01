@@ -275,8 +275,8 @@ private fun launchDesktopApp(
             }
         }
 
-        val mediampFullscreenController = remember(window) {
-            WindowsComposeFullscreenController(window)
+        val mediampFullscreenController = remember(window, windowState) {
+            WindowsComposeFullscreenController(window, windowState)
         }
         DisposableEffect(mediampFullscreenController) {
             onDispose {

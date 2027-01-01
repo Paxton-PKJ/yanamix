@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import sh.calvin.reorderable.DragGestureDetector
@@ -127,7 +129,8 @@ internal fun SidebarServersSection(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .statusLiveRegion(StatusLiveRegionRole.Progress),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
@@ -230,6 +233,7 @@ private fun SidebarServersError(
                 text = message,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
             )
             TextButton(onClick = onRetry) {
                 Text(retryLabel)
@@ -237,7 +241,9 @@ private fun SidebarServersError(
         }
     } else {
         Box(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusLiveRegion(StatusLiveRegionRole.Status),
             contentAlignment = Alignment.Center,
         ) {
             YanamixIconButton(
