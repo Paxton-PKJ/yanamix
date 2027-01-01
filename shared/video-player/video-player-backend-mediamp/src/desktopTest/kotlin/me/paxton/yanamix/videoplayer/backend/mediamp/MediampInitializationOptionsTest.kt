@@ -303,11 +303,9 @@ class MediampInitializationOptionsTest {
      * C-R4：无效自定义项的告警 / 继续语义。
      *
      * 用户选项文本里放一个明确不存在、且不含敏感值的键（`yanamix-test-unknown-option=1`），后面紧跟
-     * 合法项 `cache-secs=23`。`applyCustomMpvOptions` 对写失败的项只打印告警、不中止：
-     * 1. 经可恢复的 `System.err` 捕获核到该函数的精确拒绝信息（不改日志文案）；
+     * 合法项 `cache-secs=23`。`applyCustomMpvOptions` 对写失败的项只记录告警、不中止：
+     * 1. 经注入的 [PlayerDiagnosticLogger] 核对到该函数的精确拒绝信息（不改日志文案）；
      * 2. 工厂仍成功构造 player，且无效键不掩盖其后的合法项——真实 handle 回读 `cache-secs=23`。
-     *
-     * `System.err` 仅在 try/finally 内临时替换，finally 必定恢复；不吞任何真实异常。
      */
     @Test(timeout = 60_000)
     fun invalidCustomOptionWarnsAndDoesNotMaskSubsequentOptions() {
