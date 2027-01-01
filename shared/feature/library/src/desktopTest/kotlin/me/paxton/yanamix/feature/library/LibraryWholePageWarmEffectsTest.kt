@@ -302,6 +302,154 @@ class LibraryWholePageWarmEffectsTest {
         }
     }
 
+    @Test
+    fun manualRefreshWhileUnitInFlightReopensLocalFailuresWhenUnitCompletes() = runDesktopComposeUiTest {
+        val ledger = mutableStateOf(LibraryWarmLedger())
+        val heroReady = mutableStateOf(false)
+        val refreshing = mutableStateOf(false)
+        val reports = mutableStateMapOf("visible" to setOf("v"))
+        val executor = ControlledExecutor()
+        val units = listOf(
+            unit("visible", "v"),
+            unit("background", "s", "a", "b"),
+        )
+        setContent {
+            val list = rememberLazyListState()
+            LazyColumn(state = list, modifier = Modifier.height(100.dp)) {
+                item(key = "visible") { Box(Modifier.height(200.dp)) }
+            }
+            LibraryWholePageWarmEffects(
+                verticalListState = list,
+                warmUnits = units,
+                visibleRequestsByUnit = reports,
+                recommendationVisibleReady = heroReady,
+                ledger = ledger,
+                identityRevision = 0,
+                isRefreshing = refreshing.value,
+                preloadExecutor = executor,
+            )
+        }
+        waitForIdle()
+        runOnIdle {
+            heroReady.value = true
+            ledger.value = ledger.value.markSuccess("v")
+        }
+        waitUntil {
+            executor.gates["s"]?.isNotEmpty() == true &&
+                executor.gates["a"]?.isNotEmpty() == true &&
+                executor.gates["b"]?.isNotEmpty() == true
+        }
+        runOnIdle {
+            executor.gates.getValue("s").single().complete(success("s"))
+            executor.gates.getValue("a").single().complete(ImagePreloadResult.Failure(null, null))
+        }
+        waitForIdle()
+        runOnIdle {
+            assertFalse("s" in ledger.value.completedRequestKeys, "Success must stay buffered while sibling b is pending")
+            assertFalse("a" in ledger.value.completedRequestKeys, "Failure must stay buffered while sibling b is pending")
+            // Trigger manual refresh before the unit commits its local batch.
+            refreshing.value = true
+        }
+        waitForIdle()
+        runOnIdle {
+            executor.gates.getValue("b").single().complete(success("b"))
+        }
+        waitUntil { executor.gates["a"]?.size == 2 }
+        runOnIdle {
+            assertEquals(setOf("v", "s", "b"), ledger.value.successfulRequestKeys)
+            assertFalse("a" in ledger.value.failedRequestKeys, "Pre-refresh failure must not be committed into ledger")
+            assertEquals(1, executor.requests.count { it.url == "s" }, "Already-succeeded key must not be re-requested")
+            assertEquals(1, executor.requests.count { it.url == "b" }, "Already-succeeded key must not be re-requested")
+            executor.gates.getValue("a").last().complete(success("a"))
+        }
+        waitUntil { "a" in ledger.value.successfulRequestKeys }
+        runOnIdle {
+            assertEquals(setOf("v", "s", "a", "b"), ledger.value.successfulRequestKeys)
+            assertTrue(ledger.value.failedRequestKeys.isEmpty())
+            assertEquals(2, executor.requests.count { it.url == "a" })
+            assertEquals(1, executor.requests.count { it.url == "s" })
+            assertEquals(1, executor.requests.count { it.url == "b" })
+        }
+    }
+
+    @Test
+    fun manualRefreshWhileUnitInFlightReopensLocalFailuresWhenPreemptedByVisibleRequest() = runDesktopComposeUiTest {
+        val ledger = mutableStateOf(LibraryWarmLedger())
+        val heroReady = mutableStateOf(false)
+        val refreshing = mutableStateOf(false)
+        val reports = mutableStateMapOf("visible" to setOf("v"))
+        val executor = ControlledExecutor()
+        val units = listOf(
+            unit("visible", "v"),
+            unit("background", "s", "a", "b", "p"),
+        )
+        setContent {
+            val list = rememberLazyListState()
+            LazyColumn(state = list, modifier = Modifier.height(100.dp)) {
+                item(key = "visible") { Box(Modifier.height(200.dp)) }
+            }
+            LibraryWholePageWarmEffects(
+                verticalListState = list,
+                warmUnits = units,
+                visibleRequestsByUnit = reports,
+                recommendationVisibleReady = heroReady,
+                ledger = ledger,
+                identityRevision = 0,
+                isRefreshing = refreshing.value,
+                preloadExecutor = executor,
+                maxConcurrentPreloads = 3,
+            )
+        }
+        waitForIdle()
+        runOnIdle {
+            heroReady.value = true
+            ledger.value = ledger.value.markSuccess("v")
+        }
+        waitUntil {
+            executor.gates["s"]?.isNotEmpty() == true &&
+                executor.gates["a"]?.isNotEmpty() == true &&
+                executor.gates["b"]?.isNotEmpty() == true
+        }
+        runOnIdle {
+            executor.gates.getValue("s").single().complete(success("s"))
+            executor.gates.getValue("a").single().complete(ImagePreloadResult.Failure(null, null))
+        }
+        waitUntil { executor.gates["p"]?.isNotEmpty() == true }
+        waitForIdle()
+        runOnIdle {
+            assertFalse("s" in ledger.value.completedRequestKeys)
+            assertFalse("a" in ledger.value.completedRequestKeys)
+            refreshing.value = true
+        }
+        waitForIdle()
+        runOnIdle {
+            // Preempt the background unit while b and p are still in flight.
+            reports["visible"] = setOf("v", "p")
+        }
+        waitUntil { executor.cancelled.toSet() == setOf("b", "p") }
+        waitForIdle()
+        runOnIdle {
+            assertTrue("s" in ledger.value.successfulRequestKeys, "Completed success must be flushed on preemption")
+            assertFalse("a" in ledger.value.failedRequestKeys, "Pre-refresh failure must not be committed on preemption")
+            assertFalse("b" in ledger.value.completedRequestKeys, "Cancelled in-flight request must stay unmarked")
+            ledger.value = ledger.value.markSuccess("p")
+        }
+        waitUntil { executor.gates["a"]?.size == 2 && executor.gates["b"]?.size == 2 }
+        runOnIdle {
+            assertEquals(1, executor.requests.count { it.url == "s" }, "Already-succeeded key must not be re-requested")
+            executor.gates.getValue("a").last().complete(success("a"))
+            executor.gates.getValue("b").last().complete(success("b"))
+        }
+        waitUntil { setOf("a", "b").all { it in ledger.value.successfulRequestKeys } }
+        runOnIdle {
+            assertEquals(setOf("v", "s", "a", "b", "p"), ledger.value.successfulRequestKeys)
+            assertTrue(ledger.value.failedRequestKeys.isEmpty())
+            assertEquals(1, executor.requests.count { it.url == "s" })
+            assertEquals(2, executor.requests.count { it.url == "a" })
+            assertEquals(2, executor.requests.count { it.url == "b" })
+        }
+    }
+
     private fun unit(key: String, vararg images: String) = LibraryWarmUnit(key,
         images.map { LibraryWarmRequest(it, it, false, 180, 100) })
 

@@ -46,6 +46,8 @@ internal fun LibraryWholePageWarmEffects(
         "maxConcurrentPreloads must be positive, was $maxConcurrentPreloads"
     }
     var visibleRailUnitKeys by remember { mutableStateOf(emptySet<String>()) }
+    val epochState = remember { WarmEffectEpochState() }
+    var reopenedUnitRetryGeneration by remember { mutableStateOf(0) }
     val warmRequestKeys = remember(warmUnits) {
         warmUnits.flatMapTo(mutableSetOf()) { it.requests.map { request -> request.key } }
     }
@@ -71,13 +73,22 @@ internal fun LibraryWholePageWarmEffects(
         visibleRequestsByUnit.keys.retainAll(warmUnits.mapTo(mutableSetOf()) { it.key })
     }
     LaunchedEffect(isRefreshing) {
-        if (isRefreshing) ledger.value = ledger.value.reconcile(warmRequestKeys, reopenFailures = true)
+        if (isRefreshing) {
+            epochState.failureReopenEpoch += 1
+            val previousLedger = ledger.value
+            val reconciledLedger = previousLedger.reconcile(warmRequestKeys, reopenFailures = true)
+            ledger.value = reconciledLedger
+            if (reconciledLedger.failedRequestKeys != previousLedger.failedRequestKeys && !epochState.activeUnitRunning) {
+                reopenedUnitRetryGeneration += 1
+            }
+        }
     }
-    LaunchedEffect(activeBackgroundUnit?.key, identityRevision, warmGenerationSignature) {
+    LaunchedEffect(activeBackgroundUnit?.key, identityRevision, warmGenerationSignature, reopenedUnitRetryGeneration) {
         val unit = activeBackgroundUnit ?: return@LaunchedEffect
         val semaphore = Semaphore(maxConcurrentPreloads)
         val succeededKeys = mutableSetOf<String>()
-        val failedKeys = mutableSetOf<String>()
+        val failedKeyEpochs = mutableMapOf<String, Int>()
+        epochState.activeUnitRunning = true
         try {
             coroutineScope {
                 unit.requests.map { request ->
@@ -95,18 +106,38 @@ internal fun LibraryWholePageWarmEffects(
                         }
                         when (result) {
                             is ImagePreloadResult.Success -> succeededKeys += request.key
-                            is ImagePreloadResult.Failure -> failedKeys += request.key
+                            is ImagePreloadResult.Failure -> failedKeyEpochs[request.key] = epochState.failureReopenEpoch
                         }
                     }
                 }.awaitAll()
             }
         } finally {
-            if (succeededKeys.isNotEmpty() || failedKeys.isNotEmpty()) {
-                ledger.value = ledger.value.markBatch(
+            epochState.activeUnitRunning = false
+            val currentFailureReopenEpoch = epochState.failureReopenEpoch
+            val activeFailedKeys = failedKeyEpochs.mapNotNullTo(mutableSetOf()) { (key, epoch) ->
+                key.takeIf { epoch >= currentFailureReopenEpoch }
+            }
+            val updatedLedger = if (succeededKeys.isNotEmpty() || activeFailedKeys.isNotEmpty()) {
+                ledger.value.markBatch(
                     succeededRequestKeys = succeededKeys,
-                    failedRequestKeys = failedKeys,
-                )
+                    failedRequestKeys = activeFailedKeys,
+                ).also { ledger.value = it }
+            } else {
+                null
+            }
+            val hasReopenedFailures = failedKeyEpochs.any { (key, epoch) ->
+                epoch < currentFailureReopenEpoch &&
+                    key !in succeededKeys &&
+                    (updatedLedger == null || key !in updatedLedger.successfulRequestKeys)
+            }
+            if (hasReopenedFailures) {
+                reopenedUnitRetryGeneration += 1
             }
         }
     }
+}
+
+private class WarmEffectEpochState {
+    var failureReopenEpoch: Int = 0
+    var activeUnitRunning: Boolean = false
 }
