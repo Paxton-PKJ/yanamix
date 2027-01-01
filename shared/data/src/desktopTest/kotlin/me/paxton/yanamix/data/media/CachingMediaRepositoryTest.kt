@@ -23165,6 +23165,183 @@ class CachingMediaRepositoryTest {
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '${episodeId.value}'"))
     }
 
+    @Test
+    fun seasonFavoritedFromCachedSeriesDetailIsAdmittedObservedAndReclaimedWhenRootsCleared() = runTest {
+        val logger = RecordingAppLogger()
+        val baseDetail = fullDetail()
+        val season = baseDetail.seasons.first().copy(isFavorite = false, unplayedItemCount = 2)
+        val detail = baseDetail.copy(seasons = listOf(season))
+        val seasonId = season.id
+        val seasonRef = MediaRef(serverId, seasonId)
+        val detailSeasonsKey = "detail-seasons:${serverId.value}:${userId.value}:${detail.ref.mediaId.value}"
+        val scope = CacheScope(serverId, userId)
+        val datasource = CountingMediaDatasource(
+            detailResult = detail,
+            favoriteResults = emptyList(),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+        MediaMembershipStore(fixture.cache).replaceMembersAndWatermark(
+            serverId, userId, emptyList(),
+            MediaSyncWatermark(MembershipSyncWatermark(Instant.fromEpochMilliseconds(1_000L))), 1_000L,
+        )
+
+        assertSuccess(fixture.repository.details(detail.ref))
+        assertEquals(
+            0,
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(seasonId.value)).executeAsList().size,
+            "details() must not pre-write CachedMediaItem for seasons",
+        )
+        val networkCallsBeforeFavorite = datasource.networkCalls()
+
+        assertSuccess(fixture.repository.setFavorite(seasonRef, favorite = true))
+
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership WHERE media_id = '${seasonId.value}'"),
+            "Favorited season from cached series detail must be admitted to membership",
+        )
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = '${seasonId.value}'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$detailSeasonsKey'"),
+            "Season materialization must not insert CachedQueryResult rows",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$detailSeasonsKey'"),
+            "Season materialization must not insert CacheMetadata rows",
+        )
+        assertEquals(
+            2L,
+            fixture.driver.singleLong("SELECT unplayed_item_count FROM CachedMediaUserState WHERE media_id = '${seasonId.value}'"),
+            "Season materialization must preserve existing unplayed_item_count",
+        )
+        val summaryRead = fixture.cache.readMediaSummary(scope, seasonId)
+        assertIs<CacheRead.Hit<MediaItem>>(summaryRead)
+        assertEquals(MediaType.Season, summaryRead.value.type)
+        assertEquals(detail.ref, summaryRead.value.seriesRef)
+        assertEquals(detail.title, summaryRead.value.seriesTitle)
+        assertEquals(season.seasonNumber, summaryRead.value.seasonNumber)
+        assertEquals(season.episodeCount, summaryRead.value.episodeCount)
+
+        val observedSeasons = fixture.repository.observeFavorites(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Season), cachePolicy = CachePolicy.CacheOnly),
+        ).first().value.orEmpty().map { (it as SearchResult.Media).item }
+        assertEquals(listOf(seasonRef), observedSeasons.map { it.ref })
+        assertTrue(observedSeasons.single().isFavorite)
+        assertEquals(networkCallsBeforeFavorite, datasource.networkCalls(), "Season materialization must not hit network")
+        assertTrue(
+            logger.entries.none { it.tag == "PendingOperationStore" && it.level == LogLevel.Warning },
+            "Season materialization must not emit MissingSummary warning",
+        )
+
+        // Remove membership and pending op while series detail + CachedMediaDetailRef still exist -> GC keeps season alive.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaLibraryMembership WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM PendingOperation WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${seasonId.value}'"))
+
+        // Clear series detail and ref index -> GC reclaims materialized season rows.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetailRef WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${seasonId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '${seasonId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '${seasonId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '${seasonId.value}'"))
+    }
+
+    @Test
+    fun detailOnlyMovieAndSeriesFavoritesAreAdmittedObservedAndReclaimedWhenRootsCleared() = runTest {
+        val logger = RecordingAppLogger()
+        val seriesDetail = fullDetail().copy(isFavorite = false)
+        val movieRef = MediaRef(serverId, MediaId("movie-detail-only"))
+        val movieDetail = fullDetail().copy(
+            ref = movieRef,
+            title = "Detail Only Movie",
+            type = MediaType.Movie,
+            isFavorite = false,
+            seasons = emptyList(),
+            episodes = emptyList(),
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = movieRef.mediaId,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(30.seconds, 45.seconds),
+                lastPlayedDate = Instant.fromEpochMilliseconds(1_700_000_500_000L),
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            detailResult = movieDetail,
+            favoriteResults = emptyList(),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+        MediaMembershipStore(fixture.cache).replaceMembersAndWatermark(
+            serverId, userId, emptyList(),
+            MediaSyncWatermark(MembershipSyncWatermark(Instant.fromEpochMilliseconds(1_000L))), 1_000L,
+        )
+
+        assertSuccess(fixture.repository.details(movieRef))
+        datasource.detailResult = seriesDetail
+        assertSuccess(fixture.repository.details(seriesDetail.ref))
+        assertEquals(
+            0,
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(movieRef.mediaId.value, seriesDetail.ref.mediaId.value))
+                .executeAsList().size,
+        )
+        val networkCallsBeforeFavorite = datasource.networkCalls()
+
+        assertSuccess(fixture.repository.setFavorite(movieRef, favorite = true))
+        assertSuccess(fixture.repository.setFavorite(seriesDetail.ref, favorite = true))
+
+        val movieSelfKey = "detail-self:${serverId.value}:${userId.value}:${movieRef.mediaId.value}"
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$movieSelfKey'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$movieSelfKey'"))
+
+        val observedMovies = fixture.repository.observeFavorites(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie), cachePolicy = CachePolicy.CacheOnly),
+        ).first().value.orEmpty().map { (it as SearchResult.Media).item }
+        assertEquals(listOf(movieRef), observedMovies.map { it.ref })
+        assertTrue(observedMovies.single().isFavorite)
+        assertEquals(WatchStatus.InProgress, observedMovies.single().watchedState?.status)
+        assertEquals(30.seconds, observedMovies.single().watchedState?.position?.position)
+
+        val observedSeries = fixture.repository.observeFavorites(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Series), cachePolicy = CachePolicy.CacheOnly),
+        ).first().value.orEmpty().map { (it as SearchResult.Media).item }
+        assertEquals(listOf(seriesDetail.ref), observedSeries.map { it.ref })
+        assertTrue(observedSeries.single().isFavorite)
+        assertEquals(WatchStatus.InProgress, observedSeries.single().watchedState?.status)
+
+        assertEquals(networkCallsBeforeFavorite, datasource.networkCalls(), "Self detail materialization must not hit network")
+        assertTrue(
+            logger.entries.none { it.tag == "PendingOperationStore" && it.level == LogLevel.Warning },
+            "Self detail materialization must not emit MissingSummary warning",
+        )
+
+        // Clear all roots and verify GC reclaims both Self materialized summaries.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaLibraryMembership WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM PendingOperation WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetailRef WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        listOf(movieRef.mediaId.value, seriesDetail.ref.mediaId.value).forEach { id ->
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '$id'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '$id'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '$id'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '$id'"))
+        }
+    }
+
     /** 记录总线事件，用于验证后台刷新的回传（ADR-0041 Amendment / ADR-0052 Decision 5）。 */
     private class RecordingDataChangeBus(
         // 事件发出时的额外动作。取消时机 (c) 的用例用它取消调用方：`emit` 现在位于存储块内、

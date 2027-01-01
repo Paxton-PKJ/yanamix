@@ -479,7 +479,7 @@ private fun AppShell(
     val diagnosticScenario = LocalDiagnosticPlaybackScenario.current
     val playerDiagnosticScenario = remember(diagnosticScenario) { diagnosticScenario?.toPlayerScenario() }
     val startupNavigation = rememberAppStartupNavigation(
-        nav, settingsStore, serverRepo, imageRuntimeOwner, diagnosticScenario, startupProbe, appLogger,
+        nav, settingsStore, settingsRepository, serverRepo, imageRuntimeOwner, diagnosticScenario, startupProbe, appLogger,
     )
     var sideNavigationExpandedPreference by startupNavigation.sideNavigationExpandedPreferenceState
     val sideNavigationExpandedPreferenceReady = startupNavigation.sideNavigationExpandedPreferenceReady
@@ -531,9 +531,11 @@ private fun AppShell(
 
     // 图片质量档位切换 → URL 尺寸参数变化。已渲染的 domain model 里 URL 是拉数时算好的死字符串（ADR-0030 v1.10），
     // 故切档后须清 SQL 媒体列表缓存 + 图片内存缓存，使下次进页按新档位重拉/重解码；不清则要等 12h TTL 才生效。
-    // 跳过首次发射（初始档位不触发清理）；仅在用户真正改档时清。图片磁盘缓存不清——URL 变化天然产生新 disk key，
+    // 先等 settingsRepository 完成启动加载再订阅，使 drop(1) 始终跳过已持久化的初始档位而非默认值，
+    // 仅在用户真正改档时清缓存。图片磁盘缓存不清——URL 变化天然产生新 disk key，
     // 旧字节由 Coil LRU 自然淘汰，无需主动删（避免重复下载已缓存的其它档位）。
     LaunchedEffect(settingsRepository, sqlCacheLifecycle, imageLoader) {
+        settingsRepository.awaitLoaded()
         settingsRepository.mediaImageQuality
             .drop(1)
             .distinctUntilChanged()
