@@ -2,9 +2,18 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import com.sun.jna.Library
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.ptr.PointerByReference
+import java.io.File
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import me.paxton.yanamix.videoplayer.ui.platform.Kernel32Ext
 
 @Composable
@@ -61,118 +70,320 @@ private object WindowsScreenAwakeController : DesktopScreenAwakeController {
     }
 }
 
-private val DefaultLinuxScreenAwakeExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+// 最多 4 个可回收的守护线程：避免单个慢速或无响应的 D-Bus 调用阻塞其它租约的申请或释放，空闲 30s 后回收线程。
+private val DefaultLinuxScreenAwakeExecutor: Executor = ThreadPoolExecutor(
+    4,
+    4,
+    30L,
+    TimeUnit.SECONDS,
+    LinkedBlockingQueue(),
+) { runnable ->
     Thread(runnable, "yanamix-linux-screen-awake").apply { isDaemon = true }
+}.apply {
+    allowCoreThreadTimeOut(true)
 }
 
 private val DefaultLinuxScreenAwakeController: DesktopScreenAwakeController = LinuxDbusScreenAwakeController()
 
+/**
+ * 代表一条存活于播放租约全周期的 Linux D-Bus 会话连接：
+ * `org.freedesktop.ScreenSaver` 服务会跟踪调用方连接生命周期，连接断开即自动撤销抑制，
+ * 因此必须保持同一连接存活并在释放时通过同一连接发送 `UnInhibit`，最后再关闭连接。
+ */
+internal interface LinuxScreenSaverSession : AutoCloseable {
+    fun inhibit(applicationName: String, reason: String): Long?
+    fun uninhibit(cookie: Long)
+    override fun close()
+}
+
 internal class LinuxDbusScreenAwakeController(
-    private val hasSessionBus: () -> Boolean = { !System.getenv("DBUS_SESSION_BUS_ADDRESS").isNullOrBlank() },
-    private val runCommand: (List<String>) -> String? = ::runLinuxDbusCommand,
+    private val hasSessionBus: () -> Boolean = ::hasLinuxSessionBus,
+    private val openSession: () -> LinuxScreenSaverSession? = ::openLibDbusScreenSaverSession,
     private val executor: Executor = DefaultLinuxScreenAwakeExecutor,
 ) : DesktopScreenAwakeController {
+    private sealed interface LeaseState {
+        data object Acquiring : LeaseState
+        data object ReleaseRequested : LeaseState
+        data class Active(val session: LinuxScreenSaverSession, val cookie: Long) : LeaseState
+        data object Released : LeaseState
+    }
+
     override fun acquire(): DesktopScreenAwakeLease {
         if (!hasSessionBus()) return NoopScreenAwakeLease
+
         val lock = Any()
-        var released = false
-        var cookie: Long? = null
+        var state: LeaseState = LeaseState.Acquiring
 
         executor.execute {
-            val acquiredCookie = inhibitViaDbus()
-            val shouldUninhibitNow = synchronized(lock) {
-                if (released) {
-                    acquiredCookie != null
+            val releasedBeforeOpen = synchronized(lock) {
+                if (state == LeaseState.ReleaseRequested) {
+                    state = LeaseState.Released
+                    true
                 } else {
-                    cookie = acquiredCookie
                     false
                 }
             }
-            if (shouldUninhibitNow && acquiredCookie != null) {
-                uninhibitViaDbus(acquiredCookie)
+            if (releasedBeforeOpen) return@execute
+
+            val session = runCatching { openSession() }.getOrNull()
+            if (session == null) {
+                synchronized(lock) { state = LeaseState.Released }
+                return@execute
+            }
+
+            var keepSessionOpen = false
+            try {
+                val releasedBeforeInhibit = synchronized(lock) {
+                    if (state == LeaseState.ReleaseRequested) {
+                        state = LeaseState.Released
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (releasedBeforeInhibit) return@execute
+
+                val cookie = runCatching {
+                    session.inhibit(SCREEN_SAVER_APP_NAME, SCREEN_SAVER_INHIBIT_REASON)
+                }.getOrNull()
+                if (cookie == null) {
+                    synchronized(lock) { state = LeaseState.Released }
+                    return@execute
+                }
+
+                val releasedDuringInhibit = synchronized(lock) {
+                    if (state == LeaseState.ReleaseRequested) {
+                        state = LeaseState.Released
+                        true
+                    } else {
+                        state = LeaseState.Active(session, cookie)
+                        keepSessionOpen = true
+                        false
+                    }
+                }
+                if (releasedDuringInhibit) {
+                    // 申请过程中已触发释放：立即在同一连接上撤销抑制，再由 finally 关闭连接。
+                    runCatching { session.uninhibit(cookie) }
+                }
+            } finally {
+                if (!keepSessionOpen) {
+                    runCatching { session.close() }
+                }
             }
         }
 
         return DesktopScreenAwakeLease {
-            val cookieToRelease = synchronized(lock) {
-                if (released) return@DesktopScreenAwakeLease
-                released = true
-                cookie.also { cookie = null }
+            val activeToRelease = synchronized(lock) {
+                when (val current = state) {
+                    LeaseState.Acquiring -> {
+                        state = LeaseState.ReleaseRequested
+                        null
+                    }
+                    is LeaseState.Active -> {
+                        state = LeaseState.Released
+                        current
+                    }
+                    LeaseState.ReleaseRequested,
+                    LeaseState.Released,
+                    -> null
+                }
             }
-            if (cookieToRelease != null) {
-                executor.execute { uninhibitViaDbus(cookieToRelease) }
+            if (activeToRelease != null) {
+                executor.execute {
+                    try {
+                        runCatching { activeToRelease.session.uninhibit(activeToRelease.cookie) }
+                    } finally {
+                        runCatching { activeToRelease.session.close() }
+                    }
+                }
             }
         }
     }
+}
 
-    private fun inhibitViaDbus(): Long? {
-        val gdbusOutput = runCommand(
-            listOf(
-                "gdbus", "call", "--session",
-                "--dest", "org.freedesktop.ScreenSaver",
-                "--object-path", "/org/freedesktop/ScreenSaver",
-                "--method", "org.freedesktop.ScreenSaver.Inhibit",
-                "Yanamix", "Video playback",
-            ),
-        )
-        parseDbusScreenSaverCookie(gdbusOutput)?.let { return it }
+private const val SCREEN_SAVER_BUS_NAME = "org.freedesktop.ScreenSaver"
+private const val SCREEN_SAVER_OBJECT_PATH = "/org/freedesktop/ScreenSaver"
+private const val SCREEN_SAVER_INTERFACE = "org.freedesktop.ScreenSaver"
+private const val SCREEN_SAVER_APP_NAME = "Yanamix"
+private const val SCREEN_SAVER_INHIBIT_REASON = "Video playback"
 
-        val dbusSendOutput = runCommand(
-            listOf(
-                "dbus-send", "--session", "--print-reply",
-                "--dest=org.freedesktop.ScreenSaver",
-                "/org/freedesktop/ScreenSaver",
-                "org.freedesktop.ScreenSaver.Inhibit",
-                "string:Yanamix", "string:Video playback",
-            ),
-        )
-        return parseDbusScreenSaverCookie(dbusSendOutput)
-    }
+private const val DBUS_BUS_SESSION = 0
+private const val DBUS_TYPE_STRING = 's'.code
+private const val DBUS_TYPE_UINT32 = 'u'.code
+private const val DBUS_ERROR_BUFFER_SIZE = 128L
+private const val DBUS_MESSAGE_ITER_BUFFER_SIZE = 128L
 
-    private fun uninhibitViaDbus(cookie: Long) {
-        val gdbusResult = runCommand(
-            listOf(
-                "gdbus", "call", "--session",
-                "--dest", "org.freedesktop.ScreenSaver",
-                "--object-path", "/org/freedesktop/ScreenSaver",
-                "--method", "org.freedesktop.ScreenSaver.UnInhibit",
-                cookie.toString(),
-            ),
-        )
-        if (gdbusResult != null) return
-        runCommand(
-            listOf(
-                "dbus-send", "--session", "--print-reply",
-                "--dest=org.freedesktop.ScreenSaver",
-                "/org/freedesktop/ScreenSaver",
-                "org.freedesktop.ScreenSaver.UnInhibit",
-                "uint32:$cookie",
-            ),
-        )
+// 3s RPC 超时直接交由 libdbus-1 底层轮询执行，防止 ScreenSaver 服务无响应时无限期挂起后台线程。
+internal const val LINUX_DBUS_CALL_TIMEOUT_MS = 3_000
+
+private fun hasLinuxSessionBus(): Boolean {
+    if (!System.getenv("DBUS_SESSION_BUS_ADDRESS").isNullOrBlank()) return true
+    val runtimeDir = System.getenv("XDG_RUNTIME_DIR").orEmpty()
+    return runtimeDir.isNotBlank() && File(runtimeDir, "bus").exists()
+}
+
+private interface LibDbus : Library {
+    fun dbus_threads_init_default(): Int
+    fun dbus_error_init(error: Pointer)
+    fun dbus_error_free(error: Pointer)
+    fun dbus_error_is_set(error: Pointer): Int
+    fun dbus_bus_get_private(type: Int, error: Pointer): Pointer?
+    fun dbus_connection_open_private(address: String, error: Pointer): Pointer?
+    fun dbus_bus_register(connection: Pointer, error: Pointer): Int
+    fun dbus_connection_set_exit_on_disconnect(connection: Pointer, exitOnDisconnect: Int)
+    fun dbus_connection_close(connection: Pointer)
+    fun dbus_connection_unref(connection: Pointer)
+    fun dbus_message_new_method_call(
+        destination: String,
+        path: String,
+        iface: String,
+        method: String,
+    ): Pointer?
+    fun dbus_message_unref(message: Pointer)
+    fun dbus_message_iter_init_append(message: Pointer, iter: Pointer)
+    fun dbus_message_iter_append_basic(iter: Pointer, type: Int, value: Pointer): Int
+    fun dbus_connection_send_with_reply_and_block(
+        connection: Pointer,
+        message: Pointer,
+        timeoutMilliseconds: Int,
+        error: Pointer,
+    ): Pointer?
+    fun dbus_message_iter_init(message: Pointer, iter: Pointer): Int
+    fun dbus_message_iter_get_arg_type(iter: Pointer): Int
+    fun dbus_message_iter_get_basic(iter: Pointer, value: Pointer)
+}
+
+private val LoadedLibDbus: LibDbus? by lazy {
+    // 优先按标准库名加载，在未安装 -dev 无版本软链的 Linux 桌面环境回退到 libdbus-1.so.3。
+    listOf("dbus-1", "libdbus-1.so.3").firstNotNullOfOrNull { libraryName ->
+        runCatching {
+            Native.load(libraryName, LibDbus::class.java).also { lib ->
+                lib.dbus_threads_init_default()
+            }
+        }.getOrNull()
     }
 }
 
-private val DBUS_UINT32_REGEX = Regex("""uint32\s+(\d+)""")
-private val GDBUS_TUPLE_UINT_REGEX = Regex("""\(\s*(?:uint32\s+)?(\d+)\s*,?\s*\)""")
-
-internal fun parseDbusScreenSaverCookie(output: String?): Long? {
-    if (output.isNullOrBlank()) return null
-    val uintMatch = DBUS_UINT32_REGEX.find(output)
-    if (uintMatch != null) return uintMatch.groupValues[1].toLongOrNull()
-    val tupleMatch = GDBUS_TUPLE_UINT_REGEX.find(output)
-    return tupleMatch?.groupValues?.get(1)?.toLongOrNull()
+internal fun openLibDbusScreenSaverSession(
+    busAddress: String? = System.getenv("DBUS_SESSION_BUS_ADDRESS"),
+    timeoutMs: Int = LINUX_DBUS_CALL_TIMEOUT_MS,
+): LinuxScreenSaverSession? {
+    val lib = LoadedLibDbus ?: return null
+    val error = Memory(DBUS_ERROR_BUFFER_SIZE)
+    lib.dbus_error_init(error)
+    var connection: Pointer? = null
+    var registered = false
+    try {
+        connection = if (!busAddress.isNullOrBlank()) {
+            lib.dbus_connection_open_private(busAddress, error)
+        } else {
+            lib.dbus_bus_get_private(DBUS_BUS_SESSION, error)
+        }
+        val opened = connection ?: return null
+        // 禁止 libdbus 在会话总线断开时调用 _exit(1) 终止整个桌面进程。
+        lib.dbus_connection_set_exit_on_disconnect(opened, 0)
+        if (lib.dbus_error_is_set(error) != 0) return null
+        if (!busAddress.isNullOrBlank()) {
+            if (lib.dbus_bus_register(opened, error) == 0 || lib.dbus_error_is_set(error) != 0) {
+                return null
+            }
+        }
+        registered = true
+        return LibDbusScreenSaverSession(
+            lib = lib,
+            connection = opened,
+            timeoutMs = timeoutMs,
+        )
+    } finally {
+        if (!registered && connection != null) {
+            lib.dbus_connection_close(connection)
+            lib.dbus_connection_unref(connection)
+        }
+        lib.dbus_error_free(error)
+    }
 }
 
-private fun runLinuxDbusCommand(command: List<String>): String? = runCatching {
-    val process = ProcessBuilder(command)
-        .redirectErrorStream(true)
-        .start()
-    val output = process.inputStream.bufferedReader().use { it.readText() }
-    val finished = process.waitFor(3, TimeUnit.SECONDS)
-    if (!finished) {
-        process.destroyForcibly()
-        return@runCatching null
+private class LibDbusScreenSaverSession(
+    private val lib: LibDbus,
+    private val connection: Pointer,
+    private val timeoutMs: Int,
+) : LinuxScreenSaverSession {
+    private val closed = AtomicBoolean(false)
+
+    override fun inhibit(applicationName: String, reason: String): Long? {
+        if (closed.get()) return null
+        val message = lib.dbus_message_new_method_call(
+            SCREEN_SAVER_BUS_NAME,
+            SCREEN_SAVER_OBJECT_PATH,
+            SCREEN_SAVER_INTERFACE,
+            "Inhibit",
+        ) ?: return null
+        val error = Memory(DBUS_ERROR_BUFFER_SIZE)
+        lib.dbus_error_init(error)
+        var reply: Pointer? = null
+        try {
+            val iter = Memory(DBUS_MESSAGE_ITER_BUFFER_SIZE)
+            lib.dbus_message_iter_init_append(message, iter)
+            if (!appendUtf8String(iter, applicationName) || !appendUtf8String(iter, reason)) {
+                return null
+            }
+            reply = lib.dbus_connection_send_with_reply_and_block(connection, message, timeoutMs, error)
+            if (reply == null || lib.dbus_error_is_set(error) != 0) {
+                return null
+            }
+            val replyIter = Memory(DBUS_MESSAGE_ITER_BUFFER_SIZE)
+            if (lib.dbus_message_iter_init(reply, replyIter) == 0) return null
+            if (lib.dbus_message_iter_get_arg_type(replyIter) != DBUS_TYPE_UINT32) return null
+            val cookieRef = IntByReference()
+            lib.dbus_message_iter_get_basic(replyIter, cookieRef.pointer)
+            return cookieRef.value.toUInt().toLong()
+        } finally {
+            if (reply != null) lib.dbus_message_unref(reply)
+            lib.dbus_message_unref(message)
+            lib.dbus_error_free(error)
+        }
     }
-    if (process.exitValue() == 0) output else null
-}.getOrNull()
+
+    override fun uninhibit(cookie: Long) {
+        if (closed.get()) return
+        val message = lib.dbus_message_new_method_call(
+            SCREEN_SAVER_BUS_NAME,
+            SCREEN_SAVER_OBJECT_PATH,
+            SCREEN_SAVER_INTERFACE,
+            "UnInhibit",
+        ) ?: return
+        val error = Memory(DBUS_ERROR_BUFFER_SIZE)
+        lib.dbus_error_init(error)
+        var reply: Pointer? = null
+        try {
+            val iter = Memory(DBUS_MESSAGE_ITER_BUFFER_SIZE)
+            lib.dbus_message_iter_init_append(message, iter)
+            val cookieRef = IntByReference(cookie.toInt())
+            if (lib.dbus_message_iter_append_basic(iter, DBUS_TYPE_UINT32, cookieRef.pointer) == 0) {
+                return
+            }
+            reply = lib.dbus_connection_send_with_reply_and_block(connection, message, timeoutMs, error)
+        } finally {
+            if (reply != null) lib.dbus_message_unref(reply)
+            lib.dbus_message_unref(message)
+            lib.dbus_error_free(error)
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        lib.dbus_connection_close(connection)
+        lib.dbus_connection_unref(connection)
+    }
+
+    private fun appendUtf8String(iter: Pointer, value: String): Boolean {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        val stringMemory = Memory(bytes.size.toLong() + 1L)
+        stringMemory.write(0L, bytes, 0, bytes.size)
+        stringMemory.setByte(bytes.size.toLong(), 0)
+        val pointerRef = PointerByReference(stringMemory)
+        return lib.dbus_message_iter_append_basic(iter, DBUS_TYPE_STRING, pointerRef.pointer) != 0
+    }
+}
+
 
