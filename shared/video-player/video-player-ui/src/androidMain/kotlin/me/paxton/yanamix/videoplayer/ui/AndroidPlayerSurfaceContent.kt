@@ -18,6 +18,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 /**
  * Android 端播放器 Surface 内容 — 叠加布局
@@ -82,6 +83,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     @Suppress("UNUSED_PARAMETER") desktopVolumeState: PlayerVolumeState?,
     @Suppress("UNUSED_PARAMETER") onDesktopVolumeChange: ((Int) -> Unit)?,
     @Suppress("UNUSED_PARAMETER") onDesktopMuteToggle: (() -> Unit)?,
+    videoEnhancementMode: VideoEnhancementMode?,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)?,
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 ) {
     Box(
@@ -158,6 +161,8 @@ internal actual fun PlatformPlayerSurfaceContent(
             screenshotEnabled = screenshotEnabled,
             pageLock = pageLock,
             onRequestLock = onRequestLock,
+            videoEnhancementMode = videoEnhancementMode,
+            onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
             brightnessFraction = brightnessFraction,
             onBrightnessChange = onBrightnessChange,
             volumeFraction = volumeFraction,

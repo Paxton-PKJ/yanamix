@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
@@ -85,14 +86,53 @@ class PlayerEngineSettingsRepositoryTest {
             repo.observeSettings().take(2).toList(emissions)
         }
         firstReadEntered.await()
-        repo.setSettings(PlayerEngineSettings(videoEnhancementMode = VideoEnhancementMode.Performance, mpvOptionsText = "vf=lavfi"))
+        val writer = launch {
+            repo.setSettings(PlayerEngineSettings(videoEnhancementMode = VideoEnhancementMode.Performance, mpvOptionsText = "vf=lavfi"))
+        }
+        runCurrent()
         releaseFirstRead.complete(Unit)
+        writer.join()
         collector.join()
         advanceUntilIdle()
 
         assertEquals(2, emissions.size)
         assertEquals(VideoEnhancementMode.Off, emissions[0].videoEnhancementMode)
+        assertEquals("", emissions[0].mpvOptionsText)
         assertEquals(VideoEnhancementMode.Performance, emissions[1].videoEnhancementMode)
         assertEquals("vf=lavfi", emissions[1].mpvOptionsText)
+    }
+
+    @Test
+    fun getSettingsNeverObservesTornSnapshotDuringConcurrentSetSettings() = runTest {
+        val backing = mutableMapOf<String, String>()
+        val midWriteEntered = CompletableDeferred<Unit>()
+        val releaseMidWrite = CompletableDeferred<Unit>()
+        var writeCalls = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = backing[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+                if (++writeCalls == 1) {
+                    midWriteEntered.complete(Unit)
+                    releaseMidWrite.await()
+                }
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealPlayerEngineSettingsRepository(store)
+        val updated = PlayerEngineSettings(
+            videoEnhancementMode = VideoEnhancementMode.Quality,
+            mpvOptionsText = "deband=yes",
+        )
+
+        val writer = launch { repo.setSettings(updated) }
+        midWriteEntered.await()
+        val reader = async { repo.getSettings() }
+        runCurrent()
+        releaseMidWrite.complete(Unit)
+
+        writer.join()
+        assertEquals(updated, reader.await())
     }
 }

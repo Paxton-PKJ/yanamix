@@ -131,6 +131,8 @@ class DesktopCursorAutohideTest {
                             desktopVolumeState = null,
                             onDesktopVolumeChange = null,
                             onDesktopMuteToggle = null,
+                            videoEnhancementMode = null,
+                            onVideoEnhancementModeSelected = null,
                             videoSurface = { _, _ -> },
                         )
                     }

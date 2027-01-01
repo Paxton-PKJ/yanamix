@@ -1,19 +1,8 @@
 package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -111,6 +100,9 @@ internal expect fun PlatformPlayerSurfaceContent(
     desktopVolumeState: PlayerVolumeState?,
     onDesktopVolumeChange: ((Int) -> Unit)?,
     onDesktopMuteToggle: (() -> Unit)?,
+    // Anime4K 画质增强当前模式与选择回调：仅播放器实现 VideoEnhancementSupport 时非空，透传给 PlayerOverlayContent。
+    videoEnhancementMode: VideoEnhancementMode?,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)?,
     // 后端注入的视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。
     // null 时桌面 Fake 装配保留黑底与控制层；Android 使用平台 SurfaceView 宿主。
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
@@ -151,7 +143,7 @@ fun VideoPlayerUi(
     onScreenshot: (() -> Unit)? = null,
     screenshotEnabled: Boolean = true,
     // 页面会话锁态（宿主 app-shell → PlayerRoute 下发，见 PlayerOverlayContent）。必填：锁态必须是页面会话
-    // 那一份共享实例，且本层要据它隐藏 Anime4K 菜单（它挂在 surface 内容之外，不随 overlay 卸载）。
+    // 那一份共享实例。
     pageLock: PlayerPageLockState,
     // 锁入口回调（宿主下发）；非空时工具栏显示锁定入口。见 PlayerOverlayContent 的同名参数。
     onRequestLock: (() -> Unit)? = null,
@@ -340,6 +332,12 @@ fun VideoPlayerUi(
     // 电量百分比：仅在 showBattery 开启时由平台 actual 注册监听（Android 读电量广播，桌面恒为 null → overlay 隐藏该项）。
     val batteryPercent = rememberBatteryPercent(interactionOptions.showBattery)
 
+    // Anime4K 画质增强能力：仅在播放器实现 VideoEnhancementSupport 时透传模式与选择回调给 overlay 底栏菜单。
+    val videoEnhancementSupport = player as? VideoEnhancementSupport
+    var videoEnhancementMode by remember(player) {
+        mutableStateOf(videoEnhancementSupport?.videoEnhancementMode)
+    }
+
     // 把 `position` 包成一个稳定引用交给平台内容，由其在独立组合作用域内读取（见 PlayerPositionReadScope）。
     // `remember` 不取 key：provider 实例不随位置变化而更换，故位置值变化不再从该参数订阅父作用域。
     // 此处**不得**读 `position` 的值——读一次就等于把父作用域重新挂回位置订阅（onSeek 等回调仍各自独立读取）。
@@ -349,22 +347,21 @@ fun VideoPlayerUi(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Box(Modifier.fillMaxSize()) {
-            when {
-                // 页面锁定＝全页只剩视频与解除按钮：错误 / 空媒体这两个**业务呈现**锁定时不画（业务状态仍
-                // 保留在 playerState / playerError 里，解锁后按最新值重现）。`else` 分支（视频 surface）的
-                // 条件与组合调用点不随锁态改变，故锁定不重建、不重绑视频画面。
-                media == null -> if (!pageLock.isLocked) EmptyState(message = appStringResource(AppStrings.player_media_not_ready))
-                // 内部错误态在锁定时或宿主换集窗口（loadingOverride）内不呈现，且必须继续走 `else` 的 surface
-                // 调用点：锁态下的 playerState.Error 或换集窗口内旧会话迟到的 Error 都不得卸载视频 surface
-                // 或把旧会话错误闪现给正在切集的新会话。未锁定且非换集时保持历史语义——错误页替换播放器。
-                playerState == PlayerState.Error && !pageLock.isLocked && !loadingOverride -> ErrorState(
-                    message = playerError?.message ?: commandError?.message ?: appStringResource(AppStrings.player_error_generic),
-                    onRetry = onRetry,
-                    secondaryActionText = appStringResource(AppStrings.player_exit),
-                    onSecondaryAction = onExit,
-                )
-                else -> PlatformPlayerSurfaceContent(
+        when {
+            // 页面锁定＝全页只剩视频与解除按钮：错误 / 空媒体这两个**业务呈现**锁定时不画（业务状态仍
+            // 保留在 playerState / playerError 里，解锁后按最新值重现）。`else` 分支（视频 surface）的
+            // 条件与组合调用点不随锁态改变，故锁定不重建、不重绑视频画面。
+            media == null -> if (!pageLock.isLocked) EmptyState(message = appStringResource(AppStrings.player_media_not_ready))
+            // 内部错误态在锁定时或宿主换集窗口（loadingOverride）内不呈现，且必须继续走 `else` 的 surface
+            // 调用点：锁态下的 playerState.Error 或换集窗口内旧会话迟到的 Error 都不得卸载视频 surface
+            // 或把旧会话错误闪现给正在切集的新会话。未锁定且非换集时保持历史语义——错误页替换播放器。
+            playerState == PlayerState.Error && !pageLock.isLocked && !loadingOverride -> ErrorState(
+                message = playerError?.message ?: commandError?.message ?: appStringResource(AppStrings.player_error_generic),
+                onRetry = onRetry,
+                secondaryActionText = appStringResource(AppStrings.player_exit),
+                onSecondaryAction = onExit,
+            )
+            else -> PlatformPlayerSurfaceContent(
                 player = player,
                 media = media,
                 state = playerState,
@@ -480,68 +477,16 @@ fun VideoPlayerUi(
                         }
                     }
                 },
-                videoSurface = videoSurface,
-                )
-            }
-            // 锁定时隐藏 Anime4K 入口：它是本组合树里的独立兄弟节点（不在 PlayerOverlayContent 子树内，
-            // 后者锁定后整棵卸载），故必须单独门控，否则锁定后仍能点开画质菜单。
-            if (!pageLock.isLocked) {
-                Anime4kModeMenu(
-                    player = player,
-                    onModeSelected = onVideoEnhancementModeChanged,
-                    modifier = Modifier.align(Alignment.TopEnd),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun Anime4kModeMenu(
-    player: MediaPlayer,
-    onModeSelected: (VideoEnhancementMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val support = player as? VideoEnhancementSupport ?: return
-    var expanded by remember { mutableStateOf(false) }
-    var selected by remember(player) { mutableStateOf(support.videoEnhancementMode) }
-    Box(
-        modifier = modifier
-            .padding(12.dp),
-    ) {
-        IconButton(
-            onClick = { expanded = true },
-            enabled = player.state.value != PlayerState.Released,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = appStringResource(AppStrings.player_anime4k_enhancement),
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            VideoEnhancementMode.entries.forEach { mode ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            when (mode) {
-                                VideoEnhancementMode.Off -> appStringResource(AppStrings.player_enhancement_off)
-                                VideoEnhancementMode.Performance -> appStringResource(AppStrings.player_enhancement_performance)
-                                VideoEnhancementMode.Quality -> appStringResource(AppStrings.player_enhancement_quality)
-                            },
-                        )
-                    },
-                    onClick = {
-                        selected = mode
+                videoEnhancementMode = videoEnhancementMode,
+                onVideoEnhancementModeSelected = videoEnhancementSupport?.let { support ->
+                    { mode ->
+                        videoEnhancementMode = mode
                         support.setVideoEnhancementMode(mode)
-                        onModeSelected(mode)
-                        expanded = false
-                    },
-                    trailingIcon = if (selected == mode) {
-                        { Text("✓") }
-                    } else null,
-                )
-            }
+                        onVideoEnhancementModeChanged(mode)
+                    }
+                },
+                videoSurface = videoSurface,
+            )
         }
     }
 }

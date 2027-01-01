@@ -57,6 +57,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 // OverlayAutoHideDelay / OverlayFadeDuration 已上移到 PlayerSideActions.kt：锁定层的解除按钮需要复用
 // 同一节奏，不能各拍一份时长。
@@ -198,6 +199,9 @@ fun PlayerOverlayContent(
     onDesktopMuteToggle: (() -> Unit)? = null,
     // 向宿主（桌面端表面）上报当前控件可见性状态，用于同步隐藏/恢复鼠标光标。
     onVisibilityStateChange: ((OverlayVisibilityState) -> Unit)? = null,
+    // Anime4K 画质增强当前模式与选择回调：两者均非空时底栏显示画质增强菜单，默认 null 不显示。
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 锁定保留视频、字幕与弹幕：整棵 overlay（顶栏、信息簇、控件条、倍速列、手势 HUD、缓冲/加载提示，
@@ -555,6 +559,13 @@ fun PlayerOverlayContent(
                     onVolumeDraggingChange = { dragging ->
                         volumeDragging = dragging
                         onUserInteraction()
+                    },
+                    videoEnhancementMode = videoEnhancementMode,
+                    onVideoEnhancementModeSelected = onVideoEnhancementModeSelected?.let { select ->
+                        { mode ->
+                            onUserInteraction()
+                            select(mode)
+                        }
                     },
                     strings = strings,
                     contentColor = Color.White,

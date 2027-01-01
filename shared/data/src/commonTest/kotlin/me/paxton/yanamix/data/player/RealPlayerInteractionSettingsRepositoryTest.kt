@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -144,6 +146,45 @@ class RealPlayerInteractionSettingsRepositoryTest {
         assertEquals(2, emissions.size)
         assertFalse(emissions[0].showBufferSpeed)
         assertTrue(emissions[1].showBufferSpeed)
+    }
+
+    @Test
+    fun observeConfigConvergesAfterWriteBurstDuringSlowRead() = runTest {
+        val backing = mutableMapOf<String, String>()
+        val firstReadEntered = CompletableDeferred<Unit>()
+        val releaseFirstRead = CompletableDeferred<Unit>()
+        var readCalls = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val n = ++readCalls
+                val snapshot = backing[key]
+                if (n == 1) {
+                    firstReadEntered.complete(Unit)
+                    releaseFirstRead.await()
+                }
+                return snapshot
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealPlayerInteractionSettingsRepository(store)
+        val emissions = mutableListOf<PlayerInteractionConfig>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            repo.observeConfig().toList(emissions)
+        }
+        firstReadEntered.await()
+        runCurrent()
+        repeat(70) { index ->
+            repo.setConfig(PlayerInteractionConfig(longPressSpeedMultiplier = 1.0f + index * 0.1f))
+        }
+        releaseFirstRead.complete(Unit)
+        runCurrent()
+
+        assertEquals(repo.getConfig(), emissions.last())
+        assertEquals(1.0f + 69 * 0.1f, emissions.last().longPressSpeedMultiplier)
     }
 
     @Test
