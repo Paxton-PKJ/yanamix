@@ -1,7 +1,10 @@
 package me.paxton.yanamix.videoplayer.api.diagnostics
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -166,6 +169,33 @@ class MpvLogStoreTest {
         repeat(1000) { index -> store.write(MpvLogLevels.VERBOSE, "cplayer", "line$index", 1L) }
 
         assertEquals(listOf("line999", "line998"), store.snapshot().entries.map { it.line })
+    }
+
+    @Test
+    fun flushSnapshotToDiskWritesRedactedMpvLogFile() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-snapshot-test").toFile()
+        try {
+            store.beginSession("Episode 1")
+            store.write(
+                MpvLogLevels.INFO,
+                "ffmpeg",
+                "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY",
+                1L,
+            )
+
+            val file = store.flushSnapshotToDisk(tempDir)
+            assertNotNull(file)
+            assertTrue(file.isFile)
+            assertTrue(file.name.startsWith("mpv-log-") && file.name.endsWith(".txt"))
+
+            val content = file.readText(StandardCharsets.UTF_8)
+            assertTrue(content.contains("Episode 1"))
+            assertTrue(content.contains("ffmpeg"))
+            assertFalse(content.contains("MPV_SECRET_KEY"))
+            assertFalse(content.contains("user:pw123"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     /**

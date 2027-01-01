@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -92,6 +94,9 @@ private fun AppLogViewerBody(
         state = state,
         onFilterLevelSelected = { level -> scope.launch { holder.filterByLevel(level) } },
         trailingActions = trailingActions,
+        onQueryChange = { query -> scope.launch { holder.setQuery(query) } },
+        onToggleDomain = { domain -> scope.launch { holder.toggleDomain(domain) } },
+        onClearDomainSelection = { scope.launch { holder.clearDomainSelection() } },
     )
 }
 
@@ -159,6 +164,9 @@ fun LogViewerTrailingActions(
     // 镜像「播放器后端子页」按能力显隐的既有口径。
     onDetachToWindow: (() -> Unit)? = null,
     onRevealLogDirectory: (() -> Unit)? = null,
+    onCopyLogs: (() -> Unit)? = null,
+    onExportLogs: (() -> Unit)? = null,
+    exportInProgress: Boolean = false,
     showLevelFilter: Boolean = true,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
@@ -171,6 +179,26 @@ fun LogViewerTrailingActions(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                     contentDescription = appStringResource(AppStrings.log_viewer_detach_window),
+                )
+            }
+        }
+
+        // 复制当前筛选后的脱敏日志
+        if (onCopyLogs != null) {
+            IconButton(onClick = onCopyLogs) {
+                Icon(
+                    imageVector = Icons.Default.ContentCopy,
+                    contentDescription = appStringResource(AppStrings.log_viewer_copy_logs),
+                )
+            }
+        }
+
+        // 导出脱敏诊断日志包
+        if (onExportLogs != null) {
+            IconButton(onClick = onExportLogs, enabled = !exportInProgress) {
+                Icon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = appStringResource(AppStrings.log_viewer_export_bundle),
                 )
             }
         }

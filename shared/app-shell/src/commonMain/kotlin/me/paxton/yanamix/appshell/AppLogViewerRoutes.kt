@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.LocalAppNavigationEntry
@@ -23,16 +25,23 @@ import me.paxton.yanamix.feature.logviewer.LogViewerRoute
 import me.paxton.yanamix.feature.logviewer.LogViewerTrailingActions
 import me.paxton.yanamix.feature.logviewer.LogViewerSource
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
+import me.paxton.yanamix.feature.logviewer.LogViewerUiState
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
+import me.paxton.yanamix.feature.logviewer.MpvLogViewerUiState
+import me.paxton.yanamix.feature.logviewer.formatVisibleAppLogsForClipboard
+import me.paxton.yanamix.feature.logviewer.formatVisibleMpvLogsForClipboard
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.network.NetworkState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
-import org.koin.compose.koinInject
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
 import me.paxton.yanamix.platform.api.file.revealDirectory
 import androidx.compose.runtime.MutableState
@@ -45,8 +54,12 @@ internal fun LogViewerEntryContent(
     navigationLayout: YanamixNavigationLayout,
     windowContentTopPadding: Dp,
     platformServices: PlatformServices,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
+    dataDiagnosticsConfig: DataDiagnosticsConfig,
+    networkState: NetworkState,
     logStorage: LogStorage?,
     mpvLogStore: MpvLogStore?,
+    snackbarManager: AppSnackbarManager,
     currentRouteState: State<AppRoute>,
     detachedWindowRenderer: DetachedWindowRenderer?,
 ) {
@@ -87,6 +100,18 @@ internal fun LogViewerEntryContent(
         mpvHolder?.setVisible(onLogPage && logSource == LogViewerSource.Mpv)
     }
     val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+    val copiedToast = appStringResource(AppStrings.log_viewer_copied_toast)
+    val exportController = rememberDiagnosticBundleExportController(
+        platformServices = platformServices,
+        platformDiagnosticsConfig = platformDiagnosticsConfig,
+        dataDiagnosticsConfig = dataDiagnosticsConfig,
+        networkState = networkState,
+        logStorage = logStorage,
+        mpvLogStore = mpvLogStore,
+        snackbarManager = snackbarManager,
+    )
     // 弹出为独立窗口（ADR-0049）：仅平台提供渲染器时可用（桌面）。弹出后主窗口退回设置页
     // ——同一份日志同时在两处渲染没有意义，且页面留在栈里会让「再点设置入口」的语义变含混。
     val onDetachToWindow: (() -> Unit)? = if (detachedWindowRenderer != null) {
@@ -141,9 +166,35 @@ internal fun LogViewerEntryContent(
                         if (mpvSelected) mpvHolder?.clearLogs() else holder.clearLogs()
                     }
                 },
+                onCopyLogs = {
+                    val text = if (mpvSelected) {
+                        val mpvState = mpvHolder?.state?.value as? MpvLogViewerUiState.Content
+                        mpvState?.let(::formatVisibleMpvLogsForClipboard).orEmpty()
+                    } else {
+                        val appState = holder.state.value as? LogViewerUiState.Content
+                        appState?.let(::formatVisibleAppLogsForClipboard).orEmpty()
+                    }
+                    if (text.isNotEmpty()) {
+                        clipboardManager.setText(AnnotatedString(text))
+                        scope.launch {
+                            snackbarManager.show(
+                                AppSnackbarMessage(
+                                    text = copiedToast,
+                                    severity = AppSnackbarSeverity.Success,
+                                    dedupeKey = "log-viewer-copied",
+                                ),
+                            )
+                        }
+                    }
+                },
+                onExportLogs = if (exportController.canExport) {
+                    exportController.export
+                } else {
+                    null
+                },
+                exportInProgress = exportController.exportInProgress,
                 onDetachToWindow = onDetachToWindow,
                 onRevealLogDirectory = if (canRevealDirectory) {
-                    val platformServices = koinInject<PlatformServices>()
                     val action: () -> Unit = {
                         scope.launch(Dispatchers.IO) {
                             revealDirectory(platformServices.fileSystem.directories.logs)
@@ -166,6 +217,7 @@ internal fun LogViewerEntryContent(
                 source = logSource,
                 onSourceSelected = { logSource = it },
             )
+            DiagnosticExportSavedDialogHost(exportController)
         }
     }
 }

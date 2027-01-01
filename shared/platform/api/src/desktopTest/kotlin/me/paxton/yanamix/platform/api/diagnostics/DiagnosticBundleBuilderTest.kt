@@ -1,0 +1,98 @@
+package me.paxton.yanamix.platform.api.diagnostics
+
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.zip.ZipFile
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogEntry
+import me.paxton.yanamix.platform.api.logging.LogEntryLineCodec
+import me.paxton.yanamix.platform.api.logging.LogLevel
+
+class DiagnosticBundleBuilderTest {
+    @Test
+    fun buildsValidRedactedZipWithManifestAppLogsAndMpvLogs() = runTest {
+        val tempRoot = Files.createTempDirectory("yanamix-diag-bundle-test").toFile()
+        try {
+            val logsDir = File(tempRoot, "logs").apply { mkdirs() }
+            val appLog = File(logsDir, "app-log-20270101-100000.txt")
+            val entry = LogEntry(
+                timestamp = 1_700_000_000_000L,
+                level = LogLevel.Info,
+                tag = "Http",
+                message = "Request https://user:pass123@media.local/video?api_key=SECRET_API_KEY",
+                context = LogContext(extras = mapOf("X-Emby-Token" to "SECRET_EMBY_TOKEN")),
+            )
+            appLog.writeText(LogEntryLineCodec.encode(entry) + "\n", StandardCharsets.UTF_8)
+
+            val mpvLog = File(logsDir, "mpv-log-20270101-100500.txt")
+            mpvLog.writeText(
+                "10:05:00.000 [INFO] ffmpeg: Opening https://media.local/stream?token=MPV_SECRET_TOKEN\n",
+                StandardCharsets.UTF_8,
+            )
+
+            // Non-log files must be ignored by inspectLogsDirectory and buildZip.
+            File(logsDir, "unrelated.bin").writeBytes(byteArrayOf(1, 2, 3, 4))
+
+            val stats = DiagnosticBundleBuilder.inspectLogsDirectory(FileRef(logsDir.absolutePath))
+            assertEquals(2, stats.fileCount)
+            assertEquals(appLog.length() + mpvLog.length(), stats.totalBytes)
+
+            val outputZip = File(tempRoot, "out/yanamix-diagnostics.zip")
+            val artifact = DiagnosticBundleBuilder.buildZip(
+                request = DiagnosticBundleRequest(
+                    logsDirectory = FileRef(logsDir.absolutePath),
+                    manifestInfo = DiagnosticManifestInfo(
+                        platformType = "Desktop",
+                        appVersion = "1.2.3-test",
+                        networkState = "Online / WIFI",
+                        playerBackend = "MediaMP",
+                    ),
+                ),
+                outputZipFile = outputZip,
+            )
+
+            assertTrue(artifact.zipFile.isFile)
+            assertTrue(artifact.zipFile.length() > 0L)
+
+            ZipFile(artifact.zipFile).use { zip ->
+                val names = zip.entries().asSequence().map { it.name }.toSet()
+                assertTrue("manifest.txt" in names)
+                assertTrue("logs/app-log-20270101-100000.txt" in names)
+                assertTrue("logs/mpv-log-20270101-100500.txt" in names)
+                assertFalse("unrelated.bin" in names)
+
+                val manifestContent = zip.getInputStream(zip.getEntry("manifest.txt"))
+                    .bufferedReader(StandardCharsets.UTF_8)
+                    .readText()
+                assertTrue(manifestContent.contains("platform: Desktop"))
+                assertTrue(manifestContent.contains("appVersion: 1.2.3-test"))
+
+                val zippedAppLog = zip.getInputStream(zip.getEntry("logs/app-log-20270101-100000.txt"))
+                    .bufferedReader(StandardCharsets.UTF_8)
+                    .readText()
+                assertFalse(zippedAppLog.contains("SECRET_API_KEY"))
+                assertFalse(zippedAppLog.contains("SECRET_EMBY_TOKEN"))
+                assertFalse(zippedAppLog.contains("user:pass123"))
+
+                val zippedMpvLog = zip.getInputStream(zip.getEntry("logs/mpv-log-20270101-100500.txt"))
+                    .bufferedReader(StandardCharsets.UTF_8)
+                    .readText()
+                assertFalse(zippedMpvLog.contains("MPV_SECRET_TOKEN"))
+                assertTrue(zippedMpvLog.contains(LogRedactor.REDACTED))
+            }
+
+            assertNotNull(artifact.summaryText)
+            assertTrue(artifact.summaryText.contains("Platform: Desktop"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+}
