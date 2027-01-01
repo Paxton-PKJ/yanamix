@@ -530,7 +530,7 @@ class CacheBindParameterBatchingTest {
          * 不能假定新值（依据同 [MediaSummaryBatchSize]）。这是断言用的平台下限，不是产品上限。
          */
         const val LegacyAndroidVariableLimit = 999
-        const val EFFECTIVE_USER_STATE_SQL = "candidate_outer.media_id IN"
+        const val EFFECTIVE_USER_STATE_SQL = "FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN"
         const val DETAIL_SELECT_BY_IDS_SQL = "FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id IN"
         const val SOURCE_IMAGE_SELECT_SQL = "owner_kind = ? AND source_key = ? AND owner_id IN"
         const val SNAPSHOT_SQL = "FROM CacheMetadata AS metadata LEFT JOIN CachedQueryResult AS result"

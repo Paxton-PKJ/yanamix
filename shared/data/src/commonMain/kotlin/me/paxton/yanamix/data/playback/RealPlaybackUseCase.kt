@@ -441,29 +441,46 @@ class RealPlaybackUseCase(
         remotePosition: PlaybackPosition?,
     ): PlaybackPosition? {
         val localCache = cache ?: return remotePosition
-        val effective = withContext(storageContext) {
-            localCache.cachedMediaUserStateQueries
-                .selectEffectiveByMediaIds(
+        val activeOps = withContext(storageContext) {
+            localCache.pendingOperationQueries
+                .selectActiveUserStateOperationsByMediaIds(
                     server_id = serverId.value,
                     user_id = userId.value,
-                    media_id = listOf(mediaId.value),
+                    entity_id = listOf(mediaId.value),
                 )
-                .executeAsOneOrNull()
-        } ?: return remotePosition
-        val watchedId = effective.watched_id
-        val progressId = effective.progress_id
-        if (watchedId != null && (progressId == null || watchedId > progressId)) {
+                .executeAsList()
+        }
+        if (activeOps.isEmpty()) return remotePosition
+        var latestWatchedId: Long? = null
+        var latestProgress: me.paxton.yanamix.data.cache.SelectActiveUserStateOperationsByMediaIds? = null
+        for (op in activeOps) {
+            when (op.op_kind) {
+                PendingOperationKind.SetWatched.name -> {
+                    if (latestWatchedId == null || op.id > latestWatchedId) {
+                        latestWatchedId = op.id
+                    }
+                }
+                PendingOperationKind.SetProgress.name,
+                PendingOperationKind.ReportStop.name,
+                -> {
+                    if (latestProgress == null || op.id > latestProgress.id) {
+                        latestProgress = op
+                    }
+                }
+            }
+        }
+        val progressId = latestProgress?.id
+        if (latestWatchedId != null && (progressId == null || latestWatchedId > progressId)) {
             return null
         }
-        if (progressId != null) {
-            val rawPayload = effective.progress_payload ?: return remotePosition
-            val (positionMs, durationMs) = when (effective.progress_kind) {
+        if (latestProgress != null) {
+            val (positionMs, durationMs) = when (latestProgress.op_kind) {
                 PendingOperationKind.ReportStop.name -> {
-                    val stop = decodePendingStopPayload(rawPayload)
+                    val stop = decodePendingStopPayload(latestProgress.payload)
                     stop.positionMs to stop.durationMs
                 }
                 else -> {
-                    val prog = decodePendingProgressPayload(rawPayload)
+                    val prog = decodePendingProgressPayload(latestProgress.payload)
                     prog.positionMs to prog.durationMs
                 }
             }

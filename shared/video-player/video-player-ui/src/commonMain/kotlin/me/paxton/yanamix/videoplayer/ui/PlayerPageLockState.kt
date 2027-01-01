@@ -87,10 +87,10 @@ class PlayerPageLockState {
 }
 
 /**
- * 锁定态下触发「解除」的激活键：主键盘 Enter、小键盘 Enter、空格。
+ * 锁定态下触发「解除」的激活键：主键盘 Enter、小键盘 Enter、空格、以及 Android TV 遥控器确认键（DirectionCenter）。
  *
  * 抽成共享判定而不是在两个模块各写一遍：app-shell 的根键门控据此放行/消费，video-player-ui 的锁层据此
  * 成对消费并解除。两处必须对「哪些键算激活」保持同一定义，否则会出现「门控放行了锁层不认」的透传缺口。
  */
 fun isPageLockActivationKey(key: Key): Boolean =
-    key == Key.Enter || key == Key.NumPadEnter || key == Key.Spacebar
+    key == Key.Enter || key == Key.NumPadEnter || key == Key.Spacebar || key == Key.DirectionCenter

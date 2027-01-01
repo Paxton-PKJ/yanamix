@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -39,6 +40,7 @@ import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
 import me.paxton.yanamix.ui.foundation.shortcut.ShortcutKeyEvent
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
@@ -498,5 +500,115 @@ class PlayerOverlayKeyboardShortcutsTest {
         waitForIdle()
         assertEquals(1, playPauseCount)
         assertEquals(0, exitCount)
+    }
+
+    @Test
+    fun pointerModeDispatchesUnhandledVolumeAndSpeedKeysOnceWhileRegistryOwnsSeekKeys() = runComposeUiTest {
+        val registry = DesktopShortcutRegistry()
+        val seeks = mutableListOf<Duration>()
+        var volume by mutableFloatStateOf(0.5f)
+        val volumeHistory = mutableListOf<Float>()
+        var currentSpeed by mutableStateOf(PlaybackSpeed(1.0f))
+        val speedHistory = mutableListOf<Float>()
+        val boostEvents = mutableListOf<String>()
+        val windowKeyDownConsumed = mutableListOf<Pair<Key, Boolean>>()
+
+        setContent {
+            CompositionLocalProvider(
+                LocalInputMode provides InputMode.Pointer,
+                LocalDesktopShortcutRegistry provides registry,
+            ) {
+                Box(
+                    Modifier
+                        .background(Color.Black)
+                        .size(900.dp, 600.dp)
+                        .onPreviewKeyEvent { keyEvent ->
+                            val consumed = registry.dispatch(keyEvent)
+                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                windowKeyDownConsumed += keyEvent.key to consumed
+                            }
+                            consumed
+                        },
+                ) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Paused,
+                        positionProvider = { PlayerPosition(position = 30.seconds, duration = 100.seconds) },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = {},
+                        onSeek = { seeks += it },
+                        onStop = {},
+                        onExit = {},
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        volumeFraction = volume,
+                        onVolumeChange = { next ->
+                            volume = next
+                            volumeHistory += next
+                        },
+                        currentSpeed = currentSpeed,
+                        onSpeedSelected = { next ->
+                            currentSpeed = PlaybackSpeed(next)
+                            speedHistory += next
+                        },
+                        speedBoost = PlayerSpeedBoostController(
+                            onStart = { boostEvents += "start:$it" },
+                            onAdjust = { boostEvents += "adjust:$it" },
+                            onEnd = { boostEvents += "end" },
+                        ),
+                        pageLock = PlayerPageLockState(),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag(PlayerOverlayRootTestTag).requestFocus()
+        waitForIdle()
+
+        // Registry-owned seek keys execute once via DesktopShortcutRegistry (not double-handled by handlePlayerOverlayKeyEvent).
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput {
+            pressKey(Key.DirectionRight)
+            pressKey(Key.DirectionLeft)
+        }
+        waitForIdle()
+        assertEquals(listOf(Key.DirectionRight to true, Key.DirectionLeft to true), windowKeyDownConsumed)
+        assertEquals(listOf(35.seconds, 25.seconds), seeks)
+
+        // Unhandled volume & speed keys fall through DesktopShortcutRegistry to handlePlayerOverlayKeyEvent once each.
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput {
+            pressKey(Key.DirectionUp)
+            pressKey(Key.DirectionDown)
+            pressKey(Key.RightBracket)
+            pressKey(Key.LeftBracket)
+            pressKey(Key.B)
+            pressKey(Key.B)
+        }
+        waitForIdle()
+        assertEquals(
+            listOf(
+                Key.DirectionRight to true,
+                Key.DirectionLeft to true,
+                Key.DirectionUp to false,
+                Key.DirectionDown to false,
+                Key.RightBracket to false,
+                Key.LeftBracket to false,
+                Key.B to false,
+                Key.B to false,
+            ),
+            windowKeyDownConsumed,
+        )
+        assertEquals(listOf(0.6f, 0.5f), volumeHistory)
+        assertEquals(2, speedHistory.size)
+        assertTrue(speedHistory[0] > 1.0f, "RightBracket should step playback speed up")
+        assertEquals(1.0f, speedHistory[1], "LeftBracket should step playback speed back to 1.0x")
+        assertEquals(2, boostEvents.size)
+        assertTrue(boostEvents[0].startsWith("start:"))
+        assertEquals("end", boostEvents[1])
     }
 }
