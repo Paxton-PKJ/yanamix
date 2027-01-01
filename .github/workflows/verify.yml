@@ -2,7 +2,7 @@ name: Verification
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
   push:
     branches: [dev]
   workflow_dispatch:
@@ -12,20 +12,31 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('verify-pr-{0}', github.event.pull_request.number) || format('verify-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  # Unrelated labels must not cancel a running full verification.
+  group: >-
+    ${{ github.event_name == 'pull_request' &&
+    (github.event.action != 'labeled' || github.event.label.name == 'ci:full') &&
+    format('verify-pr-{0}', github.event.pull_request.number) ||
+    format('verify-run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full'
     uses: ./.github/workflows/_verify.yml
     with:
       allow_pr_shortcuts: true
 
-  # A skipped job named verify could satisfy a required check. Give drafts
-  # their own name based on the event, independent of the classifier output.
+  # Never publish a skipped or preview check named verify on a code PR.
+  # A manual branch run is not a PR merge-ref check either.
   verify:
-    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'draft-preview' || 'verify' }}
-    if: always()
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' && 'verify-manual' ||
+      github.event.action == 'labeled' && github.event.label.name != 'ci:full' && 'ignored-label' ||
+      github.event.pull_request.draft && 'draft-preview' ||
+      (github.event_name == 'push' || github.event.action == 'labeled' && github.event.label.name == 'ci:full' ||
+      needs.checks.outputs.mode == 'docs') && 'verify' || 'pr-preview' }}
+    if: always() && (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     needs: checks
     runs-on: windows-2025
     permissions: {}
@@ -35,12 +46,16 @@ jobs:
           RESULT: ${{ needs.checks.result }}
           MODE: ${{ needs.checks.outputs.mode }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
+          REQUESTED: ${{ github.event.action == 'labeled' && github.event.label.name == 'ci:full' }}
         run: |
           if ($env:RESULT -ne 'success') { throw "Required verification result: $env:RESULT" }
           if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
             if ($env:MODE -cne 'full') { throw 'Full verification required outside PRs' }
           } elseif ($env:PR_DRAFT -eq 'true') {
             if ($env:MODE -cne 'draft') { throw 'Expected a draft preview' }
-          } elseif ($env:PR_DRAFT -ne 'false' -or $env:MODE -cnotin 'full', 'docs') {
-            throw 'Expected completed verification for a ready PR'
+          } elseif ($env:PR_DRAFT -ne 'false') {
+            throw 'Missing PR draft state'
+          } elseif ($env:MODE -cne 'docs') {
+            $expected = if ($env:REQUESTED -eq 'true') { 'full' } else { 'preview' }
+            if ($env:MODE -cne $expected) { throw "Expected $expected for this PR event" }
           }

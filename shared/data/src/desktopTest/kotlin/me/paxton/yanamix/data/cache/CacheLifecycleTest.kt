@@ -32,6 +32,10 @@ import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
+import me.paxton.yanamix.data.media.SessionCoordinationKey
+import me.paxton.yanamix.data.media.SessionFingerprint
+import me.paxton.yanamix.data.media.WriteEpochCoordinationKey
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 
@@ -199,7 +203,14 @@ class CacheLifecycleTest {
         val release = CompletableDeferred<Unit>()
         val inFlightUser = async {
             coordinator.execute(
-                identity = CacheIdentity("server-1", "user-1", "browse", "k1"),
+                identity = CacheIdentity(
+                    serverId = "server-1",
+                    userId = "user-1",
+                    kind = "browse",
+                    cacheKey = "k1",
+                    sessionScope = testSessionScope("user-1"),
+                    writeEpoch = WriteEpochCoordinationKey.of(epochS1U1),
+                ),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     entered.complete(Unit)
@@ -227,7 +238,14 @@ class CacheLifecycleTest {
         val releaseAll = CompletableDeferred<Unit>()
         val inFlightAll = async {
             coordinator.execute(
-                identity = CacheIdentity("server-2", "user-1", "browse", "k2"),
+                identity = CacheIdentity(
+                    serverId = "server-2",
+                    userId = "user-1",
+                    kind = "browse",
+                    cacheKey = "k2",
+                    sessionScope = testSessionScope("user-1"),
+                    writeEpoch = WriteEpochCoordinationKey.of(epochS2U1),
+                ),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     enteredAll.complete(Unit)
@@ -598,6 +616,16 @@ class CacheLifecycleTest {
             bindString(1, userId)
         },
     ).value
+
+    private fun testSessionScope(userId: String): SessionCoordinationKey = SessionCoordinationKey.of(
+        SessionFingerprint(
+            sessionId = "session-$userId",
+            userId = userId,
+            accessToken = "token-$userId",
+            serverUrl = "https://example.com",
+            authState = DatasourceAuthState.Authenticated,
+        ),
+    )
 
     private companion object {
         val cacheTables = listOf(

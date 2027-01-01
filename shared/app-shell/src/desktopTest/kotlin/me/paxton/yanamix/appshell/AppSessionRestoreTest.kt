@@ -26,6 +26,7 @@ import me.paxton.yanamix.appshell.image.AppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
@@ -110,9 +111,12 @@ class AppSessionRestoreTest {
                 activeServer = activeServerState,
                 aggregationEnabled = false,
             )
+            val settingsStore = remember { FakeSettingsStore() }
+            val settingsRepository = remember(scope) { SettingsRepository(settingsStore, scope) }
             rememberAppStartupNavigation(
                 nav = nav,
-                settingsStore = FakeSettingsStore(),
+                settingsStore = settingsStore,
+                settingsRepository = settingsRepository,
                 serverRepo = serverRepo,
                 imageRuntimeOwner = runtimeOwner,
                 diagnosticScenario = null,
