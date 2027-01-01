@@ -377,6 +377,7 @@ private fun AppShell(
         logStorage = logStorage,
         mpvLogStore = mpvLogStore,
         detachedWindowRenderer = detachedWindowRenderer,
+        onFailure = reportScopeFailure,
     )
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
