@@ -10,7 +10,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
+import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
+import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -80,6 +86,43 @@ class AnimatedSceneThemeTest {
             assertTrue(themedFrames < referenceChanges,
                 "Themed content ran $themedFrames times for $referenceChanges color frames; it must follow the 60Hz cadence")
         }
+    }
+
+    @Test
+    fun adaptiveScaffoldProvidesTvTypographyToGlobalAndSceneThemes() = runDesktopComposeUiTest {
+        var tvGlobalLabelSmall = TextUnit.Unspecified
+        var tvSceneLabelSmall = TextUnit.Unspecified
+        var tvSceneBodyMedium = TextUnit.Unspecified
+        var handheldLabelSmall = TextUnit.Unspecified
+
+        setContent {
+            AdaptiveScaffold(
+                inputMode = InputMode.Remote,
+                uiFormFactor = UiFormFactor.Tv,
+            ) {
+                YanamixTheme(colorScheme = darkColorScheme()) {
+                    tvGlobalLabelSmall = MaterialTheme.typography.labelSmall.fontSize
+                    AnimatedSceneTheme(targetScheme = darkColorScheme()) {
+                        tvSceneLabelSmall = MaterialTheme.typography.labelSmall.fontSize
+                        tvSceneBodyMedium = MaterialTheme.typography.bodyMedium.fontSize
+                    }
+                }
+            }
+            AdaptiveScaffold(
+                inputMode = InputMode.Touch,
+                uiFormFactor = UiFormFactor.Handheld,
+            ) {
+                YanamixTheme(colorScheme = darkColorScheme()) {
+                    handheldLabelSmall = MaterialTheme.typography.labelSmall.fontSize
+                }
+            }
+        }
+        waitForIdle()
+
+        assertTrue(tvGlobalLabelSmall.value >= 14f, "Global TV theme labelSmall must be >= 14sp, got $tvGlobalLabelSmall")
+        assertTrue(tvSceneLabelSmall.value >= 14f, "Nested AnimatedSceneTheme labelSmall must be >= 14sp, got $tvSceneLabelSmall")
+        assertEquals(16.sp, tvSceneBodyMedium)
+        assertEquals(10.sp, handheldLabelSmall)
     }
 }
 

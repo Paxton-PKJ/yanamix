@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.platform.api.logging.LogContext
 
 /**
@@ -43,6 +44,16 @@ class CacheParticipationTimingTest {
             userId = "user-1",
             kind = "Libraries",
             cacheKey = "libraries:key",
+            sessionScope = SessionCoordinationKey.of(
+                SessionFingerprint(
+                    sessionId = "session-1",
+                    userId = "user-1",
+                    accessToken = "token-1",
+                    serverUrl = "https://example.com",
+                    authState = DatasourceAuthState.Authenticated,
+                ),
+            ),
+            writeEpoch = null,
         ),
         intentName = CacheRefreshIntent.DefaultMiss.name,
     )

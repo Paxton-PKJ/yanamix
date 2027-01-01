@@ -50,6 +50,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 internal val PlayerSeekStep: Duration = 10.seconds
 
@@ -64,6 +65,7 @@ private enum class PlayerOptionMenu {
     Video,
     Audio,
     Subtitle,
+    VideoEnhancement,
     Danmaku,
     EpisodeSelection,
     Volume,
@@ -106,6 +108,8 @@ internal fun PlayerOverlayControls(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
@@ -176,6 +180,8 @@ internal fun PlayerOverlayControls(
             onVolumeChange = onVolumeChange,
             brightnessFraction = brightnessFraction,
             onBrightnessChange = onBrightnessChange,
+            videoEnhancementMode = videoEnhancementMode,
+            onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
         )
     }
 }
@@ -213,6 +219,8 @@ private fun PlayerControlRow(
     onVolumeChange: ((Float) -> Unit)? = null,
     brightnessFraction: Float? = null,
     onBrightnessChange: ((Float) -> Unit)? = null,
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -357,6 +365,17 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Subtitle,
                     onSubtitleSelected = onSubtitleSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (videoEnhancementMode != null && onVideoEnhancementModeSelected != null) {
+                VideoEnhancementMenu(
+                    selectedMode = videoEnhancementMode,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.VideoEnhancement,
+                    enabled = state != PlayerState.Released,
+                    onModeSelected = onVideoEnhancementModeSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.VideoEnhancement, expanded) },
                     overlayViewportSize = overlayViewportSize,
                 )
             }

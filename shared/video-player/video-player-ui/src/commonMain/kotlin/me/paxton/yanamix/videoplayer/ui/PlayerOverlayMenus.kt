@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
@@ -88,6 +89,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -336,6 +338,42 @@ internal fun SubtitleTrackMenu(
 }
 
 @Composable
+internal fun VideoEnhancementMenu(
+    selectedMode: VideoEnhancementMode,
+    contentColor: Color,
+    expanded: Boolean,
+    enabled: Boolean,
+    onModeSelected: (VideoEnhancementMode) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.AutoAwesome,
+        label = appStringResource(AppStrings.player_anime4k_enhancement),
+        contentColor = contentColor,
+        expanded = expanded,
+        enabled = enabled,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        VideoEnhancementMode.entries.forEach { mode ->
+            PlayerMenuItem(
+                text = when (mode) {
+                    VideoEnhancementMode.Off -> appStringResource(AppStrings.player_enhancement_off)
+                    VideoEnhancementMode.Performance -> appStringResource(AppStrings.player_enhancement_performance)
+                    VideoEnhancementMode.Quality -> appStringResource(AppStrings.player_enhancement_quality)
+                },
+                selected = selectedMode == mode,
+                onClick = {
+                    closeMenu()
+                    onModeSelected(mode)
+                },
+            )
+        }
+    }
+}
+
+@Composable
 internal fun DanmakuPanelButton(
     iconState: PlayerDanmakuIconState,
     contentColor: Color,
@@ -550,6 +588,7 @@ private fun PlayerOptionIconMenu(
     expanded: Boolean,
     overlayViewportSize: IntSize,
     onExpandedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
     useIntrinsicWidth: Boolean = true,
     menuModifier: Modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
     menuContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit,
@@ -562,10 +601,11 @@ private fun PlayerOptionIconMenu(
             icon = icon,
             label = label,
             contentColor = contentColor,
+            enabled = enabled,
             onClick = { setExpanded(!expanded) },
         )
         PlayerOverlayDropdownMenu(
-            expanded = expanded,
+            expanded = expanded && enabled,
             onDismissRequest = { setExpanded(false) },
             overlayViewportSize = overlayViewportSize,
             modifier = menuModifier,

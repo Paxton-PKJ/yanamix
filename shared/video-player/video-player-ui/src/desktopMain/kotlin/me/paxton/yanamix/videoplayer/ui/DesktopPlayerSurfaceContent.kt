@@ -20,6 +20,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 /**
  * 桌面端播放器 Surface 内容：注入的视频画布、弹幕与控制层在主窗口同一 Box 内叠加。
@@ -73,6 +74,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     screenshotEnabled: Boolean,
     pageLock: PlayerPageLockState,
     onRequestLock: (() -> Unit)?,
+    videoEnhancementMode: VideoEnhancementMode?,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)?,
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 ) {
     // 视频绘制层默认启用；只在进入组合时读一次（remember，无 key），不随帧变化或写持久化设置。
@@ -181,6 +184,8 @@ internal actual fun PlatformPlayerSurfaceContent(
             screenshotEnabled = screenshotEnabled,
             pageLock = pageLock,
             onRequestLock = onRequestLock,
+            videoEnhancementMode = videoEnhancementMode,
+            onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
             modifier = Modifier.fillMaxSize(),
         )
     }
