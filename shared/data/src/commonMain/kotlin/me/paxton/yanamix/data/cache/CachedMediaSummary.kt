@@ -61,34 +61,36 @@ internal fun YanamixCache.readMediaSummaries(
 ): Map<MediaId, CacheRead<MediaItem>> {
     val distinctIds = mediaIds.distinct()
     if (distinctIds.isEmpty()) return emptyMap()
-    val results = LinkedHashMap<MediaId, CacheRead<MediaItem>>(distinctIds.size)
-    distinctIds.chunked(MediaSummaryBatchSize).forEach { batch ->
-        val rawIds = batch.map { it.value }
-        val rows = cachedMediaItemQueries
-            .selectByIds(scope.serverId.value, scope.userId.value, rawIds)
-            .executeAsList()
-            .associateBy { it.media_id }
-        // 只按 owner 分组、**不**在此处做 canonical 选择：canonical 选择由
-        // [toCachedMediaSummary] 内部完成，与逐条读同一处代码。若这里先选一次，
-        // 那边会再选一次——当前规则下恰好幂等，但那是巧合，不是契约。
-        val imagesByOwner = cachedMediaImageQueries
-            .selectByOwnerIds(scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, rawIds)
-            .executeAsList()
-            .groupBy { it.owner_id }
-        val userStates = cachedMediaUserStateQueries
-            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, rawIds)
-            .executeAsList()
-            .associateBy { it.media_id }
-        batch.forEach { mediaId ->
-            val row = rows[mediaId.value]
-            results[mediaId] = if (row == null) {
-                CacheRead.Miss
-            } else {
-                row.toCachedMediaSummary(imagesByOwner[mediaId.value].orEmpty(), userStates[mediaId.value])
+    return withReadTransaction {
+        val results = LinkedHashMap<MediaId, CacheRead<MediaItem>>(distinctIds.size)
+        distinctIds.chunked(MediaSummaryBatchSize).forEach { batch ->
+            val rawIds = batch.map { it.value }
+            val rows = cachedMediaItemQueries
+                .selectByIds(scope.serverId.value, scope.userId.value, rawIds)
+                .executeAsList()
+                .associateBy { it.media_id }
+            // 只按 owner 分组、**不**在此处做 canonical 选择：canonical 选择由
+            // [toCachedMediaSummary] 内部完成，与逐条读同一处代码。若这里先选一次，
+            // 那边会再选一次——当前规则下恰好幂等，但那是巧合，不是契约。
+            val imagesByOwner = cachedMediaImageQueries
+                .selectByOwnerIds(scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, rawIds)
+                .executeAsList()
+                .groupBy { it.owner_id }
+            val userStates = cachedMediaUserStateQueries
+                .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, rawIds)
+                .executeAsList()
+                .associateBy { it.media_id }
+            batch.forEach { mediaId ->
+                val row = rows[mediaId.value]
+                results[mediaId] = if (row == null) {
+                    CacheRead.Miss
+                } else {
+                    row.toCachedMediaSummary(imagesByOwner[mediaId.value].orEmpty(), userStates[mediaId.value])
+                }
             }
         }
+        results
     }
-    return results
 }
 
 /**
@@ -103,14 +105,16 @@ internal fun YanamixCache.readEffectiveUserStates(
 ): Map<String, CachedMediaUserState> {
     val distinctIds = mediaIds.distinct()
     if (distinctIds.isEmpty()) return emptyMap()
-    val states = LinkedHashMap<String, CachedMediaUserState>(distinctIds.size)
-    distinctIds.chunked(MediaSummaryBatchSize).forEach { batch ->
-        cachedMediaUserStateQueries
-            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
-            .executeAsList()
-            .forEach { states[it.media_id] = it }
+    return withReadTransaction {
+        val states = LinkedHashMap<String, CachedMediaUserState>(distinctIds.size)
+        distinctIds.chunked(MediaSummaryBatchSize).forEach { batch ->
+            cachedMediaUserStateQueries
+                .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+                .executeAsList()
+                .forEach { states[it.media_id] = it }
+        }
+        states
     }
-    return states
 }
 
 /**
@@ -134,19 +138,20 @@ internal fun YanamixCache.readPendingUserStateOverlays(
 }
 
 /** Shared by ordinary summary reads and local membership admission; preserves the three-query read. */
-internal fun YanamixCache.readMediaSummary(scope: CacheScope, mediaId: MediaId): CacheRead<MediaItem> {
-    val row = cachedMediaItemQueries
-        .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
-        .executeAsOneOrNull()
-        ?: return CacheRead.Miss
-    val images = cachedMediaImageQueries
-        .selectByOwnerIds(scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, listOf(mediaId.value))
-        .executeAsList()
-    val userState = cachedMediaUserStateQueries
-        .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
-        .executeAsOneOrNull()
-    return row.toCachedMediaSummary(images, userState)
-}
+internal fun YanamixCache.readMediaSummary(scope: CacheScope, mediaId: MediaId): CacheRead<MediaItem> =
+    withReadTransaction {
+        val row = cachedMediaItemQueries
+            .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
+            .executeAsOneOrNull()
+            ?: return@withReadTransaction CacheRead.Miss
+        val images = cachedMediaImageQueries
+            .selectByOwnerIds(scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, listOf(mediaId.value))
+            .executeAsList()
+        val userState = cachedMediaUserStateQueries
+            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
+            .executeAsOneOrNull()
+        row.toCachedMediaSummary(images, userState)
+    }
 
 internal fun CachedMediaItem.toCachedMediaSummary(
     images: List<CachedMediaImage>,

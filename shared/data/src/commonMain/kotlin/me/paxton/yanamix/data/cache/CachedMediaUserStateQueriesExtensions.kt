@@ -48,7 +48,7 @@ private class EffectiveUserStateQuery(
         val rows = if (mediaIds.isEmpty()) {
             emptyList()
         } else {
-            queries.transactionWithResult {
+            queries.withReadTransaction {
                 val confirmed = queries
                     .selectByMediaIds(serverId, userId, mediaIds)
                     .executeAsList()
