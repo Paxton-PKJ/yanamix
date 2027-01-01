@@ -13,6 +13,7 @@ import io.ktor.client.request.get
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -816,41 +817,45 @@ class RealIconPackRepositoryTest {
         val thirdIconUrl = "https://cdn.example.test/third.png"
         val fourthIconUrl = "https://cdn.example.test/fourth.png"
         val siblingStarted = CompletableDeferred<Unit>()
+        val siblingCancelled = CompletableDeferred<Unit>()
         val allowFailure = CompletableDeferred<Unit>()
-        var siblingCancelled = false
+        val testDispatcher = StandardTestDispatcher(testScheduler)
 
-        val httpClient = HttpClient(
-            MockEngine { request ->
-                when (val url = request.url.toString()) {
-                    rawPackUrl -> respond(
-                        content = packJson(
-                            "first" to firstIconUrl,
-                            "second" to secondIconUrl,
-                            "third" to thirdIconUrl,
-                            "fourth" to fourthIconUrl,
-                        ),
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                    firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
-                    secondIconUrl -> respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
-                    thirdIconUrl -> {
-                        siblingStarted.complete(Unit)
-                        try {
-                            CompletableDeferred<Unit>().await()
-                            error("unreachable")
-                        } catch (cancelled: CancellationException) {
-                            siblingCancelled = true
-                            throw cancelled
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (val url = request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = packJson(
+                                "first" to firstIconUrl,
+                                "second" to secondIconUrl,
+                                "third" to thirdIconUrl,
+                                "fourth" to fourthIconUrl,
+                            ),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        secondIconUrl -> respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        thirdIconUrl -> {
+                            siblingStarted.complete(Unit)
+                            try {
+                                CompletableDeferred<Unit>().await()
+                                error("unreachable")
+                            } catch (cancelled: CancellationException) {
+                                siblingCancelled.complete(Unit)
+                                throw cancelled
+                            }
                         }
+                        fourthIconUrl -> {
+                            allowFailure.await()
+                            respondError(HttpStatusCode.InternalServerError)
+                        }
+                        else -> error("unexpected request: $url")
                     }
-                    fourthIconUrl -> {
-                        allowFailure.await()
-                        respondError(HttpStatusCode.InternalServerError)
-                    }
-                    else -> error("unexpected request: $url")
                 }
-            },
-        )
+            }
+        }
         try {
             val secondStaged = CompletableDeferred<Unit>()
             val fileSystem = MemoryFileSystem()
@@ -876,8 +881,9 @@ class RealIconPackRepositoryTest {
 
             allowFailure.complete(Unit)
             assertIs<DomainResult.Failure>(failingBatch.await())
+            runCurrent()
 
-            assertTrue(siblingCancelled, "Sibling download should be cancelled when another icon fails")
+            assertTrue(siblingCancelled.isCompleted, "Sibling download should be cancelled when another icon fails")
             assertEquals(setOf(ownedFirstPath), fileSystem.filePaths())
             assertTrue(fileSystem.recursiveDeletes.isEmpty())
             val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
@@ -2686,6 +2692,377 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @Test
+    fun importRejectsUnsafeSourceUrlsWithoutIssuingRequestsOrLeakingUrlsInLogs() = runTest {
+        val blockedUrls = listOf(
+            "http://127.0.0.1:18080/pack.json",
+            "http://127.0.0.2/pack.json",
+            "http://localhost:8080/pack.json",
+            "http://localhost./pack.json",
+            "http://sub.localhost/pack.json",
+            "http://printer.local/pack.json",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/pack.json",
+            "http://172.16.0.1/pack.json",
+            "http://192.168.1.1/pack.json",
+            "http://[::1]:8080/pack.json",
+            "http://[fe80::1]/pack.json",
+            "http://[fc00::1]/pack.json",
+            "http://[fd12::1]/pack.json",
+            "http://[::ffff:127.0.0.1]/pack.json",
+            "http://[::ffff:169.254.169.254]/pack.json",
+            "http://2130706433/pack.json",
+            "http://0x7f000001/pack.json",
+            "file:///etc/passwd",
+            "ftp://cdn.example.test/pack.json",
+            "javascript:alert(1)",
+            "https://user:secret@cdn.example.test/pack.json",
+        )
+        val requestedUrls = mutableListOf<String>()
+        val logger = RecordingLogger()
+        val client = HttpClient(
+            MockEngine { request ->
+                requestedUrls += request.url.toString()
+                respond(packJson(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            },
+        )
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            blockedUrls.forEach { blockedUrl ->
+                val result = repository.importOrUpdate(blockedUrl)
+                val failure = assertIs<DomainResult.Failure>(result, "Expected rejection for $blockedUrl")
+                val error = assertIs<DomainError.Validation>(failure.error, "Expected Validation error for $blockedUrl")
+                assertEquals(DomainErrorCode.IconPackInvalidSourceUrl, error.code, "Unexpected code for $blockedUrl")
+            }
+            assertTrue(requestedUrls.isEmpty(), "Expected no HTTP requests for blocked URLs, got: $requestedUrls")
+            logger.assertPrivate(*blockedUrls.toTypedArray(), "127.0.0.1", "169.254.169.254", "user:secret", "etc/passwd")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun importRejectsManifestContainingUnsafeIconUrlsBeforeCaching() = runTest {
+        val manifestUrl = "https://pack.example.invalid/pack.json"
+        val unsafeIconUrls = listOf(
+            "http://127.0.0.1:18080/internal-marker",
+            "http://169.254.169.254/internal-marker",
+            "http://10.0.0.5/internal.png",
+            "http://192.168.1.5/internal.png",
+            "http://[::1]/internal.png",
+            "http://[::ffff:127.0.0.1]/internal.png",
+            "file:///etc/passwd",
+            "https://user:pass@cdn.example.test/icon.png",
+        )
+        unsafeIconUrls.forEach { unsafeIconUrl ->
+            val requestedUrls = mutableListOf<String>()
+            val logger = RecordingLogger()
+            val client = HttpClient(
+                MockEngine { request ->
+                    requestedUrls += request.url.toString()
+                    respond(
+                        content = packJson("unsafe-icon" to unsafeIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                },
+            )
+            try {
+                val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+                val result = repository.importOrUpdate(manifestUrl)
+                val failure = assertIs<DomainResult.Failure>(result, "Expected rejection for icon URL $unsafeIconUrl")
+                val error = assertIs<DomainError.Validation>(failure.error)
+                assertIs<DomainErrorCode.IconPackInvalidIconUrl>(error.code)
+                assertEquals(listOf(manifestUrl), requestedUrls)
+                logger.assertPrivate(unsafeIconUrl, "unsafe-icon")
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun cacheIconsRejectsPersistedUnsafeIconUrlsWithoutIssuingRequests() = runTest {
+        val loopbackIconUrl = "http://127.0.0.1:18080/internal-marker"
+        val linkLocalIconUrl = "http://169.254.169.254/internal-marker"
+        val settingsStore = MemorySettingsStore().apply {
+            setString(
+                "iconPacks.v1",
+                """{"packs":[{"id":"pack-legacy","sourceUrl":"$rawPackUrl","name":"Legacy","icons":[{"name":"loopback","remoteUrl":"$loopbackIconUrl"},{"name":"metadata","remoteUrl":"$linkLocalIconUrl"}]}]}""",
+            )
+        }
+        val requestedUrls = mutableListOf<String>()
+        val logger = RecordingLogger()
+        val client = HttpClient(
+            MockEngine { request ->
+                requestedUrls += request.url.toString()
+                respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+            },
+        )
+        try {
+            val repository = repository(settingsStore, MemoryFileSystem(), client, logger)
+            val result = repository.cacheIcons(
+                me.paxton.yanamix.domain.icon.IconPackId("pack-legacy"),
+                listOf(loopbackIconUrl, linkLocalIconUrl),
+            )
+            val failure = assertIs<DomainResult.Failure>(result)
+            val error = assertIs<DomainError.Validation>(failure.error)
+            assertIs<DomainErrorCode.IconPackInvalidIconUrl>(error.code)
+            assertTrue(requestedUrls.isEmpty(), "Expected no HTTP requests for persisted unsafe icon URLs, got: $requestedUrls")
+            logger.assertPrivate(loopbackIconUrl, linkLocalIconUrl)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun importRejectsHostResolvingToPrivateLoopbackOrLinkLocalIpWithoutIssuingRequest() = runTest {
+        val blockedResolvedIps = listOf(
+            byteArrayOf(127, 0, 0, 1),
+            byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte()),
+            byteArrayOf(10, 0, 0, 1),
+            byteArrayOf(172.toByte(), 16, 0, 1),
+            byteArrayOf(192.toByte(), 168.toByte(), 1, 1),
+            ByteArray(16).apply { this[15] = 1 }, // ::1
+            ByteArray(16).apply { this[0] = 0xFE.toByte(); this[1] = 0x80.toByte(); this[15] = 1 }, // fe80::1
+            ByteArray(16).apply { this[0] = 0xFC.toByte(); this[15] = 1 }, // fc00::1
+        )
+        blockedResolvedIps.forEach { resolvedIp ->
+            val requestedUrls = mutableListOf<String>()
+            val client = HttpClient(
+                MockEngine { request ->
+                    requestedUrls += request.url.toString()
+                    respond(packJson(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                },
+            )
+            try {
+                val repository = repository(
+                    settingsStore = MemorySettingsStore(),
+                    fileSystem = MemoryFileSystem(),
+                    httpClient = client,
+                    resolveHostAddresses = { listOf(resolvedIp) },
+                )
+                val result = repository.importOrUpdate("https://rebind.example.test/pack.json")
+                val failure = assertIs<DomainResult.Failure>(result)
+                val error = assertIs<DomainError.Validation>(failure.error)
+                assertEquals(DomainErrorCode.IconPackInvalidSourceUrl, error.code)
+                assertTrue(requestedUrls.isEmpty(), "Expected no HTTP request when DNS resolves to non-public IP")
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun redirectsToInternalTargetsAreBlockedBeforeRequestingTarget() = runTest {
+        val internalManifestTarget = "http://127.0.0.1:18080/internal-pack.json"
+        val internalIconTarget = "http://169.254.169.254/latest/meta-data/"
+        val requestedUrls = mutableListOf<String>()
+        val logger = RecordingLogger()
+        val client = HttpClient(
+            MockEngine { request ->
+                val url = request.url.toString()
+                requestedUrls += url
+                when (url) {
+                    packAUrl -> respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, internalManifestTarget),
+                    )
+                    rawPackUrl -> respond(
+                        content = packJson("first" to firstIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(
+                        content = "",
+                        status = HttpStatusCode.TemporaryRedirect,
+                        headers = headersOf(HttpHeaders.Location, internalIconTarget),
+                    )
+                    else -> error("Blocked redirect target should never be requested: $url")
+                }
+            },
+        )
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+
+            val manifestResult = repository.importOrUpdate(packAUrl)
+            val manifestError = assertIs<DomainError.Validation>(assertIs<DomainResult.Failure>(manifestResult).error)
+            assertEquals(DomainErrorCode.IconPackInvalidSourceUrl, manifestError.code)
+
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val iconResult = repository.cacheIcons(pack.id, listOf(firstIconUrl))
+            val iconError = assertIs<DomainError.Validation>(assertIs<DomainResult.Failure>(iconResult).error)
+            assertIs<DomainErrorCode.IconPackInvalidIconUrl>(iconError.code)
+
+            assertFalse(internalManifestTarget in requestedUrls)
+            assertFalse(internalIconTarget in requestedUrls)
+            logger.assertPrivate(internalManifestTarget, internalIconTarget)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun publicRedirectSucceedsAndExcessiveRedirectHopsFail() = runTest {
+        val redirectedIconUrl = "https://cdn.example.test/redirected.png"
+        val expectedBytes = byteArrayOf(7, 8, 9)
+        val client = HttpClient(
+            MockEngine { request ->
+                val url = request.url.toString()
+                when {
+                    url == rawPackUrl -> respond(
+                        content = packJson("first" to firstIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    url == firstIconUrl -> respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, redirectedIconUrl),
+                    )
+                    url == redirectedIconUrl -> respond(
+                        content = expectedBytes,
+                        headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                    )
+                    url.startsWith("https://cdn.example.test/loop/") -> respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, "https://cdn.example.test/loop/next"),
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(MemorySettingsStore(), fileSystem, client)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val cached = assertSuccess<IconPack>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            assertContentEquals(expectedBytes, fileSystem.readBytes(FileRef(cached.icons.single().localFilePath)))
+
+            val loopResult = repository.importOrUpdate("https://cdn.example.test/loop/start")
+            val loopError = assertIs<DomainError.ExternalFailure>(assertIs<DomainResult.Failure>(loopResult).error)
+            assertIs<DomainErrorCode.IconPackRequestFailed>(loopError.code)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun importAllowsManifestWithMoreThanFiveHundredValidIconsWithinByteLimit() = runTest {
+        val largeIconCount = 501
+        val icons = (1..largeIconCount).map { idx ->
+            "icon-$idx" to "https://cdn.example.test/icon-$idx.png"
+        }
+        val manifestJson = packJson(*icons.toTypedArray())
+        assertTrue(
+            manifestJson.encodeToByteArray().size.toLong() < RealIconPackRepository.MAX_MANIFEST_BYTES,
+            "Test manifest should remain well below MAX_MANIFEST_BYTES",
+        )
+        val targetIconUrl = icons.last().second
+        val requestedUrls = mutableListOf<String>()
+        val client = iconPackHttpClient(
+            packJson = { manifestJson },
+            imageBytes = mapOf(targetIconUrl to byteArrayOf(7, 8, 9)),
+            requests = requestedUrls,
+        )
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client)
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(largeIconCount, imported.icons.size)
+            assertEquals(listOf(rawPackUrl), requestedUrls)
+
+            val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(targetIconUrl)))
+            assertEquals(largeIconCount, cached.icons.size)
+            assertEquals(1, cached.icons.count { it.localFilePath.isNotBlank() })
+            assertTrue(cached.icons.last().localFilePath.isNotBlank())
+            assertEquals(listOf(rawPackUrl, targetIconUrl), requestedUrls)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun importRejectsOversizedManifestByContentLengthAndByStream() = runTest {
+        val oversizedBytes = ByteArray(RealIconPackRepository.MAX_MANIFEST_BYTES.toInt() + 1) { 'a'.code.toByte() }
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    packAUrl -> respond(
+                        content = byteArrayOf(),
+                        headers = headersOf(
+                            HttpHeaders.ContentType to listOf("application/json"),
+                            HttpHeaders.ContentLength to listOf((RealIconPackRepository.MAX_MANIFEST_BYTES + 1).toString()),
+                        ),
+                    )
+                    packBUrl -> respond(
+                        content = ByteReadChannel(oversizedBytes),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client)
+
+            val byHeader = assertIs<DomainError.ExternalFailure>(
+                assertIs<DomainResult.Failure>(repository.importOrUpdate(packAUrl)).error,
+            )
+            assertEquals(DomainErrorCode.IconPackPayloadTooLarge(RealIconPackRepository.MAX_MANIFEST_BYTES), byHeader.code)
+
+            val byStream = assertIs<DomainError.ExternalFailure>(
+                assertIs<DomainResult.Failure>(repository.importOrUpdate(packBUrl)).error,
+            )
+            assertEquals(DomainErrorCode.IconPackPayloadTooLarge(RealIconPackRepository.MAX_MANIFEST_BYTES), byStream.code)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun cacheIconsRejectsOversizedIconByContentLengthAndByStream() = runTest {
+        val oversizedIconBytes = ByteArray(RealIconPackRepository.MAX_ICON_BYTES.toInt() + 1) { 1 }
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson("header-too-big" to firstIconUrl, "stream-too-big" to secondIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(
+                        content = byteArrayOf(),
+                        headers = headersOf(
+                            HttpHeaders.ContentType to listOf("image/png"),
+                            HttpHeaders.ContentLength to listOf((RealIconPackRepository.MAX_ICON_BYTES + 1).toString()),
+                        ),
+                    )
+                    secondIconUrl -> respond(
+                        content = ByteReadChannel(oversizedIconBytes),
+                        headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(MemorySettingsStore(), fileSystem, client)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val byHeader = assertIs<DomainError.ExternalFailure>(
+                assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl))).error,
+            )
+            assertEquals(DomainErrorCode.IconPackPayloadTooLarge(RealIconPackRepository.MAX_ICON_BYTES), byHeader.code)
+
+            val byStream = assertIs<DomainError.ExternalFailure>(
+                assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(secondIconUrl))).error,
+            )
+            assertEquals(DomainErrorCode.IconPackPayloadTooLarge(RealIconPackRepository.MAX_ICON_BYTES), byStream.code)
+            assertTrue(fileSystem.filePaths().isEmpty())
+        } finally {
+            client.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
@@ -2693,6 +3070,7 @@ class RealIconPackRepositoryTest {
         logger: AppLogger? = null,
         serverRepository: ServerRepository = FakeServerRepository(),
         maxConcurrentDownloads: Int = RealIconPackRepository.DEFAULT_MAX_CONCURRENT_DOWNLOADS,
+        resolveHostAddresses: suspend (String) -> List<ByteArray> = { emptyList() },
     ): RealIconPackRepository = RealIconPackRepository(
         settingsStore = settingsStore,
         fileSystem = fileSystem,
@@ -2700,6 +3078,7 @@ class RealIconPackRepositoryTest {
         httpClient = httpClient,
         logger = logger,
         maxConcurrentDownloads = maxConcurrentDownloads,
+        resolveHostAddresses = resolveHostAddresses,
     )
 
     private fun iconPackHttpClient(

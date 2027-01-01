@@ -3,9 +3,11 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -66,20 +68,26 @@ internal class AndroidMediampMediaPlayer(
     override val capabilities: PlayerCapabilities,
     onEventOverload: ((SubscriberOverloadSignal) -> Unit)? = null,
 ) : MediaPlayer, PlayerSessionSnapshotSupport {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(context.applicationContext, scope.coroutineContext)
-    private val native get() = delegate.impl
-    private val tracks = AndroidMediampTracks(delegate)
-    private val commandMutex = Mutex()
     private val epoch = AndroidMediampMediaPlayerEpoch()
-    private val mutableState = MutableStateFlow(PlayerState.Idle)
-    override val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
     // Non-blocking, session-isolated event hub: coalesces high-frequency PositionChanged and
     // BufferingChanged snapshots between critical events while reliably delivering every critical
     // event in causal order without blocking commandMutex or growing an unbounded tick backlog.
     private val eventDispatcher = AndroidMediampEventDispatcher(onOverload = onEventOverload)
     override val events: Flow<PlayerEvent> = eventDispatcher.events
+
+    private val scopeExceptionHandler = createAndroidMediampExceptionHandler(
+        eventDispatcher = eventDispatcher,
+        currentSessionEpoch = { epoch.current },
+        isReleased = { epoch.released },
+    )
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
+    internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(context.applicationContext, scope.coroutineContext)
+    private val native get() = delegate.impl
+    private val tracks = AndroidMediampTracks(delegate)
+    private val commandMutex = Mutex()
+    private val mutableState = MutableStateFlow(PlayerState.Idle)
+    override val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
     override fun currentSessionSnapshot(): PlayerSessionSnapshot =
         eventDispatcher.currentSessionSnapshot()
@@ -555,6 +563,44 @@ internal class AndroidMediampMediaPlayer(
                 if (fatal) fail(failure) else PlayerResult.Failure(failure)
             }
         }
+    }
+}
+
+private const val ANDROID_MEDIAMP_LOG_TAG = "YanamixMediamp"
+
+private fun logAndroidMediampBackgroundError(message: String, cause: Throwable) {
+    try {
+        Log.e(ANDROID_MEDIAMP_LOG_TAG, message, cause)
+    } catch (_: RuntimeException) {
+        // Host JVM unit tests without Robolectric stub android.util.Log with RuntimeException.
+        System.err.println("[Yanamix mediamp][error] $message")
+    }
+}
+
+/**
+ * Pure coroutine exception handler factory for [AndroidMediampMediaPlayer.scope].
+ * Logs uncaught non-cancellation exceptions and publishes [PlayerEvent.ErrorOccurred] non-blockingly
+ * through [eventDispatcher] without acquiring `commandMutex` or blocking `release()`.
+ */
+internal fun createAndroidMediampExceptionHandler(
+    eventDispatcher: AndroidMediampEventDispatcher,
+    currentSessionEpoch: () -> Long?,
+    isReleased: () -> Boolean,
+    logError: (message: String, cause: Throwable) -> Unit = ::logAndroidMediampBackgroundError,
+): CoroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+    if (throwable is CancellationException) return@CoroutineExceptionHandler
+    val causeSummary = throwable.message ?: throwable::class.qualifiedName
+    logError("Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary", throwable)
+    if (isReleased()) return@CoroutineExceptionHandler
+    val errorEvent = PlayerEvent.ErrorOccurred(
+        PlayerError.BackendFailure(
+            message = "Android MediaMP background coroutine failed.",
+            cause = causeSummary,
+        ),
+    )
+    val activeEpoch = currentSessionEpoch()
+    if (activeEpoch == null || !eventDispatcher.emitForSession(activeEpoch, errorEvent)) {
+        eventDispatcher.emitLifecycle(errorEvent)
     }
 }
 

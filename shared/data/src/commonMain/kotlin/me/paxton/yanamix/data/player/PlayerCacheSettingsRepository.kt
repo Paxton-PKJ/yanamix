@@ -47,7 +47,9 @@ class RealPlayerCacheSettingsRepository(
             ?: options.defaults.tempFileLimit,
     )
 
-    override suspend fun getConfig(): PlayerCacheConfig = readConfig()
+    override suspend fun getConfig(): PlayerCacheConfig = writes.withLock {
+        readConfig()
+    }
 
     override suspend fun setConfig(config: PlayerCacheConfig) = writes.withLock {
         writeConfig(config)

@@ -389,6 +389,7 @@ class RealServerRepository(
                     // ── 最小不可取消区（同 currentUser）──：登录结果已持久化，钩子是恢复本地一致性的
                     // 必要后续；区间内没有网络请求、也没有整个登录流程。
                     runNonCancellableLocalTransaction {
+                        invalidateInFlightCache(serverId)
                         onSessionIdentityChanged(serverId)
                         onSessionUpdated(serverId)
                     }

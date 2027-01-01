@@ -4,12 +4,12 @@ on:
   workflow_call:
     inputs:
       allow_pr_shortcuts:
-        description: Allow draft previews and allowlisted prose-only checks on pull_request events
+        description: Select preflight, allowlisted documentation or requested full checks for PRs
         type: boolean
         default: false
     outputs:
       mode:
-        description: Verification scope selected for this event (full, docs or draft)
+        description: Verification scope selected for this event (full, docs, preview or draft)
         value: ${{ jobs.plan.outputs.mode }}
 
 # Callers, including release.yml, must grant these read permissions. No secrets
@@ -27,6 +27,7 @@ jobs:
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
       reason: ${{ steps.scope.outputs.reason }}
+      package_required: ${{ steps.scope.outputs.package_required }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -154,6 +155,19 @@ jobs:
             datasource/**/build/test-results/**/TEST-*.xml
           if-no-files-found: error
 
+  # Run on the same PR merge commit as regression. No signing or distribution.
+  package:
+    needs: plan
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'ci:full' && !github.event.pull_request.draft &&
+      needs.plan.outputs.mode == 'full' && needs.plan.outputs.package_required == 'true'
+    uses: ./.github/workflows/_package.yml
+    with:
+      target: all
+      variant: release
+      official: false
+
   comparison:
     name: Aggregate reports and compare trusted dev baseline
     # Compare failures, but don't start another Windows runner for a cancelled PR.
@@ -198,9 +212,9 @@ jobs:
           if-no-files-found: error
 
   complete:
-    name: Required verification results
+    name: Validate selected checks
     if: always()
-    needs: [plan, regression, comparison]
+    needs: [plan, regression, comparison, package]
     runs-on: windows-2025
     permissions: {}
     steps:
@@ -211,15 +225,24 @@ jobs:
           PR_SHORTCUTS: ${{ inputs.allow_pr_shortcuts && github.event_name == 'pull_request' }}
           REGRESSION_RESULT: ${{ needs.regression.result }}
           COMPARISON_RESULT: ${{ needs.comparison.result }}
+          PACKAGE_REQUIRED: ${{ needs.plan.outputs.package_required }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
         run: |
           if ($env:PLAN_RESULT -ne 'success') { throw 'CI helper tests or scope selection did not succeed' }
-          if ($env:MODE -cin 'draft', 'docs') {
+          if ($env:PACKAGE_REQUIRED -ceq 'true') {
+            if ($env:MODE -cne 'full' -or $env:PACKAGE_RESULT -ne 'success') {
+              throw "Required packaging checks did not succeed: $env:PACKAGE_RESULT"
+            }
+          } elseif ($env:PACKAGE_REQUIRED -cne 'false' -or $env:PACKAGE_RESULT -ne 'skipped') {
+            throw 'Missing package selection or unexpected package result'
+          }
+          if ($env:MODE -cin 'draft', 'preview', 'docs') {
             if ($env:PR_SHORTCUTS -ne 'true') { throw 'Caller requires full verification' }
             if ($env:REGRESSION_RESULT -ne 'skipped' -or $env:COMPARISON_RESULT -ne 'skipped') {
               throw "Unexpected job results for $env:MODE"
             }
-            if ($env:MODE -ceq 'draft') {
-              'Draft preview only. Gradle regression has not run. Mark ready for review to trigger verification.' >> $env:GITHUB_STEP_SUMMARY
+            if ($env:MODE -cne 'docs') {
+              'Preflight only. Add ci:full to the ready PR to run regression. Reapply it after any new push.' >> $env:GITHUB_STEP_SUMMARY
             } else {
               'Prose-only PR: CI helper tests passed; Gradle regression was explicitly skipped by the conservative whitelist.' >> $env:GITHUB_STEP_SUMMARY
             }
