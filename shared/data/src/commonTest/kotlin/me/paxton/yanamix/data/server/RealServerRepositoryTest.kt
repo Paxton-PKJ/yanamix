@@ -2452,6 +2452,71 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun loginInvalidatesInFlightCacheOnSameAccountAndCrossAccountBeforeSessionHooks() = runTest {
+        val serverId = ServerId("s1")
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val events = mutableListOf<String>()
+        var nextUserId = "u"
+        var nextToken = "token-same-account-2"
+        var authFailure: DatasourceError? = null
+        val datasource = object : MediaDatasource by FakeAuthDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                authFailure?.let { return DatasourceResult.Failure(it) }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-$nextToken",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(nextUserId), "User $nextUserId"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = nextToken,
+                    ),
+                )
+            }
+        }
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateInFlightCache = { events += "invalidateInFlight:${it.value}" },
+            onSessionIdentityChanged = { events += "identityChanged:${it.value}" },
+            onSessionUpdated = { events += "sessionUpdated:${it.value}" },
+        )
+
+        // 1. Same-account re-login on existing serverId.
+        assertIs<DomainResult.Success<*>>(
+            repository.login(ServerLoginRequest(serverUrl = "https://one.test", username = "u", password = "pw")),
+        )
+        assertEquals(
+            listOf("invalidateInFlight:s1", "identityChanged:s1", "sessionUpdated:s1"),
+            events,
+            "Same-account re-login must invalidate in-flight cache before firing session hooks",
+        )
+
+        // 2. Cross-account login on the same serverId.
+        events.clear()
+        nextUserId = "u2"
+        nextToken = "token-cross-account-3"
+        assertIs<DomainResult.Success<*>>(
+            repository.login(ServerLoginRequest(serverUrl = "https://one.test", username = "u2", password = "pw")),
+        )
+        assertEquals(
+            listOf("invalidateInFlight:s1", "identityChanged:s1", "sessionUpdated:s1"),
+            events,
+            "Cross-account login must invalidate in-flight cache before firing session hooks",
+        )
+
+        // 3. Failed login must not invalidate in-flight cache or fire hooks.
+        events.clear()
+        authFailure = DatasourceError.AuthenticationFailed("bad credentials")
+        assertIs<DomainResult.Failure>(
+            repository.login(ServerLoginRequest(serverUrl = "https://one.test", username = "u2", password = "wrong")),
+        )
+        assertTrue(events.isEmpty(), "Failed login must not invalidate in-flight cache: $events")
+    }
+
+    @Test
     fun successfulLogoutAndDeleteFireOnSessionIdentityChangedOnceOutsideStorageLock() = runTest {
         val serverId = ServerId("s1")
         val settingsStore = seededServerStore()

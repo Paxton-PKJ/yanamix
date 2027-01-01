@@ -3,6 +3,7 @@ package me.paxton.yanamix.ui.foundation.component
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -73,6 +74,15 @@ class MediaPlaybackFilterTest {
         assertTrue(unwatched.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched)))
         assertFalse(watched.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched)))
         assertTrue(watched.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Watched)))
+    }
+
+    @Test
+    fun defaultFilterReturnsSameListInstanceWithoutReallocation() {
+        val items = listOf(noRecord, unwatched, inProgress, watched)
+
+        val result = items.applyMediaItemFilter(MediaItemFilterState())
+
+        assertSame(items, result)
     }
 
     private fun List<MediaItem>.filterBy(playback: MediaPlaybackFilter): List<MediaItem> =

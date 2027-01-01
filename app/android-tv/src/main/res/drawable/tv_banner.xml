@@ -1,8 +1,84 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#1C1B1F" />
-    <size
-        android:width="320dp"
-        android:height="180dp" />
-</shape>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Dark brand background with subtle gradient -->
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="320"
+                android:endY="180"
+                android:type="linear">
+                <item
+                    android:color="#FF0D0F13"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF151C2B"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle top-right ambient accent arc -->
+    <path
+        android:fillColor="#1A7C9FF5"
+        android:pathData="M210,0 L320,0 L320,108 Q252,72 210,0 Z" />
+
+    <!-- Rounded launcher emblem badge -->
+    <path
+        android:fillColor="#FF1E3A6E"
+        android:strokeColor="#FF7C9FF5"
+        android:strokeWidth="1.5"
+        android:pathData="M56,58 L112,58 Q120,58 120,66 L120,114 Q120,122 112,122 L56,122 Q48,122 48,114 L48,66 Q48,58 56,58 Z" />
+
+    <!-- Stylized Yanamix 'Y' emblem -->
+    <path
+        android:fillColor="#FFD6E2FF"
+        android:pathData="M65,72 L74.5,72 L84,87.5 L93.5,72 L103,72 L88.5,95 L88.5,110 L79.5,110 L79.5,95 Z" />
+    <!-- Play accent chevron -->
+    <path
+        android:fillColor="#FF7C9FF5"
+        android:pathData="M95,94 L106,100.5 L95,107 Z" />
+
+    <!-- YANAMIX wordmark -->
+    <!-- Y -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:pathData="M138,74 L142.5,74 L147,84.5 L151.5,74 L156,74 L149,89 L149,102 L145,102 L145,89 Z" />
+    <!-- A -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:fillType="evenOdd"
+        android:pathData="M167,74 L171,74 L178,102 L173.8,102 L172,94.5 L166,94.5 L164.2,102 L160,102 Z M169,80.5 L166.8,91 L171.2,91 Z" />
+    <!-- N -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:pathData="M183,74 L187,74 L195,93.5 L195,74 L199,74 L199,102 L195,102 L187,82.5 L187,102 L183,102 Z" />
+    <!-- A -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:fillType="evenOdd"
+        android:pathData="M211,74 L215,74 L222,102 L217.8,102 L216,94.5 L210,94.5 L208.2,102 L204,102 Z M213,80.5 L210.8,91 L215.2,91 Z" />
+    <!-- M -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:pathData="M227,74 L231.5,74 L238,91 L244.5,74 L249,74 L249,102 L245,102 L245,82.5 L239.5,96.5 L236.5,96.5 L231,82.5 L231,102 L227,102 Z" />
+    <!-- I -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:pathData="M254,74 L258,74 L258,102 L254,102 Z" />
+    <!-- X -->
+    <path
+        android:fillColor="#FFE2E2E6"
+        android:pathData="M263,74 L267.5,74 L271.5,84.5 L275.5,74 L280,74 L273.8,88 L280,102 L275.5,102 L271.5,91.5 L267.5,102 L263,102 L269.2,88 Z" />
+
+    <!-- Primary accent bar under wordmark -->
+    <path
+        android:fillColor="#FF7C9FF5"
+        android:pathData="M138,110 L186,110 L186,113 L138,113 Z" />
+</vector>

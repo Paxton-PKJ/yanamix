@@ -16,6 +16,8 @@
 
 ## 版本、制品与许可
 
+2027-01-01 的 [Windows x64 Nightly 专项审查第 5 节](../work/fe4e281a-de2c-40cd-af3f-d8e7bebc07f4-windows-nightly-review/record.md)补充了 [MediaMP 逐制品许可声明](https://github.com/open-ani/mediamp/blob/v0.5.1/README.md#license)、DLL 来源、独立源码附件和动态替换测试，更新了下方旧分发审查的缺件状态。每次 Windows Nightly 须按实际依赖清单获得分发批准，其他渠道不继承。
+
 - 声明及本次解析版本为Maven Central `org.openani.mediamp:*:0.5.1`，由catalog管理；backend的desktopMain依赖api/mpv，desktop app装配Windows x64 runtimeOnly，不使用聚合/Linux runtime。CMP1.12.0、Skiko0.150.1、AGP9.1.1、compileSdk37、Gradle9.3.1已在本分支构建；外部源码checkout不作为clone运行依赖。
 - 0.2→0.3为状态模型和runtime能力破坏性升级，不以deprecated API仍能编译证明语义兼容。升级必须核已发布制品及对应上游normative playback-state，明确状态、事件、线程与能力差异。
 - 0.5.1 api/mpv/native-loader的POM声明Apache-2.0，Windows x64 runtime声明Apache-2.0 + LGPL-2.1-or-later；0.3/0.4的GPL声明只属旧制品。经典mpv是另一来源。实际包JAR/DLL与两套FFmpeg许可函数已核，完整许可/版权、精确源码与替换材料仍缺件，见[分发审查（归档索引）](../history/archive.md#source-ee6e8bba90910080234e7d673eb90dae7116780d)；不能据POM或文件名宣布整个包通过分发验收。

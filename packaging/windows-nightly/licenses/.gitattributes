@@ -1,0 +1,5 @@
+*.txt -text
+*.tsv text eol=lf
+*.pdf binary
+*.json text eol=lf
+*.sha256 text eol=lf

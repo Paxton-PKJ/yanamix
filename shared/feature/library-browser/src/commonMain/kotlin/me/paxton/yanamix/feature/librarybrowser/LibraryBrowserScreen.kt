@@ -214,6 +214,12 @@ private fun LibraryBrowserBody(
     val bottomInset = contentPadding.calculateBottomPadding()
     val showToolbar = content.selectedTab == LibraryBrowserTab.All ||
         content.selectedTab == LibraryBrowserTab.Favorites
+    val filteredAll = remember(content.allItems, content.filter) {
+        content.allItems.orEmpty().applyBrowserFilter(content.filter)
+    }
+    val filteredFavorites = remember(content.favorites, content.filter) {
+        content.favorites.orEmpty().applyBrowserFilter(content.filter)
+    }
 
     Column(
         modifier = Modifier
@@ -240,9 +246,18 @@ private fun LibraryBrowserBody(
                 LibraryBrowserTab.Folders,
                 -> emptyList()
             }
-            val filtered = sourceItems.applyBrowserFilter(content.filter)
+            val resultCount = when (content.selectedTab) {
+                LibraryBrowserTab.All -> filteredAll.size
+                LibraryBrowserTab.Favorites -> filteredFavorites.size
+                LibraryBrowserTab.ContinueWatching,
+                LibraryBrowserTab.Genres,
+                LibraryBrowserTab.Tags,
+                LibraryBrowserTab.BoxSets,
+                LibraryBrowserTab.Folders,
+                -> 0
+            }
             LibraryBrowserToolbar(
-                resultCount = filtered.size,
+                resultCount = resultCount,
                 strings = strings,
                 filter = content.filter,
                 displayStyle = content.displayStyle,
@@ -275,7 +290,7 @@ private fun LibraryBrowserBody(
             }
             when (selectedTab) {
                 LibraryBrowserTab.All -> StyledMediaItems(
-                    items = content.allItems.orEmpty().applyBrowserFilter(content.filter),
+                    items = filteredAll,
                     displayStyle = content.displayStyle,
                     emptyMessage = strings.emptyAll,
                     bottomInset = bottomInset,
@@ -288,7 +303,7 @@ private fun LibraryBrowserBody(
                     onWatchHistoryClick = onWatchHistoryClick,
                 )
                 LibraryBrowserTab.Favorites -> StyledMediaItems(
-                    items = content.favorites.orEmpty().applyBrowserFilter(content.filter),
+                    items = filteredFavorites,
                     displayStyle = content.displayStyle,
                     emptyMessage = strings.emptyFavorites,
                     bottomInset = bottomInset,
@@ -459,10 +474,11 @@ private fun LibraryBrowserToolbar(
     }
     // 筛选 / 样式弹窗：直接复用 foundation 中与收藏页同构的 sheet 组件。
     if (filterOpen) {
+        val filterOptions = remember(sourceItems) { sourceItems.toMediaItemFilterOptions() }
         YanamixModalSheet(onDismissRequest = { filterOpen = false }) {
             MediaItemFilterSheet(
                 filter = filter,
-                options = sourceItems.toMediaItemFilterOptions(),
+                options = filterOptions,
                 onApply = onFilterChange,
                 onConfirm = { filterOpen = false },
                 showPlaybackFilter = showPlaybackFilter,
@@ -759,7 +775,7 @@ private fun MediaListContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
-    val filtered = items.applyBrowserFilter(filter)
+    val filtered = remember(items, filter) { items.applyBrowserFilter(filter) }
     Column(
         modifier = Modifier
             .fillMaxSize()

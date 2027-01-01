@@ -3,28 +3,41 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.ui.adaptive.LocalIsTv
 import org.junit.Rule
 import org.junit.Test
 
@@ -127,8 +140,122 @@ class YanamixNavigationScaffoldDesktopTest {
         assertPanel(56)
     }
 
+    @Test
+    fun tvSideNavigationAppliesOverscanInsetsAndFullscreenStaysEdgeToEdge() {
+        val showNavigation = mutableStateOf(true)
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsTv provides true) {
+                    Surface(Modifier.size(width = 960.dp, height = 540.dp)) {
+                        YanamixNavigationScaffold(
+                            layout = YanamixNavigationLayout.Side,
+                            items = emptyList(),
+                            compactItems = emptyList(),
+                            onItemSelected = {},
+                            showNavigation = showNavigation.value,
+                            contentTopInset = 0.dp,
+                        ) { _ ->
+                            Box(Modifier.fillMaxSize().testTag(FullscreenContentTag))
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val browseBounds = composeRule.onNodeWithTag(FullscreenContentTag).getUnclippedBoundsInRoot()
+        assertEquals(TvOverscanVerticalPadding, browseBounds.top)
+        assertEquals(540.dp - TvOverscanVerticalPadding, browseBounds.bottom)
+        assertEquals(960.dp - TvOverscanHorizontalPadding, browseBounds.right)
+
+        composeRule.runOnIdle { showNavigation.value = false }
+        composeRule.waitForIdle()
+
+        val fullscreenBounds = composeRule.onNodeWithTag(FullscreenContentTag).getUnclippedBoundsInRoot()
+        assertEquals(0.dp, fullscreenBounds.left)
+        assertEquals(0.dp, fullscreenBounds.top)
+        assertEquals(960.dp, fullscreenBounds.right)
+        assertEquals(540.dp, fullscreenBounds.bottom)
+    }
+
+    @Test
+    fun dpadTraversalBetweenSideNavigationAndContentRestoresPreviousFocus() {
+        lateinit var focusManager: FocusManager
+        val navItems = listOf(
+            YanamixNavigationItem(
+                id = "home",
+                label = "Home",
+                icon = Icons.Filled.Home,
+                selected = true,
+            ),
+            YanamixNavigationItem(
+                id = "settings",
+                label = "Settings",
+                icon = Icons.Filled.Settings,
+                selected = false,
+            ),
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsTv provides true) {
+                    focusManager = LocalFocusManager.current
+                    Surface(Modifier.size(width = 960.dp, height = 540.dp)) {
+                        YanamixNavigationScaffold(
+                            layout = YanamixNavigationLayout.Side,
+                            items = navItems,
+                            compactItems = navItems,
+                            onItemSelected = {},
+                            showNavigation = true,
+                        ) { _ ->
+                            Column(Modifier.fillMaxSize()) {
+                                Button(
+                                    onClick = {},
+                                    modifier = Modifier.testTag(ContentFirstItemTag),
+                                ) {
+                                    Text("Card 1")
+                                }
+                                Button(
+                                    onClick = {},
+                                    modifier = Modifier.testTag(ContentSecondItemTag),
+                                ) {
+                                    Text("Card 2")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Focus second sidebar item ("Settings"), then move right into content pane.
+        composeRule.onNodeWithContentDescription("Settings").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Settings").assertIsFocused()
+
+        composeRule.runOnIdle { assertTrue(focusManager.moveFocus(FocusDirection.Right)) }
+        composeRule.waitForIdle()
+
+        // Move to second content item ("Card 2").
+        composeRule.onNodeWithTag(ContentSecondItemTag).requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ContentSecondItemTag).assertIsFocused()
+
+        // Move left back to SideNavigation -> must restore focus to "Settings".
+        composeRule.runOnIdle { assertTrue(focusManager.moveFocus(FocusDirection.Left)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Settings").assertIsFocused()
+
+        // Move right back to content pane -> must restore focus to "Card 2".
+        composeRule.runOnIdle { assertTrue(focusManager.moveFocus(FocusDirection.Right)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ContentSecondItemTag).assertIsFocused()
+    }
+
     private companion object {
         const val FullscreenContentTag = "navigation-scaffold-fullscreen-content"
         const val FullscreenInnerTag = "navigation-scaffold-fullscreen-inner"
+        const val ContentFirstItemTag = "navigation-scaffold-content-first"
+        const val ContentSecondItemTag = "navigation-scaffold-content-second"
     }
 }
