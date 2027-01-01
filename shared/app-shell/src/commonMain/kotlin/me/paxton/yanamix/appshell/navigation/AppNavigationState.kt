@@ -147,7 +147,12 @@ class AppNavigationState(
                 SupervisorJob(holderScope.coroutineContext[Job]) +
                 pageScopeContextElement(key.route::class.simpleName),
         )
-        val created = factory(scope)
+        val created = try {
+            factory(scope)
+        } catch (failure: Throwable) {
+            scope.cancel()
+            throw failure
+        }
         entryHolders[key] = EntryHolder(created, scope)
         return created
     }

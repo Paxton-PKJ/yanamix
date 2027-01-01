@@ -41,6 +41,7 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
@@ -51,6 +52,10 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -81,6 +86,10 @@ class PlayerRouteErrorRecoveryTest {
     private val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit_action)
     private val unlockLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_unlock)
     private val creationFallbackLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_creation_failed)
+    private val dismissNoticeLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_notice_dismiss)
+    private val reportingFailedLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_reporting_failed)
+    private val reportingNetworkFailedLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_reporting_network_failed)
+    private val reportingAuthFailedLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_reporting_auth_failed)
 
     @Test
     fun midPlaybackErrorShowsRetryAndExitAndRetryReloadsEpisode() = runComposeUiTest {
@@ -320,6 +329,8 @@ class PlayerRouteErrorRecoveryTest {
         onNodeWithText("ep1 report failed").assertDoesNotExist()
         onNodeWithText("ep1 buffered fatal error").assertDoesNotExist()
         onNodeWithText(retryLabel).assertDoesNotExist()
+        onNodeWithText(reportingFailedLabel).assertDoesNotExist()
+        onNodeWithContentDescription(dismissNoticeLabel).assertDoesNotExist()
         assertEquals(PlayerState.Playing, f.player.state.value)
         assertEquals(2, f.useCase.prepareCalls)
     }
@@ -997,6 +1008,8 @@ class PlayerRouteErrorRecoveryTest {
             waitForIdle()
             onNodeWithText("ep1 report failed").assertDoesNotExist()
             onNodeWithText(retryLabel).assertDoesNotExist()
+            onNodeWithText(reportingFailedLabel).assertDoesNotExist()
+            onNodeWithContentDescription(dismissNoticeLabel).assertDoesNotExist()
             assertTrue(f.episodeSwitchTargets.isEmpty())
             assertEquals(ref("ep1"), f.currentRef)
         }
@@ -1041,6 +1054,8 @@ class PlayerRouteErrorRecoveryTest {
             waitForIdle()
             onNodeWithText("old source progress failed").assertDoesNotExist()
             onNodeWithText(retryLabel).assertDoesNotExist()
+            onNodeWithText(reportingFailedLabel).assertDoesNotExist()
+            onNodeWithContentDescription(dismissNoticeLabel).assertDoesNotExist()
 
             // 4) B 的后续合法进度及自身自然完成仍完整有效并续播至 ep2。
             f.player.injectBufferedEvent(
@@ -1159,6 +1174,8 @@ class PlayerRouteErrorRecoveryTest {
             waitForIdle()
             onNodeWithText("dual-null old source failed").assertDoesNotExist()
             onNodeWithText(retryLabel).assertDoesNotExist()
+            onNodeWithText(reportingFailedLabel).assertDoesNotExist()
+            onNodeWithContentDescription(dismissNoticeLabel).assertDoesNotExist()
 
             // 4) B 后续进度与自然完成照常生效。
             f.player.injectBufferedEvent(
@@ -1291,6 +1308,194 @@ class PlayerRouteErrorRecoveryTest {
         assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
     }
 
+    @Test
+    fun reportStartedNetworkFailureKeepsPlayerMountedShowsDismissibleNoticeLogsWarningAndContinuesOfflineReporting() =
+        runComposeUiTest {
+            val logger = RecordingAppLogger()
+            val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false, appLogger = logger)
+            f.useCase.startReportFailure = PlaybackError.NetworkFailure("SocketTimeoutException: raw host 10.0.0.1")
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // VideoPlayerUi stays mounted; fatal ErrorState is NOT rendered; raw exception details are stripped.
+            assertEquals(1, f.player.bindCount)
+            assertEquals(0, f.player.unbindCount, "reportStarted 失败不得卸载 VideoPlayerUi")
+            assertEquals(PlayerState.Playing, f.player.state.value)
+            onNodeWithText(retryLabel).assertDoesNotExist()
+            onNodeWithText("SocketTimeoutException: raw host 10.0.0.1").assertDoesNotExist()
+            onNodeWithText(reportingNetworkFailedLabel).assertExists()
+
+            // Structured warning logged through appLogger with Playback domain.
+            assertTrue(
+                logger.entries.any { entry ->
+                    entry.level == LogLevel.Warning &&
+                        entry.tag == "PlayerRoute" &&
+                        entry.context?.domain == LogDomain.Playback &&
+                        entry.message.contains("StateChanged(Playing)") &&
+                        entry.message.contains("NetworkFailure")
+                },
+                "应通过 appLogger 记录结构化 Warning 日志，实际=${logger.entries}",
+            )
+
+            // Offline progress and stop reporting continue normally after reportStarted fails.
+            val epoch = checkNotNull(f.player.currentSessionEpoch)
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(12.seconds, 30.seconds),
+                    sessionEpoch = epoch,
+                ),
+            )
+            waitUntil { f.useCase.progressReports.any { it.second == 12.seconds } }
+            runBlocking { f.player.stop() }
+            waitUntil { f.useCase.stoppedSessions.isNotEmpty() }
+            waitForIdle()
+
+            // Notice is dismissible by the user.
+            onNodeWithContentDescription(dismissNoticeLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+        }
+
+    @Test
+    fun reportProgressAndReportStoppedFailuresRouteToNoticeWithoutUnmountingPlayer() = runComposeUiTest {
+        val logger = RecordingAppLogger()
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false, appLogger = logger)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epoch = checkNotNull(f.player.currentSessionEpoch)
+
+        // 1) reportProgress failure -> auth notice, no raw details, player stays mounted.
+        f.useCase.nextProgressFailure = PlaybackError.AuthenticationExpired("raw token xyz")
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(9.seconds, 30.seconds),
+                sessionEpoch = epoch,
+            ),
+        )
+        waitForIdle()
+        assertEquals(0, f.player.unbindCount)
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        onNodeWithText("raw token xyz").assertDoesNotExist()
+        onNodeWithText(reportingAuthFailedLabel).assertExists()
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("PositionChanged") },
+            "进度上报失败应记 Warning 日志",
+        )
+
+        onNodeWithContentDescription(dismissNoticeLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText(reportingAuthFailedLabel).assertDoesNotExist()
+
+        // 2) reportStopped failure -> generic reporting notice, no raw details, player stays mounted.
+        f.useCase.stopReportFailure = PlaybackError.ResponseFailure("HTTP 500 internal stack")
+        runBlocking { f.player.stop() }
+        waitForIdle()
+        assertEquals(0, f.player.unbindCount)
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        onNodeWithText("HTTP 500 internal stack").assertDoesNotExist()
+        onNodeWithText(reportingFailedLabel).assertExists()
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("StateChanged(Stopped)") },
+            "停止上报失败应记 Warning 日志",
+        )
+    }
+
+    @Test
+    fun reportCompletedFailureInvalidatesAutoNextBlocksDuplicateCompletionAndKeepsPlayerMounted() = runComposeUiTest {
+        val logger = RecordingAppLogger()
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false, appLogger = logger)
+        f.useCase.failReportCompleted = true
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        f.player.completePlayback()
+        waitForIdle()
+
+        assertTrue(f.episodeSwitchTargets.isEmpty(), "完成上报失败不得自动续播")
+        assertEquals(0, f.player.unbindCount, "完成上报失败不得卸载 VideoPlayerUi")
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        onNodeWithText("ep1 report failed").assertDoesNotExist()
+        onNodeWithText(reportingFailedLabel).assertExists()
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("PlaybackCompleted") },
+            "完成上报失败应记 Warning 日志",
+        )
+
+        // Duplicate PlaybackCompleted after failed completion must still not advance.
+        f.player.completePlayback()
+        waitForIdle()
+        assertTrue(f.episodeSwitchTargets.isEmpty(), "重复完成事件不得绕过失败作废")
+        assertEquals(ref("ep1"), f.currentRef)
+    }
+
+    @Test
+    fun reportingNoticeIsSuppressedWhileLockedAndClearedOnEpisodeSwitchRetryAndExit() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        f.useCase.startReportFailure = PlaybackError.NetworkFailure("transient start drop")
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertExists()
+
+        // 1) Page lock hides reporting notice; unlocking reveals it.
+        f.lockState.lock()
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertExists()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+
+        f.lockState.unlock()
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertExists()
+
+        // 2) Switching episodes clears the reporting notice.
+        f.useCase.startReportFailure = null
+        f.currentRef = ref("ep2")
+        waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+
+        // 3) Retry clears any active reporting notice (and fatal error still shows ErrorState).
+        val ep2Epoch = checkNotNull(f.player.currentSessionEpoch)
+        f.useCase.nextProgressFailure = PlaybackError.NetworkFailure("ep2 progress drop")
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(8.seconds, 30.seconds),
+                sessionEpoch = ep2Epoch,
+            ),
+        )
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertExists()
+
+        f.player.triggerFatalError(PlayerError.PlaybackFailed("ep2 fatal"))
+        waitForIdle()
+        onNodeWithText("ep2 fatal").assertExists()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+
+        onNodeWithText(retryLabel).performClick()
+        waitUntil { f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+
+        // 4) Exiting clears the reporting notice.
+        val ep2RetryEpoch = checkNotNull(f.player.currentSessionEpoch)
+        f.useCase.nextProgressFailure = PlaybackError.NetworkFailure("ep2 exit drop")
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(10.seconds, 30.seconds),
+                sessionEpoch = ep2RetryEpoch,
+            ),
+        )
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertExists()
+
+        f.exiting = true
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+    }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun episodeMediaWithTwoSources(id: String): PlayerMedia = episodeMedia(id).copy(
@@ -1347,6 +1552,7 @@ class PlayerRouteErrorRecoveryTest {
         reloadOnSelectSource: Boolean = false,
         private val danmakuUseCase: DanmakuUseCase = NoopDanmakuUseCase,
         danmakuEnabled: Boolean = false,
+        private val appLogger: AppLogger? = null,
     ) {
         val lockState = PlayerPageLockState().also { if (locked) it.lock() }
         val useCase = FakePlaybackUseCase(mediaByRef)
@@ -1361,6 +1567,7 @@ class PlayerRouteErrorRecoveryTest {
             NoopDanmakuSettingsRepository
         }
         var currentRef by mutableStateOf(startRef)
+        var exiting by mutableStateOf(false)
         var exitCount = 0
         val episodeSwitchTargets = mutableListOf<MediaRef>()
 
@@ -1378,7 +1585,9 @@ class PlayerRouteErrorRecoveryTest {
                 danmakuSettingsRepository = danmakuSettingsRepository,
                 danmakuFontStore = NoopDanmakuFontStore,
                 playerInteractionSettingsRepository = NoopInteractionSettingsRepository,
+                appLogger = appLogger,
                 onExit = { exitCount++ },
+                isExiting = exiting,
                 pageLock = lockState,
                 onPlayEpisode = { target ->
                     episodeSwitchTargets += target
@@ -1386,6 +1595,28 @@ class PlayerRouteErrorRecoveryTest {
                 },
                 videoSurface = { _, _ -> },
             )
+        }
+    }
+
+    private data class RecordedLog(
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+        val cause: Throwable?,
+        val context: LogContext?,
+    )
+
+    private class RecordingAppLogger : AppLogger {
+        val entries = mutableListOf<RecordedLog>()
+
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            entries += RecordedLog(level, tag, message, cause, context)
         }
     }
 
@@ -1597,6 +1828,9 @@ class PlayerRouteErrorRecoveryTest {
         var completedReportGate: CompletableDeferred<Unit>? = null
         var completedReportSuspended = false
         var failReportCompleted = false
+        var startReportFailure: DomainError? = null
+        var nextProgressFailure: DomainError? = null
+        var stopReportFailure: DomainError? = null
         var progressReportGatePosition: kotlin.time.Duration? = null
         var progressReportGate: CompletableDeferred<Unit>? = null
         var progressReportSuspended = false
@@ -1647,7 +1881,7 @@ class PlayerRouteErrorRecoveryTest {
                 ?: DomainResult.Failure(PlaybackError.ResolverFailure("no media for ${ref.mediaId.value}"))
 
         override suspend fun reportStarted(session: PlaybackSessionRef, position: kotlin.time.Duration) =
-            DomainResult.Success(Unit)
+            startReportFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
 
         override suspend fun reportProgress(
             session: PlaybackSessionRef,
@@ -1671,6 +1905,10 @@ class PlayerRouteErrorRecoveryTest {
                     progressReportFailureMessage = null
                     return DomainResult.Failure(PlaybackError.ResolverFailure(message))
                 }
+            }
+            nextProgressFailure?.let { failure ->
+                nextProgressFailure = null
+                return DomainResult.Failure(failure)
             }
             return DomainResult.Success(Unit)
         }
@@ -1701,7 +1939,7 @@ class PlayerRouteErrorRecoveryTest {
             position: kotlin.time.Duration,
         ): DomainResult<Unit> {
             stoppedSessions += session
-            return DomainResult.Success(Unit)
+            return stopReportFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
         }
 
         override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {

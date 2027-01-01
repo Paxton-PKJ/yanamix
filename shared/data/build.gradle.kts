@@ -9,6 +9,8 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(projects.shared.dataApi)
+            api(projects.shared.dataPlaybackApi)
+            api(projects.shared.dataDanmakuApi)
             implementation(projects.datasource.datasourceApi)
             implementation(projects.shared.domain)
             implementation(projects.shared.platform.api)

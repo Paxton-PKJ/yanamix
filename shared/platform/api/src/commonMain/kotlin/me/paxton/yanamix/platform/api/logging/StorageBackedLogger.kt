@@ -14,7 +14,20 @@ class StorageBackedLogger(
     private val delegate: AppLogger,
     private val sink: LogSink,
     scope: CoroutineScope,
+    private val minLevelProvider: () -> LogLevel = { LogLevel.Verbose },
 ) : AppLogger {
+    constructor(
+        delegate: AppLogger,
+        sink: LogSink,
+        scope: CoroutineScope,
+        levelController: LogLevelController,
+    ) : this(
+        delegate = delegate,
+        sink = sink,
+        scope = scope,
+        minLevelProvider = { levelController.currentLevel },
+    )
+
     private val job = SupervisorJob(scope.coroutineContext[Job])
     private val scope = CoroutineScope(scope.coroutineContext + job)
 
@@ -31,6 +44,8 @@ class StorageBackedLogger(
         cause: Throwable?,
         context: LogContext?,
     ) {
+        if (level < minLevelProvider()) return
+
         // 先写入底层 logger（输出到控制台/logcat）
         delegate.log(level, tag, message, cause, context)
 
