@@ -275,6 +275,7 @@ internal fun AppPlayerOverlayHost(
                         seekPreviewProvider = dependencies.seekPreviewProvider,
                         // 页面会话锁态：壳层持有唯一实例，路由只读它；换集/全屏不重建本调用点。
                         pageLock = state.lockState,
+                        exitCleanupScope = dependencies.appScope,
                     )
                 }
             }
