@@ -15,7 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import me.paxton.yanamix.appshell.di.FakeSettingsStore
@@ -30,7 +32,11 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.currentPageScope
 
 @OptIn(ExperimentalTestApi::class)
@@ -39,6 +45,26 @@ class AppSessionRestoreTest {
         val serverId: ServerId,
         val pageScope: String?,
     )
+
+    private data class RecordedLog(
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+        val cause: Throwable?,
+        val context: LogContext?,
+    )
+
+    private fun recordingLogger(logs: MutableList<RecordedLog>): AppLogger = object : AppLogger {
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            logs += RecordedLog(level, tag, message, cause, context)
+        }
+    }
 
     @Test
     fun coldStartIntoLibraryRestoresActiveServerSessionWithSessionRestorePageScope() = runDesktopComposeUiTest {
@@ -360,6 +386,8 @@ class AppSessionRestoreTest {
         val maxInFlight = AtomicInteger(0)
         val startedIds = Collections.synchronizedList(mutableListOf<ServerId>())
         val recordedCalls = Collections.synchronizedList(mutableListOf<CurrentUserCall>())
+        val recordedLogs = Collections.synchronizedList(mutableListOf<RecordedLog>())
+        val logger = recordingLogger(recordedLogs)
 
         val serverRepo = object : ServerRepository by FakeServerRepository() {
             override suspend fun servers(): DomainResult<List<ServerProfile>> =
@@ -391,6 +419,7 @@ class AppSessionRestoreTest {
                 serverRepo = serverRepo,
                 activeServer = null,
                 aggregationEnabled = true,
+                logger = logger,
             )
         }
 
@@ -420,5 +449,159 @@ class AppSessionRestoreTest {
             servers.map { CurrentUserCall(it.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE) }.toSet(),
             recordedCalls.toSet(),
         )
+        assertEquals(1, recordedLogs.size, "isolated throwing server should emit one diagnostic warning log")
+        val failureLog = recordedLogs.single()
+        assertEquals(LogLevel.Warning, failureLog.level)
+        assertEquals("AppSessionRestore", failureLog.tag)
+        assertTrue(throwingServerId.value in failureLog.message, "log should identify failed serverId")
+        assertTrue("IllegalStateException" in failureLog.message, "log should record exception type")
+        assertNull(failureLog.cause, "diagnostic log should not forward raw exception message via cause")
+        assertEquals(LogDomain.Server, failureLog.context?.domain)
+        assertEquals(servers[0].name, failureLog.context?.extras?.get(LogContext.EXTRA_SERVER_NAME))
     }
+
+    @Test
+    fun aggregatedRestorePropagatesCancellationWithoutLoggingFailure() = runDesktopComposeUiTest {
+        val serverA = ServerProfile(
+            id = ServerId("srv-cancel"),
+            name = "Cancel Server",
+            baseUrl = "https://cancel.example.com",
+            loggedIn = true,
+            participatesInAggregation = true,
+        )
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val cancellationObserved = CompletableDeferred<Unit>()
+        val recordedLogs = Collections.synchronizedList(mutableListOf<RecordedLog>())
+        val logger = recordingLogger(recordedLogs)
+        val serverRepo = object : ServerRepository by FakeServerRepository() {
+            override suspend fun servers(): DomainResult<List<ServerProfile>> =
+                DomainResult.Success(listOf(serverA))
+
+            override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+                started.complete(Unit)
+                try {
+                    gate.await()
+                } catch (cancelled: CancellationException) {
+                    cancellationObserved.complete(Unit)
+                    throw cancelled
+                }
+                return DomainResult.Success(null)
+            }
+        }
+        var aggregationEnabled by mutableStateOf(true)
+
+        setContent {
+            ObserveAppSessionRestore(
+                serverRepo = serverRepo,
+                activeServer = null,
+                aggregationEnabled = aggregationEnabled,
+                logger = logger,
+            )
+        }
+
+        waitUntil(timeoutMillis = 5_000L) { started.isCompleted }
+        aggregationEnabled = false
+        waitUntil(timeoutMillis = 5_000L) { cancellationObserved.isCompleted }
+        waitForIdle()
+
+        assertTrue(cancellationObserved.isCompleted, "disabling aggregation should propagate cancellation")
+        assertTrue(recordedLogs.isEmpty(), "cancellation must not be logged as a restore failure")
+    }
+
+    @Test
+    fun coldStartAggregationReturnsBeforeActiveServerSetDeduplicatesActiveServerAndPreservesSubsequentRestores() =
+        runDesktopComposeUiTest {
+            val serverA = ServerProfile(
+                id = ServerId("srv-a"),
+                name = "Server A",
+                baseUrl = "https://a.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val serverB = ServerProfile(
+                id = ServerId("srv-b"),
+                name = "Server B",
+                baseUrl = "https://b.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val serverC = ServerProfile(
+                id = ServerId("srv-c"),
+                name = "Server C",
+                baseUrl = "https://c.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val currentUserCalls = Collections.synchronizedList(mutableListOf<CurrentUserCall>())
+            val serversCalls = Collections.synchronizedList(mutableListOf<String?>())
+            val serverRepo = object : ServerRepository by FakeServerRepository() {
+                override suspend fun servers(): DomainResult<List<ServerProfile>> {
+                    serversCalls += currentPageScope()
+                    return DomainResult.Success(listOf(serverA, serverB, serverC))
+                }
+
+                override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+                    currentUserCalls += CurrentUserCall(serverId, currentPageScope())
+                    return DomainResult.Success(null)
+                }
+            }
+            var activeServer by mutableStateOf<ServerProfile?>(null)
+
+            setContent {
+                ObserveAppSessionRestore(
+                    serverRepo = serverRepo,
+                    activeServer = activeServer,
+                    aggregationEnabled = true,
+                )
+            }
+            waitForIdle()
+
+            // Aggregation list returned while activeServer was still null (cold start before splash completes).
+            assertEquals(listOf<String?>(LogEntry.PAGE_SCOPE_SESSION_RESTORE), serversCalls)
+            assertEquals(3, currentUserCalls.size)
+
+            // Startup navigation now sets activeServer from null -> serverA.
+            activeServer = serverA
+            waitForIdle()
+
+            assertEquals(
+                1,
+                currentUserCalls.count { it.serverId == serverA.id },
+                "serverA should not be restored a second time when activeServer transitions from null to A",
+            )
+            assertEquals(3, currentUserCalls.size)
+            assertEquals(
+                setOf(
+                    CurrentUserCall(serverA.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE),
+                    CurrentUserCall(serverB.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE),
+                    CurrentUserCall(serverC.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE),
+                ),
+                currentUserCalls.toSet(),
+            )
+
+            // Subsequent server switch A -> B must still restore B normally.
+            activeServer = serverB
+            waitForIdle()
+
+            assertEquals(4, currentUserCalls.size)
+            assertEquals(
+                CurrentUserCall(serverB.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE),
+                currentUserCalls.last(),
+            )
+
+            // Subsequent re-login on B (loggedIn: false -> true) must still restore B normally.
+            activeServer = serverB.copy(loggedIn = false)
+            waitForIdle()
+            assertEquals(4, currentUserCalls.size)
+
+            activeServer = serverB.copy(loggedIn = true)
+            waitForIdle()
+
+            assertEquals(5, currentUserCalls.size)
+            assertEquals(
+                CurrentUserCall(serverB.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE),
+                currentUserCalls.last(),
+            )
+        }
 }

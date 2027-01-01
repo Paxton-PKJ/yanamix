@@ -425,6 +425,7 @@ private fun AppShell(
         serverRepo = serverRepo,
         activeServer = activeServer,
         aggregationEnabled = aggregationEnabled,
+        logger = appLogger,
     )
 
     // 全局主题由 ResolvedYanamixTheme 解析，场景主题只处理当前页面的取色与过渡。

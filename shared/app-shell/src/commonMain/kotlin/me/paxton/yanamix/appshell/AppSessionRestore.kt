@@ -3,16 +3,24 @@ package me.paxton.yanamix.appshell
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
 
 /**
@@ -23,14 +31,66 @@ import me.paxton.yanamix.platform.api.logging.withPageScope
  */
 internal const val DEFAULT_AGGREGATED_SESSION_RESTORE_CONCURRENCY: Int = 4
 
+private const val SessionRestoreLogTag = "AppSessionRestore"
+
+/**
+ * 协调冷启动期间活动服务器与聚合列表两条会话恢复路径，防止实际启动顺序下
+ * （`activeServer` 初始为 `null`、`servers()` 先返回、随后 `rememberAppStartupNavigation`
+ * 再把 `activeServer` 设为同一台服务器 A）对 A 重复触发 `currentUser(A)`，
+ * 同时保留后续切服、重新登录以及无活动服务器时的正常恢复。
+ */
+private class SessionRestoreCoordinator {
+    private val mutex = Mutex()
+    private var initialActiveServerHandled = false
+    private val startupAggregatedServerIds = mutableSetOf<ServerId>()
+
+    suspend fun claimActiveServerRestore(server: ServerProfile?): Boolean = mutex.withLock {
+        if (server == null) {
+            return@withLock false
+        }
+        val isInitialActiveServer = !initialActiveServerHandled
+        initialActiveServerHandled = true
+        if (!server.loggedIn) {
+            startupAggregatedServerIds.clear()
+            return@withLock false
+        }
+        val alreadyRestoredInStartupAggregation =
+            isInitialActiveServer && server.id in startupAggregatedServerIds
+        startupAggregatedServerIds.clear()
+        !alreadyRestoredInStartupAggregation
+    }
+
+    suspend fun filterAndClaimAggregatedRestore(
+        servers: List<ServerProfile>,
+        currentActiveServer: ServerProfile?,
+    ): List<ServerProfile> = mutex.withLock {
+        val excludedActiveServerId = currentActiveServer?.takeIf { it.loggedIn }?.id
+        val serversToRestore = servers.filter {
+            it.participatesInAggregation &&
+                it.loggedIn &&
+                it.id != excludedActiveServerId
+        }
+        if (!initialActiveServerHandled && currentActiveServer == null) {
+            startupAggregatedServerIds.clear()
+            startupAggregatedServerIds.addAll(serversToRestore.map { it.id })
+        }
+        serversToRestore
+    }
+
+    suspend fun onAggregationDisabled() = mutex.withLock {
+        startupAggregatedServerIds.clear()
+    }
+}
+
 /**
  * 壳层会话恢复触发器：
  * 1. 活动服务器已登录时立即触发 [ServerRepository.currentUser]，让 RealServerRepository 执行
  *    restoreSession；成功写回后由 DataModule 的 onSessionUpdated 解除同步队列阻塞并启动
  *    MediaCacheMembership 同步（冷启动直接进入媒体库、不打开服务器管理页时依赖此入口）。
- * 2. 聚合模式开启时，为其余参与聚合且已登录的服务器（排除已登录的活动服务器以避免重复恢复）
- *    在 [supervisorScope] 内以有界 [Semaphore] 并发触发 [ServerRepository.currentUser]，
- *    并隔离单台服务器异常，防止慢/离线服务器阻塞或取消同批其它服务器。
+ * 2. 聚合模式开启时，为其余参与聚合且已登录的服务器（排除已登录的活动服务器，并与冷启动
+ *    `activeServer: null -> A` 的过渡协调以避免重复恢复）在 [supervisorScope] 内以有界
+ *    [Semaphore] 并发触发 [ServerRepository.currentUser]，隔离单台服务器异常并记录可诊断
+ *    警告日志，防止慢/离线服务器阻塞或取消同批其它服务器。
  *
  * 壳层的 LaunchedEffect 是组合作用域、拿不到页面归属，故两处均显式标为
  * [LogEntry.PAGE_SCOPE_SESSION_RESTORE]，避免操作节点退回通用「服务器」域，同时不污染
@@ -41,51 +101,65 @@ internal fun ObserveAppSessionRestore(
     serverRepo: ServerRepository,
     activeServer: ServerProfile?,
     aggregationEnabled: Boolean,
+    logger: AppLogger? = null,
 ) {
     val currentActiveServer by rememberUpdatedState(activeServer)
+    val currentLogger by rememberUpdatedState(logger)
+    val coordinator = remember(serverRepo) { SessionRestoreCoordinator() }
 
     LaunchedEffect(serverRepo, activeServer?.id, activeServer?.loggedIn) {
         withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
             val server = activeServer
-            if (server?.loggedIn == true) {
-                serverRepo.currentUser(server.id)
+            if (coordinator.claimActiveServerRestore(server)) {
+                serverRepo.currentUser(requireNotNull(server).id)
             }
         }
     }
 
     LaunchedEffect(serverRepo, aggregationEnabled) {
         withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
-            if (aggregationEnabled) {
-                when (val result = serverRepo.servers()) {
-                    is DomainResult.Success -> {
-                        val excludedActiveServerId = currentActiveServer?.takeIf { it.loggedIn }?.id
-                        val serversToRestore = result.value
-                            .filter {
-                                it.participatesInAggregation &&
-                                    it.loggedIn &&
-                                    it.id != excludedActiveServerId
-                            }
-                        if (serversToRestore.isNotEmpty()) {
-                            val semaphore = Semaphore(DEFAULT_AGGREGATED_SESSION_RESTORE_CONCURRENCY)
-                            supervisorScope {
-                                serversToRestore.forEach { server ->
-                                    launch {
-                                        semaphore.withPermit {
-                                            try {
-                                                serverRepo.currentUser(server.id)
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (_: Throwable) {
-                                                // 单台服务器恢复异常仅影响自身，不取消同批其它聚合服务器。
-                                            }
+            if (!aggregationEnabled) {
+                coordinator.onAggregationDisabled()
+                return@withPageScope
+            }
+            when (val result = serverRepo.servers()) {
+                is DomainResult.Success -> {
+                    val serversToRestore = coordinator.filterAndClaimAggregatedRestore(
+                        servers = result.value,
+                        currentActiveServer = currentActiveServer,
+                    )
+                    if (serversToRestore.isNotEmpty()) {
+                        val semaphore = Semaphore(DEFAULT_AGGREGATED_SESSION_RESTORE_CONCURRENCY)
+                        supervisorScope {
+                            serversToRestore.forEach { server ->
+                                launch {
+                                    semaphore.withPermit {
+                                        try {
+                                            serverRepo.currentUser(server.id)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Throwable) {
+                                            val errorType = failure::class.simpleName ?: "Throwable"
+                                            currentLogger?.log(
+                                                level = LogLevel.Warning,
+                                                tag = SessionRestoreLogTag,
+                                                message = "Aggregated session restore failed for serverId=${server.id.value}: $errorType",
+                                                cause = null,
+                                                context = LogContext(
+                                                    domain = LogDomain.Server,
+                                                    extras = server.name.takeIf { it.isNotBlank() }?.let {
+                                                        mapOf(LogContext.EXTRA_SERVER_NAME to it)
+                                                    },
+                                                ),
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    is DomainResult.Failure -> Unit
                 }
+                is DomainResult.Failure -> Unit
             }
         }
     }
