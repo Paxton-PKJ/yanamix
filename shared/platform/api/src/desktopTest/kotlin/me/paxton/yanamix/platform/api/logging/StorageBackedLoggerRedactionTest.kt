@@ -205,4 +205,112 @@ class StorageBackedLoggerRedactionTest {
         assertEquals(LogRedactor.REDACTED, entry.context?.extras?.get("auth_token"))
         assertEquals(LogRedactor.REDACTED, entry.context?.extras?.get("pwd"))
     }
+
+    @Test
+    fun storageBackedLoggerAppliesMinLevelGateBeforeRedactingAndForwardingToDelegateAndSink() = runTest {
+        val delegated = mutableListOf<DelegatedCall>()
+        val delegate = object : AppLogger {
+            override fun log(
+                level: LogLevel,
+                tag: String,
+                message: String,
+                cause: Throwable?,
+                context: LogContext?,
+            ) {
+                delegated += DelegatedCall(level, tag, message, cause, context)
+            }
+        }
+        val stored = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                stored += entry
+            }
+        }
+        val controller = LogLevelController(defaultLevel = LogLevel.Info)
+        val logger = StorageBackedLogger(
+            delegate = delegate,
+            sink = sink,
+            scope = this,
+            levelController = controller,
+        )
+
+        // Below minLevel: dropped before delegate and sink.
+        logger.log(
+            level = LogLevel.Debug,
+            tag = "EmbyHttp",
+            message = "dropped https://host/play?auth_token=droppedSecret&ItemId=42",
+            cause = IllegalStateException("Authorization: Bearer droppedCauseSecret"),
+            context = LogContext(
+                domain = LogDomain.Server,
+                operation = "调试请求",
+                extras = mapOf("pwd" to "droppedExtraSecret", "ItemId" to "42"),
+            ),
+        )
+
+        // Meets minLevel: passes gate, redacted before delegate and sink.
+        logger.log(
+            level = LogLevel.Warning,
+            tag = "EmbyHttp",
+            message = "allowed https://host/play?auth_token=warnSecret&pwd=warnPwd&ItemId=42",
+            cause = IllegalStateException("Authorization: Bearer warnCauseSecret"),
+            context = LogContext(
+                domain = LogDomain.Server,
+                operation = "告警请求",
+                extras = mapOf("auth_token" to "warnExtraSecret", "ItemId" to "42"),
+            ),
+        )
+
+        // Lower minLevel dynamically: Verbose now passes gate and is redacted.
+        controller.setMinLevel(LogLevel.Verbose)
+        logger.log(
+            level = LogLevel.Verbose,
+            tag = "EmbyHttp",
+            message = "verbose https://host/play?api_key=verboseSecret&ItemId=42",
+        )
+
+        logger.close()
+
+        assertEquals(2, delegated.size, "Debug entry below Info gate must not reach delegate")
+        assertEquals(2, stored.size, "Debug entry below Info gate must not reach sink")
+        assertEquals(listOf(LogLevel.Warning, LogLevel.Verbose), delegated.map { it.level })
+
+        val warningDelegate = delegated[0]
+        val warningEntry = stored.single { it.level == LogLevel.Warning }
+        val verboseDelegate = delegated[1]
+        val verboseEntry = stored.single { it.level == LogLevel.Verbose }
+
+        val secrets = listOf(
+            "droppedSecret",
+            "droppedCauseSecret",
+            "droppedExtraSecret",
+            "warnSecret",
+            "warnPwd",
+            "warnCauseSecret",
+            "warnExtraSecret",
+            "verboseSecret",
+        )
+        val combinedOutputs = listOf(
+            warningDelegate.message,
+            warningDelegate.cause?.message.orEmpty(),
+            warningDelegate.context?.extras?.values?.joinToString().orEmpty(),
+            warningEntry.message,
+            warningEntry.throwableMessage.orEmpty(),
+            warningEntry.context?.extras?.values?.joinToString().orEmpty(),
+            LogEntryLineCodec.encode(warningEntry),
+            verboseDelegate.message,
+            verboseEntry.message,
+            LogEntryLineCodec.encode(verboseEntry),
+        )
+        for (secret in secrets) {
+            for (output in combinedOutputs) {
+                assertFalse(secret in output, "Output leaked $secret: $output")
+            }
+        }
+
+        assertTrue("ItemId=42" in warningDelegate.message)
+        assertTrue("ItemId=42" in warningEntry.message)
+        assertEquals("42", warningEntry.context?.extras?.get("ItemId"))
+        assertEquals(LogRedactor.REDACTED, warningEntry.context?.extras?.get("auth_token"))
+        assertTrue("ItemId=42" in verboseEntry.message)
+    }
 }
