@@ -9,6 +9,8 @@ kotlin {
         commonMain.dependencies {
             implementation(projects.shared.domain)
             implementation(projects.shared.dataApi)
+            implementation(projects.shared.dataPlaybackApi)
+            implementation(projects.shared.feature.aggregationSupport)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)
             implementation(projects.shared.ui.mediaselect)

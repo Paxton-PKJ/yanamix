@@ -42,6 +42,7 @@ import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
+import me.paxton.yanamix.data.settings.RealSettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.domain.repository.DataChangeBus
@@ -203,13 +204,13 @@ val dataRealServerModule get() = module {
     // SettingsRepository launches loadFromStore() from init. Keep its lifecycle explicit at the
     // application boundary: settings must be created by the production module, not only when a
     // particular screen happens to resolve a theme dependency.
-    single(createdAtStart = true) {
-        SettingsRepository(
+    single<SettingsRepository>(createdAtStart = true) {
+        RealSettingsRepository(
             store = get<SettingsStore>(),
             scope = get<DataResources>().scope,
             logger = getOrNull(),
         )
-    } onClose { it?.close() }
+    } onClose { (it as? RealSettingsRepository)?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
     // （datasource:emby 只依赖此抽象，不依赖 shared:data，见 ADR-0030 v1.10）。current() 读 StateFlow.value，无挂起。
     single<ImageSizeTierProvider> {

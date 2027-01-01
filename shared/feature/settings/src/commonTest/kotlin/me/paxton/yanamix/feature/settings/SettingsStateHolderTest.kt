@@ -20,7 +20,7 @@ import me.paxton.yanamix.data.cache.CacheSizeMeasurement
 import me.paxton.yanamix.data.cache.ClearableCacheSizeMeasurement
 import me.paxton.yanamix.data.cache.UserContentSizeMeasurement
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
-import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.data.settings.FakeSettingsRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -149,7 +149,7 @@ class SettingsStateHolderTest {
         }
         val holder = SettingsStateHolder(
             settingsStore = store,
-            settingsRepository = SettingsRepository(store, TestScope(dispatcher)),
+            settingsRepository = FakeSettingsRepository(),
             cacheMaintenance = FakeCacheMaintenance(),
             scope = TestScope(dispatcher),
             ioDispatcher = dispatcher,
@@ -190,7 +190,7 @@ class SettingsStateHolderTest {
         }
         val holder = SettingsStateHolder(
             settingsStore = store,
-            settingsRepository = SettingsRepository(MemorySettingsStore(), TestScope(dispatcher)),
+            settingsRepository = FakeSettingsRepository(),
             cacheMaintenance = FakeCacheMaintenance(),
             scope = TestScope(dispatcher),
             ioDispatcher = dispatcher,
@@ -295,7 +295,7 @@ class SettingsStateHolderTest {
         dispatcher: TestDispatcher,
     ): SettingsStateHolder = SettingsStateHolder(
         settingsStore = store,
-        settingsRepository = SettingsRepository(store, TestScope(dispatcher)),
+        settingsRepository = FakeSettingsRepository(),
         cacheMaintenance = maintenance,
         scope = TestScope(dispatcher),
         ioDispatcher = dispatcher,

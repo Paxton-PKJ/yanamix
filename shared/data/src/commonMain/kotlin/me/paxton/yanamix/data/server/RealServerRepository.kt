@@ -432,10 +432,9 @@ class RealServerRepository(
         val (record, token) = stored
         val session = record.session
         if (session != null && token != null) {
-            val result = datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
-            if (result is DatasourceResult.Failure && result.error !is DatasourceError.InvalidSession) {
-                return@withStorageErrorMapping DomainResult.Failure(result.error.toDomainError())
-            }
+            // 远端登出尽力而为：服务器离线、不可达或返回错误时仍继续清除本地会话，
+            // 保留在锁外执行以维持取消语义与并发快照校验。
+            datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
         }
 
         // logout 保留磁盘缓存，但旧会话发起的在途请求不得在本地登录态清除后继续写入或广播。

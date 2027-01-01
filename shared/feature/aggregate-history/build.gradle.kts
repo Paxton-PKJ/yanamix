@@ -9,6 +9,7 @@ kotlin {
         commonMain.dependencies {
             implementation(projects.shared.domain)
             implementation(projects.shared.dataApi)
+            implementation(projects.shared.feature.aggregationSupport)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)
             implementation(libs.compose.runtime)

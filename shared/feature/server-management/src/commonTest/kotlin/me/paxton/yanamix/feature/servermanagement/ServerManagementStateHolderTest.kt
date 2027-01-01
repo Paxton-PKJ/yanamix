@@ -339,6 +339,39 @@ class ServerManagementStateHolderTest {
         )
     }
 
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun loginForwardsEmptyPasswordVerbatimToRepository() = runTest {
+        val loggedInServer = server("s-empty-pw", "无密码服务器").copy(loggedIn = true)
+        val capturedRequests = mutableListOf<ServerLoginRequest>()
+        val repository = MemoryServerRepository(
+            onLogin = { request ->
+                capturedRequests += request
+                DomainResult.Success(authenticatedUser(loggedInServer, request.username))
+            },
+        )
+        val holder = newHolder(repository)
+        advanceUntilIdle()
+        var authenticated: ServerProfile? = null
+
+        holder.login(
+            serverName = "无密码服务器",
+            serverUrl = "https://empty-pw.example.test:8096",
+            alternateLines = emptyList(),
+            username = "demo",
+            password = "",
+            onAuthenticated = { authenticated = it },
+        )
+        advanceUntilIdle()
+
+        val request = capturedRequests.single()
+        assertEquals("https://empty-pw.example.test:8096", request.serverUrl)
+        assertEquals("demo", request.username)
+        assertEquals("", request.password)
+        assertEquals("无密码服务器", request.serverName)
+        assertEquals(loggedInServer, authenticated)
+    }
+
     private suspend fun newHolder(
         repository: ServerRepository,
         cacheStore: ServerCardDetailsCacheStore = MemoryServerCardDetailsCacheStore(),
@@ -393,6 +426,7 @@ class ServerManagementStateHolderTest {
         private val customTagsUpdate: suspend (ServerId, List<String>) -> DomainResult<Unit> = { _, _ ->
             DomainResult.Success(Unit)
         },
+        private val onLogin: (suspend (ServerLoginRequest) -> DomainResult<AuthenticatedUser>)? = null,
     ) : ServerRepository {
         private var storedServers = initialServers
         val currentUsers = initialCurrentUsers.toMutableMap()
@@ -436,7 +470,8 @@ class ServerManagementStateHolderTest {
 
         override suspend fun testConnection(serverUrl: String): DomainResult<Unit> = unsupported()
 
-        override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> = unsupported()
+        override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> =
+            onLogin?.invoke(request) ?: unsupported()
 
         override suspend fun logout(serverId: ServerId): DomainResult<Unit> {
             if (logoutResult is DomainResult.Success) {

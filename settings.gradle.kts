@@ -42,6 +42,8 @@ include(
     ":shared:app-shell",
     ":shared:domain",
     ":shared:data-api",
+    ":shared:data-playback-api",
+    ":shared:data-danmaku-api",
     ":shared:data",
     ":shared:data-testing",
     ":shared:platform:api",
@@ -66,6 +68,7 @@ include(
     ":shared:ui:mediaselect",
 
     ":shared:feature:server-management",
+    ":shared:feature:aggregation-support",
     ":shared:feature:library",
     ":shared:feature:library-browser",
     ":shared:feature:search",

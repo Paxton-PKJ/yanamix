@@ -30,8 +30,14 @@ import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 internal class AppRootPageHolders(
     val serverManagementHolder: ServerManagementStateHolder,
@@ -112,9 +118,31 @@ internal fun rememberAppRootPageHolders(
                 snackbarManager.show(
                     AppSnackbarMessage(
                         text = failure.message,
-                        severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                        severity = AppSnackbarSeverity.Error,
                         dedupeKey = "server-card-refresh-failed:${failure.serverId.value}",
                     ),
+                )
+            },
+            onSettingsReadFailure = { operation, error ->
+                settingsWriteErrors.reportRead("ServerManagementStateHolder", operation, error)
+            },
+            onSettingsWriteFailure = { operation, error ->
+                reportRootPageSettingsWriteFailure(
+                    tag = "ServerManagementStateHolder",
+                    operation = operation,
+                    error = error,
+                    settingsWriteErrors = settingsWriteErrors,
+                    onShowSafeSnackbar = { text ->
+                        appScope.launch {
+                            snackbarManager.show(
+                                AppSnackbarMessage(
+                                    text = text,
+                                    severity = AppSnackbarSeverity.Error,
+                                    dedupeKey = "root-page-settings-write-failed:ServerManagementStateHolder:$operation",
+                                ),
+                            )
+                        }
+                    },
                 )
             },
         )
@@ -167,6 +195,28 @@ internal fun rememberAppRootPageHolders(
                     scope = searchPageScope,
                     readSetting = settingsStore::readString,
                     writeSetting = settingsStore::writeString,
+                    onSettingsReadFailure = { operation, error ->
+                        settingsWriteErrors.reportRead("SearchStateHolder", operation, error)
+                    },
+                    onSettingsWriteFailure = { operation, error ->
+                        reportRootPageSettingsWriteFailure(
+                            tag = "SearchStateHolder",
+                            operation = operation,
+                            error = error,
+                            settingsWriteErrors = settingsWriteErrors,
+                            onShowSafeSnackbar = { text ->
+                                appScope.launch {
+                                    snackbarManager.show(
+                                        AppSnackbarMessage(
+                                            text = text,
+                                            severity = AppSnackbarSeverity.Error,
+                                            dedupeKey = "root-page-settings-write-failed:SearchStateHolder:$operation",
+                                        ),
+                                    )
+                                }
+                            },
+                        )
+                    },
                 )
             }
         }
@@ -190,6 +240,28 @@ internal fun rememberAppRootPageHolders(
                     categoryPreferenceRepo = libraryCategoryPreferenceRepo,
                     readSetting = settingsStore::readString,
                     writeSetting = settingsStore::writeString,
+                    onSettingsReadFailure = { operation, error ->
+                        settingsWriteErrors.reportRead("FavoritesStateHolder", operation, error)
+                    },
+                    onSettingsWriteFailure = { operation, error ->
+                        reportRootPageSettingsWriteFailure(
+                            tag = "FavoritesStateHolder",
+                            operation = operation,
+                            error = error,
+                            settingsWriteErrors = settingsWriteErrors,
+                            onShowSafeSnackbar = { text ->
+                                appScope.launch {
+                                    snackbarManager.show(
+                                        AppSnackbarMessage(
+                                            text = text,
+                                            severity = AppSnackbarSeverity.Error,
+                                            dedupeKey = "root-page-settings-write-failed:FavoritesStateHolder:$operation",
+                                        ),
+                                    )
+                                }
+                            },
+                        )
+                    },
                 )
             }
         }
@@ -274,4 +346,21 @@ internal fun rememberAppRootPageHolders(
         aggregateFavoritesHolder,
         settingsHolder,
     )
+}
+
+/**
+ * 根页设置/缓存写入失败的脱敏上报出口：
+ * - 日志仅保留 tag、操作名与异常类型，不透传原始异常消息或 cause，避免泄露本机文件路径或凭据；
+ * - Snackbar 仅展示安全本地化的「设置保存失败」提示，不暴露原始异常详情。
+ */
+internal fun reportRootPageSettingsWriteFailure(
+    tag: String,
+    operation: String,
+    error: Throwable,
+    settingsWriteErrors: SettingsWriteErrors,
+    onShowSafeSnackbar: (String) -> Unit,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+) {
+    settingsWriteErrors.logSanitizedWrite(tag, operation, error)
+    onShowSafeSnackbar(resolveAppString(language, AppStrings.settings_save_failed))
 }
