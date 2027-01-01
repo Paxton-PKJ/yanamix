@@ -3,8 +3,10 @@ package me.paxton.yanamix.data.playback
 import me.paxton.yanamix.data.mapStorageErrors
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -36,6 +38,10 @@ class RealTrackSelectionRepository(
     // newer write) and avoid dropping updates under burst writes without re-reading unrelated media.
     private val revisions = MutableStateFlow<Map<MediaRef, Long>>(emptyMap())
 
+    // Per-server revision counters force active observers for a server to re-read when the server's
+    // session changes (login, logout, account switch, or server deletion) or its selections are cleared.
+    private val serverRevisions = MutableStateFlow<Map<ServerId, Long>>(emptyMap())
+
     override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = withStorageErrorMapping {
         val userId = readUserId(ref.serverId)
             ?: return@withStorageErrorMapping DomainResult.Success(null)
@@ -49,6 +55,13 @@ class RealTrackSelectionRepository(
                 ?: return@withLock DomainResult.Failure(
                     DomainError.Unauthorized("No active session for server: ${ref.serverId.value}"),
                 )
+            val indexedUsers = readIndexedUserIds(ref.serverId)
+            if (userId !in indexedUsers) {
+                settingsStore.writeString(
+                    userIndexKey(ref.serverId),
+                    json.encodeToString(indexedUsers + userId),
+                )
+            }
             val selections = readSelections(ref.serverId, userId).toMutableMap()
             selections[ref.mediaId.value] = selection.toDto()
             settingsStore.writeString(selectionKey(ref.serverId, userId), json.encodeToString(selections))
@@ -58,17 +71,50 @@ class RealTrackSelectionRepository(
         }
     }
 
+    suspend fun clearServer(serverId: ServerId) {
+        writes.withLock {
+            val indexedUsers = readIndexedUserIds(serverId)
+            val activeUserId = readUserId(serverId)
+            val usersToClear = buildSet {
+                addAll(indexedUsers)
+                if (activeUserId != null) add(activeUserId)
+            }
+            for (userId in usersToClear) {
+                settingsStore.writeString(selectionKey(serverId, userId), null)
+            }
+            settingsStore.writeString(userIndexKey(serverId), null)
+            bumpServerRevision(serverId)
+        }
+    }
+
+    fun onSessionChanged(serverId: ServerId) {
+        bumpServerRevision(serverId)
+    }
+
     override fun observe(ref: MediaRef): Flow<UserTrackSelection?> =
-        revisions
-            .map { it[ref] ?: 0L }
+        combine(
+            revisions.map { it[ref] ?: 0L }.distinctUntilChanged(),
+            serverRevisions.map { it[ref.serverId] ?: 0L }.distinctUntilChanged(),
+        ) { mediaRev, serverRev -> mediaRev to serverRev }
             .distinctUntilChanged()
             .map { readSelectionOrNull(ref) }
+
+    private fun bumpServerRevision(serverId: ServerId) {
+        serverRevisions.update { current ->
+            current + (serverId to ((current[serverId] ?: 0L) + 1L))
+        }
+    }
 
     private suspend fun readSelectionOrNull(ref: MediaRef): UserTrackSelection? =
         when (val result = get(ref)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> null
         }
+
+    private suspend fun readIndexedUserIds(serverId: ServerId): Set<String> {
+        val raw = settingsStore.readString(userIndexKey(serverId)) ?: return emptySet()
+        return json.decodeFromString(raw)
+    }
 
     private suspend fun readSelections(serverId: ServerId, userId: String): Map<String, UserTrackSelectionDto> {
         val raw = settingsStore.readString(selectionKey(serverId, userId)) ?: return emptyMap()
@@ -83,6 +129,9 @@ class RealTrackSelectionRepository(
 
     private fun selectionKey(serverId: ServerId, userId: String): String =
         "trackSelection.${serverId.value}.$userId"
+
+    private fun userIndexKey(serverId: ServerId): String =
+        "trackSelectionUsers.${serverId.value}"
 
     private suspend inline fun <T> withStorageErrorMapping(block: () -> DomainResult<T>): DomainResult<T> =
         mapStorageErrors({ error ->

@@ -329,6 +329,10 @@ val dataRealServerModule get() = module {
             },
             onSessionIdentityChanged = { serverId ->
                 get<CachingMediaRepository>().onSessionChanged(serverId)
+                get<RealTrackSelectionRepository>().onSessionChanged(serverId)
+            },
+            clearTrackSelections = { serverId ->
+                get<RealTrackSelectionRepository>().clearServer(serverId)
             },
             authSessionLifecycle = get<AuthSessionLifecycle>(),
         )

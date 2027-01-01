@@ -328,6 +328,148 @@ class RealTrackSelectionRepositoryTest {
         assertEquals(user2Selection, result.value)
     }
 
+    @Test
+    fun clearServerDeletesAllIndexedUserKeysAndIndexWithoutTouchingOtherServers() = runTest {
+        val store = MemorySettingsStore()
+        val otherServerId = ServerId("server-2")
+        val otherServerRef = MediaRef(otherServerId, MediaId("media-1"))
+        val user1Selection = UserTrackSelection(audioTrackId = "1")
+        val user2Selection = UserTrackSelection(audioTrackId = "2")
+        val otherServerSelection = UserTrackSelection(audioTrackId = "9")
+        val repo = RealTrackSelectionRepository(store)
+
+        store.writeString(
+            "emby.servers",
+            """
+            {"servers":[
+              {"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"user-1","userName":"Demo 1"}},
+              {"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Demo 2"}}
+            ]}
+            """.trimIndent(),
+        )
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, user1Selection))
+        assertIs<DomainResult.Success<Unit>>(repo.set(otherServerRef, otherServerSelection))
+
+        // Switch server-1 to user-2 and persist a second user's selection.
+        store.writeString(
+            "emby.servers",
+            """
+            {"servers":[
+              {"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s3","userId":"user-2","userName":"Demo 2"}},
+              {"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Demo 2"}}
+            ]}
+            """.trimIndent(),
+        )
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, user2Selection))
+
+        repo.clearServer(serverId)
+
+        assertNull(store.readString("trackSelection.server-1.user-1"))
+        assertNull(store.readString("trackSelection.server-1.user-2"))
+        assertNull(store.readString("trackSelectionUsers.server-1"))
+        assertNull((repo.get(ref) as DomainResult.Success).value)
+        // Other server selections and index remain intact.
+        assertEquals(otherServerSelection, (repo.get(otherServerRef) as DomainResult.Success).value)
+
+        // Repeated clearServer calls are idempotent.
+        repo.clearServer(serverId)
+        assertEquals(otherServerSelection, (repo.get(otherServerRef) as DomainResult.Success).value)
+    }
+
+    @Test
+    fun clearServerRemovesLegacyPreIndexActiveUserKey() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        store.writeString("trackSelection.server-1.user-1", """{"media-1":{"audioTrackId":"4"}}""")
+        val repo = RealTrackSelectionRepository(store)
+
+        assertEquals(UserTrackSelection(audioTrackId = "4"), (repo.get(ref) as DomainResult.Success).value)
+
+        repo.clearServer(serverId)
+
+        assertNull(store.readString("trackSelection.server-1.user-1"))
+        assertNull((repo.get(ref) as DomainResult.Success).value)
+    }
+
+    @Test
+    fun clearServerCausesActiveObserverToReEmitNull() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        val initial = UserTrackSelection(audioTrackId = "3")
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, initial))
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).take(2).toList(emissions) }
+        runCurrent()
+
+        repo.clearServer(serverId)
+        collector.join()
+
+        assertEquals(listOf<UserTrackSelection?>(initial, null), emissions)
+    }
+
+    @Test
+    fun onSessionChangedCausesObserveToReEmitOnUserSwitchAndLogoutWithoutAffectingOtherServers() = runTest {
+        val store = MemorySettingsStore()
+        val otherServerId = ServerId("server-2")
+        val otherServerRef = MediaRef(otherServerId, MediaId("media-1"))
+        val user1Selection = UserTrackSelection(audioTrackId = "1")
+        val user2Selection = UserTrackSelection(audioTrackId = "2")
+        val otherServerSelection = UserTrackSelection(audioTrackId = "9")
+        val repo = RealTrackSelectionRepository(store)
+
+        val user1ServersJson = """
+            {"servers":[
+              {"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"user-1","userName":"Demo 1"}},
+              {"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Demo 2"}}
+            ]}
+        """.trimIndent()
+        val user2ServersJson = """
+            {"servers":[
+              {"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s3","userId":"user-2","userName":"Demo 2"}},
+              {"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Demo 2"}}
+            ]}
+        """.trimIndent()
+        val loggedOutServersJson = """
+            {"servers":[
+              {"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":null},
+              {"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Demo 2"}}
+            ]}
+        """.trimIndent()
+
+        store.writeString("emby.servers", user1ServersJson)
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, user1Selection))
+        assertIs<DomainResult.Success<Unit>>(repo.set(otherServerRef, otherServerSelection))
+
+        store.writeString("emby.servers", user2ServersJson)
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, user2Selection))
+
+        store.writeString("emby.servers", user1ServersJson)
+
+        val server1Emissions = mutableListOf<UserTrackSelection?>()
+        val server2Emissions = mutableListOf<UserTrackSelection?>()
+        val collector1 = launch { repo.observe(ref).toList(server1Emissions) }
+        val collector2 = launch { repo.observe(otherServerRef).toList(server2Emissions) }
+        runCurrent()
+
+        store.writeString("emby.servers", user2ServersJson)
+        repo.onSessionChanged(serverId)
+        runCurrent()
+
+        store.writeString("emby.servers", loggedOutServersJson)
+        repo.onSessionChanged(serverId)
+        runCurrent()
+
+        assertEquals(
+            listOf<UserTrackSelection?>(user1Selection, user2Selection, null),
+            server1Emissions,
+        )
+        assertEquals(listOf<UserTrackSelection?>(otherServerSelection), server2Emissions)
+        collector1.cancel()
+        collector2.cancel()
+    }
+
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
