@@ -7,19 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
-import java.io.File
-import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +70,7 @@ class DanmakuAndSettingsErrorRecoveryDesktopTest {
         try {
             composeRule.setContent {
                 MaterialTheme {
-                    Surface(modifier = Modifier.size(640.dp, 520.dp).testTag("danmaku-settings-root")) {
+                    Surface(modifier = Modifier.size(640.dp, 520.dp)) {
                         DanmakuSettingsRoute(holder = holder)
                     }
                 }
@@ -84,7 +78,6 @@ class DanmakuAndSettingsErrorRecoveryDesktopTest {
             composeRule.waitForIdle()
 
             composeRule.onNodeWithText("重新加载").assertIsDisplayed()
-            saveScreenshot("danmaku-settings-root", "/tmp/danmaku-settings-error-banner.png")
 
             failReads = false
             composeRule.onNodeWithText("重新加载").performClick()
@@ -125,7 +118,7 @@ class DanmakuAndSettingsErrorRecoveryDesktopTest {
 
         composeRule.setContent {
             MaterialTheme {
-                Surface(modifier = Modifier.size(480.dp, 640.dp).testTag("settings-error-root")) {
+                Surface(modifier = Modifier.size(480.dp, 640.dp)) {
                     SettingsScreen(
                         state = state,
                         onNavigateToAppearance = {},
@@ -150,7 +143,6 @@ class DanmakuAndSettingsErrorRecoveryDesktopTest {
 
         composeRule.onNodeWithText("缓存大小读取失败：disk stat failed").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("缓存清理失败：permission denied").performScrollTo().assertIsDisplayed()
-        saveScreenshot("settings-error-root", "/tmp/settings-cache-error-banners.png")
 
         // First Retry button corresponds to cacheMeasureError; clicking it must NOT open Clear Cache dialog.
         composeRule.onAllNodesWithText("重试")[0].performClick()
@@ -175,12 +167,5 @@ class DanmakuAndSettingsErrorRecoveryDesktopTest {
         composeRule.waitForIdle()
         assertEquals(1, dismissClearClicks)
         composeRule.onNodeWithText("缓存清理失败：permission denied").assertDoesNotExist()
-    }
-
-    private fun saveScreenshot(tag: String, path: String) {
-        val image = composeRule.onNodeWithTag(tag, useUnmergedTree = true).captureToImage().toAwtImage()
-        val file = File(path)
-        file.parentFile?.mkdirs()
-        ImageIO.write(image, "png", file)
     }
 }

@@ -4,17 +4,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
-import java.io.File
-import javax.imageio.ImageIO
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +53,7 @@ class LogViewerErrorRecoveryDesktopTest {
         try {
             composeRule.setContent {
                 MaterialTheme {
-                    Surface(modifier = Modifier.size(640.dp, 420.dp).testTag("log-viewer-root")) {
+                    Surface(modifier = Modifier.size(640.dp, 420.dp)) {
                         LogViewerRoute(
                             holder = holder,
                             trailingActions = {},
@@ -71,7 +65,6 @@ class LogViewerErrorRecoveryDesktopTest {
 
             composeRule.onNodeWithText("App log storage unavailable").assertIsDisplayed()
             composeRule.onNodeWithText("重试").assertIsDisplayed()
-            saveScreenshot("log-viewer-root", "/tmp/log-viewer-error-state.png")
 
             storage.shouldFail = false
             composeRule.onNodeWithText("重试").performClick()
@@ -138,13 +131,6 @@ class LogViewerErrorRecoveryDesktopTest {
         } finally {
             holderScope.cancel()
         }
-    }
-
-    private fun saveScreenshot(tag: String, path: String) {
-        val image = composeRule.onNodeWithTag(tag, useUnmergedTree = true).captureToImage().toAwtImage()
-        val file = File(path)
-        file.parentFile?.mkdirs()
-        ImageIO.write(image, "png", file)
     }
 
     private class RecoverableLogStorage(
