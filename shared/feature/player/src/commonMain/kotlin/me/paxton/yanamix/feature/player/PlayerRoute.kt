@@ -223,7 +223,8 @@ fun PlayerRoute(
         onDispose { lockController.dispose() }
     }
 
-    // 桌面音量防抖持久化控制器：滑块拖动防抖落盘、静音立即落盘、卸载时刷出待写音量。
+    // 桌面音量防抖持久化控制器：滑块拖动防抖等待挂在 routeScope，已开始与卸载刷出的持久化
+    // 在独立于 routeScope Job 的作用域中串行完成，避免退出取消 routeScope 时丢失最后一次写入。
     val volumePersistenceController = remember(playerInteractionSettingsRepository, routeScope, appLogger) {
         DesktopVolumePersistenceController(
             repository = playerInteractionSettingsRepository,
