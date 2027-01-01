@@ -1,5 +1,6 @@
 package me.paxton.yanamix
 
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -14,11 +15,13 @@ class MainActivitySystemBarsTest {
         override var isAppearanceLightNavigationBars: Boolean = false
         val actions = mutableListOf<String>()
 
-        override fun hideSystemBars() {
+        override fun hide(types: Int) {
+            assertEquals(WindowInsetsCompat.Type.systemBars(), types)
             actions += "hide"
         }
 
-        override fun showSystemBars() {
+        override fun show(types: Int) {
+            assertEquals(WindowInsetsCompat.Type.systemBars(), types)
             actions += "show"
         }
     }

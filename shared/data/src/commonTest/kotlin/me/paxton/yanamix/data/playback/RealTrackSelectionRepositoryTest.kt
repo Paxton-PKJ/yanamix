@@ -3,14 +3,21 @@ package me.paxton.yanamix.data.playback
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.server.serverSessionConsistencyGuardFor
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -127,6 +134,198 @@ class RealTrackSelectionRepositoryTest {
         // Only the initial (null) emission; the unrelated write does not push to this observer.
         assertEquals(listOf<UserTrackSelection?>(null), emissions)
         collector.cancel()
+    }
+
+    @Test
+    fun concurrentSetCallsForDifferentMediaPreserveBothSelections() = runTest {
+        val backing = mutableMapOf("emby.servers" to sessionJson)
+        val firstSelectionReadEntered = CompletableDeferred<Unit>()
+        val releaseFirstSelectionRead = CompletableDeferred<Unit>()
+        var selectionReads = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val value = backing[key]
+                if (key.startsWith("trackSelection.") && ++selectionReads == 1) {
+                    firstSelectionReadEntered.complete(Unit)
+                    releaseFirstSelectionRead.await()
+                }
+                return value
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealTrackSelectionRepository(store)
+        val other = MediaRef(serverId, MediaId("media-2"))
+
+        val first = async { repo.set(ref, UserTrackSelection(audioTrackId = "1")) }
+        firstSelectionReadEntered.await()
+        val second = async { repo.set(other, UserTrackSelection(audioTrackId = "9")) }
+        releaseFirstSelectionRead.complete(Unit)
+
+        assertIs<DomainResult.Success<Unit>>(first.await())
+        assertIs<DomainResult.Success<Unit>>(second.await())
+        assertEquals("1", (repo.get(ref) as DomainResult.Success).value?.audioTrackId)
+        assertEquals("9", (repo.get(other) as DomainResult.Success).value?.audioTrackId)
+    }
+
+    @Test
+    fun observeSerializesReadsSoSlowInitialReadNeverEmitsAfterNewerWrite() = runTest {
+        val backing = mutableMapOf("emby.servers" to sessionJson)
+        val firstReadEntered = CompletableDeferred<Unit>()
+        val releaseFirstRead = CompletableDeferred<Unit>()
+        var suspendNextSelectionRead = false
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val snapshot = backing[key]
+                if (suspendNextSelectionRead && key.startsWith("trackSelection.")) {
+                    suspendNextSelectionRead = false
+                    firstReadEntered.complete(Unit)
+                    releaseFirstRead.await()
+                }
+                return snapshot
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealTrackSelectionRepository(store)
+        val initial = UserTrackSelection(audioTrackId = "1")
+        val updated = UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5")
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, initial))
+
+        suspendNextSelectionRead = true
+        val emissions = mutableListOf<UserTrackSelection?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            repo.observe(ref).toList(emissions)
+        }
+        firstReadEntered.await()
+        runCurrent()
+
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, updated))
+        runCurrent()
+        releaseFirstRead.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf<UserTrackSelection?>(initial, updated), emissions)
+        assertEquals(updated, (repo.get(ref) as DomainResult.Success).value)
+    }
+
+    @Test
+    fun observeConvergesAfterWriteBurstBeyondOldBufferDuringSlowRead() = runTest {
+        val backing = mutableMapOf("emby.servers" to sessionJson)
+        val slowReadEntered = CompletableDeferred<Unit>()
+        val releaseSlowRead = CompletableDeferred<Unit>()
+        var suspendNextSelectionRead = false
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val snapshot = backing[key]
+                if (suspendNextSelectionRead && key.startsWith("trackSelection.")) {
+                    suspendNextSelectionRead = false
+                    slowReadEntered.complete(Unit)
+                    releaseSlowRead.await()
+                }
+                return snapshot
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealTrackSelectionRepository(store)
+        suspendNextSelectionRead = true
+        val emissions = mutableListOf<UserTrackSelection?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            repo.observe(ref).toList(emissions)
+        }
+        slowReadEntered.await()
+        runCurrent()
+
+        repeat(70) { index ->
+            assertIs<DomainResult.Success<Unit>>(repo.set(ref, UserTrackSelection(audioTrackId = "${index + 1}")))
+        }
+        releaseSlowRead.complete(Unit)
+        runCurrent()
+
+        val expected = UserTrackSelection(audioTrackId = "70")
+        assertEquals(expected, emissions.last())
+        assertEquals(expected, (repo.get(ref) as DomainResult.Success).value)
+    }
+
+    @Test
+    fun quarantinedSessionReturnsNullOnGetAndUnauthorizedOnSet() = runTest {
+        val store = MemorySettingsStore()
+        val otherServerId = ServerId("server-2")
+        val otherRef = MediaRef(otherServerId, MediaId("media-2"))
+        store.writeString(
+            "emby.servers",
+            """
+            {"servers":[
+              {"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"user-1","userName":"Demo 1"}},
+              {"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-2","userName":"Demo 2"}}
+            ]}
+            """.trimIndent(),
+        )
+        val repo = RealTrackSelectionRepository(store)
+        val selection = UserTrackSelection(audioTrackId = "2")
+        val otherSelection = UserTrackSelection(audioTrackId = "7")
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, selection))
+        assertIs<DomainResult.Success<Unit>>(repo.set(otherRef, otherSelection))
+
+        val guard = serverSessionConsistencyGuardFor(store)
+        guard.markSessionUnconfirmed(serverId)
+
+        val quarantinedGet = assertIs<DomainResult.Success<UserTrackSelection?>>(repo.get(ref))
+        assertNull(quarantinedGet.value)
+        val quarantinedSet = assertIs<DomainResult.Failure>(repo.set(ref, UserTrackSelection(audioTrackId = "3")))
+        assertIs<DomainError.Unauthorized>(quarantinedSet.error)
+        // Other servers remain unaffected while server-1 is quarantined.
+        assertEquals(otherSelection, (repo.get(otherRef) as DomainResult.Success).value)
+
+        guard.markSessionConfirmed(serverId)
+        assertEquals(selection, (repo.get(ref) as DomainResult.Success).value)
+    }
+
+    @Test
+    fun readUserIdWaitsForInFlightSessionMutation() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        val user1Selection = UserTrackSelection(audioTrackId = "1")
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, user1Selection))
+
+        val user2SessionJson = """
+            {"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"s2","userId":"user-2","userName":"Demo 2"}}]}
+        """.trimIndent()
+        val user2Selection = UserTrackSelection(audioTrackId = "8")
+        store.writeString("trackSelection.server-1.user-2", """{"media-1":{"audioTrackId":"8"}}""")
+
+        val guard = serverSessionConsistencyGuardFor(store)
+        val mutationEntered = CompletableDeferred<Unit>()
+        val releaseMutation = CompletableDeferred<Unit>()
+        val mutation = launch(start = CoroutineStart.UNDISPATCHED) {
+            guard.withMutation {
+                mutationEntered.complete(Unit)
+                releaseMutation.await()
+                store.writeString("emby.servers", user2SessionJson)
+            }
+        }
+        mutationEntered.await()
+
+        val reader = async(start = CoroutineStart.UNDISPATCHED) { repo.get(ref) }
+        runCurrent()
+        assertFalse(reader.isCompleted, "get() must wait while a session mutation is in flight")
+
+        releaseMutation.complete(Unit)
+        mutation.join()
+
+        val result = assertIs<DomainResult.Success<UserTrackSelection?>>(reader.await())
+        assertEquals(user2Selection, result.value)
     }
 
     private class MemorySettingsStore : SettingsStore {

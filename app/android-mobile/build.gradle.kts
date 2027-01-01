@@ -20,5 +20,5 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.compose.ui)
 
-    testImplementation(libs.junit)
+    testImplementation(libs.kotlin.testJunit)
 }

@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.media
 import me.paxton.yanamix.data.cache.CachedImageOwnerKind
 import me.paxton.yanamix.data.cache.observeInBatches
 import me.paxton.yanamix.data.cache.readEffectiveUserStates
+import me.paxton.yanamix.data.cache.readPendingUserStateOverlays
 import me.paxton.yanamix.data.cache.selectInBatches
 import me.paxton.yanamix.data.cache.readMediaSummaries
 import me.paxton.yanamix.data.cache.readMediaSummary
@@ -41,6 +42,7 @@ import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.cachedMediaJson
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.data.cache.selectPendingUserStateOverlays
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -1021,7 +1023,7 @@ internal class MediaCacheSnapshots(
         return distinctIds
             .observeInBatches(storageContext) { batch ->
                 cache.cachedMediaUserStateQueries
-                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+                    .selectPendingUserStateOverlays(scope.serverId.value, scope.userId.value, batch)
             }
             .map { rows -> rows.associateBy { it.media_id } }
             .distinctUntilChanged()
@@ -1038,7 +1040,7 @@ internal class MediaCacheSnapshots(
 
     internal fun applyEffectiveUserStates(scope: CacheScope, detail: MediaDetail): MediaDetail {
         val mediaIds = mediaIdsFor(detail)
-        val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        val userStates = cache.readPendingUserStateOverlays(scope, mediaIds)
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
@@ -1088,7 +1090,7 @@ internal class MediaCacheSnapshots(
     internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {
         val mediaIds = mediaIdsFor(detail)
         if (mediaIds.isEmpty()) return detail
-        val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        val userStates = cache.readPendingUserStateOverlays(scope, mediaIds)
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
@@ -1129,15 +1131,17 @@ internal class MediaCacheSnapshots(
                 lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
             )
         }
-        if (playback_position_ms != null || playback_duration_ms != null || last_played_epoch_ms != null) {
+        val positionMs = playback_position_ms
+        if (positionMs != null && positionMs > 0L) {
             return WatchedState(
                 serverId = scope.serverId,
                 userId = scope.userId,
                 mediaId = MediaId(media_id),
-                status = fallback?.status ?: WatchStatus.InProgress,
-                position = playback_position_ms?.let {
-                    PlaybackPosition(it.milliseconds, playback_duration_ms?.milliseconds ?: fallback?.position?.duration)
-                } ?: fallback?.position,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(
+                    position = positionMs.milliseconds,
+                    duration = playback_duration_ms?.milliseconds ?: fallback?.position?.duration,
+                ),
                 lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) }
                     ?: fallback?.lastPlayedDate,
             )

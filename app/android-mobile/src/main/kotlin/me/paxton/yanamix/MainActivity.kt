@@ -17,9 +17,13 @@ import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
 internal interface SystemBarsController {
     var systemBarsBehavior: Int
     var isAppearanceLightStatusBars: Boolean
+        get() = false
+        set(_) {}
     var isAppearanceLightNavigationBars: Boolean
-    fun hideSystemBars()
-    fun showSystemBars()
+        get() = false
+        set(_) {}
+    fun hide(types: Int)
+    fun show(types: Int)
 }
 
 internal fun shouldUseLightSystemBars(
@@ -40,18 +44,28 @@ internal fun applySystemBarAppearance(
     controller.isAppearanceLightNavigationBars = useLightBars
 }
 
+internal fun applyMobileFullscreen(
+    fullscreen: Boolean,
+    systemBarsController: SystemBarsController,
+) {
+    if (fullscreen) {
+        systemBarsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        systemBarsController.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        systemBarsController.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
 internal fun applyFullscreenSystemBars(
     controller: SystemBarsController,
     isDarkTheme: Boolean,
     fullscreen: Boolean,
 ) {
-    if (fullscreen) {
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hideSystemBars()
-    } else {
-        controller.showSystemBars()
-    }
+    applyMobileFullscreen(
+        fullscreen = fullscreen,
+        systemBarsController = controller,
+    )
     applySystemBarAppearance(
         controller = controller,
         isDarkTheme = isDarkTheme,
@@ -117,12 +131,12 @@ class MainActivity : ComponentActivity() {
                     controller.isAppearanceLightNavigationBars = value
                 }
 
-            override fun hideSystemBars() {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
+            override fun hide(types: Int) {
+                controller.hide(types)
             }
 
-            override fun showSystemBars() {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+            override fun show(types: Int) {
+                controller.show(types)
             }
         }
     }
