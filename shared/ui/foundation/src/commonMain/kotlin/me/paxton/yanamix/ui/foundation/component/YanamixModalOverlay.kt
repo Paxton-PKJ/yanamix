@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.CancellationException
 
 internal const val PortraitDrawerOverlayLayerPriority = 0
 internal const val SideSheetOverlayLayerPriority = 1
@@ -156,7 +157,13 @@ internal fun YanamixInTreeModalOverlay(
             // 等一帧让底层 Scaffold 解除 modalOverlayBackgroundIsolation 后再归还焦点。
             withFrameNanos {}
             latestRestoreFocusRequester.value?.let { requester ->
-                runCatching { requester.requestFocus() }
+                try {
+                    requester.requestFocus()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: IllegalStateException) {
+                    // 宿主焦点节点尚未完成附着或已卸载时忽略。
+                }
             }
         }
     }
@@ -199,7 +206,13 @@ internal fun YanamixInTreeModalOverlay(
             LaunchedEffect(visible, isTopmost) {
                 if (visible && isTopmost) {
                     withFrameNanos {}
-                    runCatching { panelFocusRequester.requestFocus() }
+                    try {
+                        panelFocusRequester.requestFocus()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: IllegalStateException) {
+                        // 弹窗节点尚未完成附着时忽略。
+                    }
                 }
             }
             Box(

@@ -209,11 +209,10 @@ internal fun rememberPlayerDanmakuController(
     // 消失，emitNewDanmaku 后续用新谓词跳过）。不放 danmakuContent lambda 内：lambda 实际在 overlay 独立 composition
     // invoke，跨 composition 订阅 collectAsState 不可靠（字体靠同 composition 的 danmakuState.config 生效，不能证明
     // blocklist 跨 composition 订阅成立）。setBlockPredicate 是普通函数，可在 LaunchedEffect 调用，无需走 composable 参数。
-    LaunchedEffect(blocklist) {
+    LaunchedEffect(blocklist, logger) {
         val active = blocklist.filter { it.enabled }
         val keywords = active.filterNot { it.isRegex }.map { it.pattern }
-        val regexes = active.filter { it.isRegex }
-            .mapNotNull { runCatching { Regex(it.pattern) }.getOrNull() }
+        val regexes = compileBlocklistRegexes(active, logger)
         danmakuState.setBlockPredicate { danmaku ->
             val text = danmaku.text
             keywords.any { text.contains(it, ignoreCase = true) } ||

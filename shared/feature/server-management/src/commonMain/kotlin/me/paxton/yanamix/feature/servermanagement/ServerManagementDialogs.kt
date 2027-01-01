@@ -17,6 +17,7 @@ import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -36,6 +37,7 @@ internal fun ServerCategoryManagerSheet(
     manager: ServerCategoryManagerUiState,
     onVisibleChange: (LibraryId, Boolean) -> Unit,
     onReorder: (List<LibraryId>) -> Unit,
+    onRetry: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val strings = serverCategoryManagerStrings()
@@ -56,10 +58,9 @@ internal fun ServerCategoryManagerSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = spacingM),
             )
-            is ServerCategoryManagerPhase.Error -> Text(
-                text = phase.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
+            is ServerCategoryManagerPhase.Error -> InlineErrorBanner(
+                message = phase.message,
+                onRetry = onRetry,
                 modifier = Modifier.padding(vertical = spacingM),
             )
             is ServerCategoryManagerPhase.Ready -> {

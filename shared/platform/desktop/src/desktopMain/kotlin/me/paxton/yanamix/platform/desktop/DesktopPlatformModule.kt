@@ -39,11 +39,11 @@ import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.file.JvmAppFileSystem
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.FileCrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.PlatformLogResources
-import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.network.NetworkType
@@ -81,7 +81,12 @@ fun desktopPlatformModule(): Module = module {
 	single { get<PlatformLogResources>().levelController }
 	single { get<PlatformLogResources>().storage } bind LogStorage::class
 	single<AppLogger> { get<PlatformLogResources>().logger }
-	single { NoopCrashReporter } bind CrashReporter::class
+	single {
+		FileCrashReporter(
+			logsDirectory = File(get<AppFileSystem>().directories.logs.value),
+			platformId = "desktop",
+		)
+	} bind CrashReporter::class
 		// Eager PlatformServices is the concrete production lifecycle root: resolving it constructs the
 		// appearance/network listeners, persistent log drain, and filesystem directory initializer.
 		single(createdAtStart = true) {

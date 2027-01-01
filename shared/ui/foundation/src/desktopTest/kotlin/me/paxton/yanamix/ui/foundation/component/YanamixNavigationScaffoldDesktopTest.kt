@@ -252,10 +252,80 @@ class YanamixNavigationScaffoldDesktopTest {
         composeRule.onNodeWithTag(ContentSecondItemTag).assertIsFocused()
     }
 
+    @Test
+    fun tvSnackbarHostAppliesOverscanPaddingAcrossSideBottomAndFullscreenLayouts() {
+        val layoutState = mutableStateOf(YanamixNavigationLayout.Side)
+        val showNavigation = mutableStateOf(true)
+        val isTv = mutableStateOf(true)
+
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsTv provides isTv.value) {
+                    Surface(Modifier.size(width = 960.dp, height = 540.dp)) {
+                        YanamixNavigationScaffold(
+                            layout = layoutState.value,
+                            items = emptyList(),
+                            compactItems = emptyList(),
+                            onItemSelected = {},
+                            showNavigation = showNavigation.value,
+                            snackbarHost = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 960.dp, height = 48.dp)
+                                        .testTag(SnackbarProbeTag),
+                                )
+                            },
+                        ) { _ ->
+                            Box(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Side layout on TV: snackbarHost must stay inside 48 dp horizontal and 27 dp vertical overscan.
+        val tvSideBounds = composeRule.onNodeWithTag(SnackbarProbeTag).getUnclippedBoundsInRoot()
+        assertTrue(tvSideBounds.left >= TvOverscanHorizontalPadding, "TV Side left ${tvSideBounds.left} < $TvOverscanHorizontalPadding")
+        assertTrue(tvSideBounds.right <= 960.dp - TvOverscanHorizontalPadding, "TV Side right ${tvSideBounds.right} > ${960.dp - TvOverscanHorizontalPadding}")
+        assertTrue(tvSideBounds.bottom <= 540.dp - TvOverscanVerticalPadding, "TV Side bottom ${tvSideBounds.bottom} > ${540.dp - TvOverscanVerticalPadding}")
+
+        // Fullscreen (showNavigation = false) on TV still protects snackbarHost with overscan padding.
+        composeRule.runOnIdle { showNavigation.value = false }
+        composeRule.waitForIdle()
+        val tvFullscreenBounds = composeRule.onNodeWithTag(SnackbarProbeTag).getUnclippedBoundsInRoot()
+        assertTrue(tvFullscreenBounds.left >= TvOverscanHorizontalPadding, "TV Fullscreen left ${tvFullscreenBounds.left}")
+        assertTrue(tvFullscreenBounds.right <= 960.dp - TvOverscanHorizontalPadding, "TV Fullscreen right ${tvFullscreenBounds.right}")
+        assertTrue(tvFullscreenBounds.bottom <= 540.dp - TvOverscanVerticalPadding, "TV Fullscreen bottom ${tvFullscreenBounds.bottom}")
+
+        // Bottom layout on TV also protects snackbarHost with overscan padding.
+        composeRule.runOnIdle {
+            layoutState.value = YanamixNavigationLayout.Bottom
+            showNavigation.value = true
+        }
+        composeRule.waitForIdle()
+        val tvBottomBounds = composeRule.onNodeWithTag(SnackbarProbeTag).getUnclippedBoundsInRoot()
+        assertTrue(tvBottomBounds.left >= TvOverscanHorizontalPadding, "TV Bottom left ${tvBottomBounds.left}")
+        assertTrue(tvBottomBounds.right <= 960.dp - TvOverscanHorizontalPadding, "TV Bottom right ${tvBottomBounds.right}")
+        assertTrue(tvBottomBounds.bottom <= 540.dp - TvOverscanVerticalPadding, "TV Bottom bottom ${tvBottomBounds.bottom}")
+
+        // Non-TV does not apply TV overscan padding to snackbarHost.
+        composeRule.runOnIdle {
+            isTv.value = false
+            layoutState.value = YanamixNavigationLayout.Side
+        }
+        composeRule.waitForIdle()
+        val desktopBounds = composeRule.onNodeWithTag(SnackbarProbeTag).getUnclippedBoundsInRoot()
+        assertEquals(0.dp, desktopBounds.left)
+        assertEquals(960.dp, desktopBounds.right)
+        assertEquals(540.dp, desktopBounds.bottom)
+    }
+
     private companion object {
         const val FullscreenContentTag = "navigation-scaffold-fullscreen-content"
         const val FullscreenInnerTag = "navigation-scaffold-fullscreen-inner"
         const val ContentFirstItemTag = "navigation-scaffold-content-first"
         const val ContentSecondItemTag = "navigation-scaffold-content-second"
+        const val SnackbarProbeTag = "navigation-scaffold-snackbar-probe"
     }
 }

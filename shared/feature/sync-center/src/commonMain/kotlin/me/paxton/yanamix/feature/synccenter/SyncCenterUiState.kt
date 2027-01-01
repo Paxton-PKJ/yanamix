@@ -2,19 +2,24 @@ package me.paxton.yanamix.feature.synccenter
 
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.SyncErrorKind
 
 /**
  * 同步中心 sheet 的内容状态：`SyncQueueObserver` 快照的 UI 投影（ADR-0072 决策 C）。
  *
- * [Loading] 与 [Content] 的 `groups` 为空是**两个不同的状态**，不是同一个状态的两种写法：
- * 状态源 `SyncQueueObserver.state` 是 `replay = 1` 的 `SharedFlow`，**首次发射之前没有任何值**，
- * 因此「还没读到队列」与「读到了、队列确实是空的」在数据层本就不同（stage plan §4 `.3` 空态两分支），
- * 界面不得把前者合并进后者——那会把「读失败 / 未就绪」显示成「没有待同步的更改」。
+ * [Loading]、[Error] 与 [Content] 的 `groups` 为空是**三个不同的状态**，不是同一个状态的写法：
+ * 状态源 `SyncQueueObserver.observation` 显式区分「还没读到」「读失败」与「读到了、队列确实是空的」，
+ * 界面不得把前两者合并进空队列——那会把「读失败 / 未就绪」显示成「没有待同步的更改」。
  */
 sealed interface SyncCenterUiState {
-    /** 订阅尚未发射（首次发射之前没有值）。 */
+    /** 订阅尚未发射（首次发射之前没有值，或手动重试读取进行中）。 */
     data object Loading : SyncCenterUiState
+
+    /** 本地队列读取失败（与 [Loading] 及空队列分开，ADR-0072 决策 C）。 */
+    data class Error(
+        val error: DomainError.StorageFailure,
+    ) : SyncCenterUiState
 
     data class Content(
         /** 按服务器分组，**顺序 = 该服务器在队列中首次出现的行序**（队列本身按 id 排序）。 */
@@ -24,6 +29,8 @@ sealed interface SyncCenterUiState {
         /** 网络门控当前状态，随快照更新（本模块不据此改变动作可用性——动作由队列状态决定）。 */
         val isOnline: Boolean,
         val clearConfirm: ClearConfirm,
+        /** 最近一次恢复动作（取消/重试/丢弃/清空）的本地存储错误；非空时展示本地化提示且不改列表。 */
+        val actionError: DomainError? = null,
     ) : SyncCenterUiState
 }
 

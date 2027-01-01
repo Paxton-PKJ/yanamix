@@ -20,6 +20,10 @@ import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -33,6 +37,7 @@ class StopConfirmationCoordinatorTest {
         online: Boolean = true,
         blockedScopes: MutableStateFlow<Set<BlockedScope>> = MutableStateFlow(emptySet()),
         sessionGenerations: MutableMap<String, Long> = mutableMapOf(),
+        logger: AppLogger? = null,
     ): Fixture {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(driver)
@@ -51,6 +56,7 @@ class StopConfirmationCoordinatorTest {
             blockedScopes = blockedScopes.asStateFlow(),
             isScopeBlocked = { s, u -> BlockedScope(s, u) in blockedScopes.value },
             sessionGenerationFor = { s -> sessionGenerations[s] ?: 0L },
+            logger = logger,
         )
         return Fixture(store, settings, tokens, network, blockedScopes, sessionGenerations, coordinator)
     }
@@ -196,6 +202,55 @@ class StopConfirmationCoordinatorTest {
         assertIs<DomainError.ExternalFailure>(closedResult.error)
     }
 
+    @Test
+    fun corruptStopPayloadLogsWarningInPublishStopOutcomeAndCommitOutcomeWithoutCrashing() = runTest {
+        val logger = RecordingStopLogger()
+        val fixture = newFixture(logger = logger)
+        val rawCorruptPayload = "{corrupt-stop-payload-secret-token"
+        val corruptOp = fixture.store.enqueue(
+            PendingOperationInput(
+                serverId = serverId,
+                userId = userId,
+                entityId = "media-corrupt",
+                kind = PendingOperationKind.ReportStop,
+                payload = rawCorruptPayload,
+            ),
+        )
+
+        fixture.coordinator.publishStopOutcome(
+            operation = corruptOp,
+            outcome = StopConfirmationOutcome.Confirmed,
+        )
+        val disposition = fixture.coordinator.publishStopCommitOutcome(
+            operation = corruptOp,
+            expectedSessionGeneration = 0L,
+            storedSessionStillMatches = true,
+        )
+
+        assertTrue(disposition.confirmedForNavigation)
+        assertTrue(disposition.eligibleForReconciliation)
+        assertEquals(2, logger.entries.size)
+        val publishEntry = logger.entries[0]
+        assertEquals(LogLevel.Warning, publishEntry.level)
+        assertEquals(SYNC_LOG_TAG, publishEntry.tag)
+        assertEquals(LogDomain.Playback, publishEntry.context?.domain)
+        assertTrue(publishEntry.message.contains("publishStopOutcome"))
+        assertTrue(publishEntry.message.contains("operationId=${corruptOp.id}"))
+        assertTrue(publishEntry.message.contains("exceptionType="))
+        assertFalse(publishEntry.message.contains("secret-token"))
+        assertFalse(publishEntry.message.contains(rawCorruptPayload))
+
+        val commitEntry = logger.entries[1]
+        assertEquals(LogLevel.Warning, commitEntry.level)
+        assertEquals(SYNC_LOG_TAG, commitEntry.tag)
+        assertEquals(LogDomain.Playback, commitEntry.context?.domain)
+        assertTrue(commitEntry.message.contains("publishStopCommitOutcome"))
+        assertTrue(commitEntry.message.contains("operationId=${corruptOp.id}"))
+        assertTrue(commitEntry.message.contains("exceptionType="))
+        assertFalse(commitEntry.message.contains("secret-token"))
+        assertFalse(commitEntry.message.contains(rawCorruptPayload))
+    }
+
     private data class Fixture(
         val store: PendingOperationStore,
         val settings: InMemorySettingsStore,
@@ -245,5 +300,21 @@ private class InMemoryTokenStore : TokenStore {
     override suspend fun read(key: String): String? = values[key]
     override suspend fun write(key: String, value: String?) {
         if (value == null) values.remove(key) else values[key] = value
+    }
+}
+
+private class RecordingStopLogger : AppLogger {
+    data class Entry(
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+        val cause: Throwable?,
+        val context: LogContext?,
+    )
+
+    val entries = mutableListOf<Entry>()
+
+    override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+        entries += Entry(level, tag, message, cause, context)
     }
 }

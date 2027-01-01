@@ -14,6 +14,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.logging.Level
+import java.util.logging.Logger
 import me.paxton.yanamix.videoplayer.ui.platform.Kernel32Ext
 
 @Composable
@@ -96,10 +98,17 @@ internal interface LinuxScreenSaverSession : AutoCloseable {
     override fun close()
 }
 
+private val LinuxScreenAwakeLogger: Logger = Logger.getLogger("KeepScreenAwake")
+
+internal fun logLinuxScreenAwakeWarning(message: String, cause: Throwable? = null) {
+    LinuxScreenAwakeLogger.log(Level.WARNING, message, cause)
+}
+
 internal class LinuxDbusScreenAwakeController(
     private val hasSessionBus: () -> Boolean = ::hasLinuxSessionBus,
     private val openSession: () -> LinuxScreenSaverSession? = ::openLibDbusScreenSaverSession,
     private val executor: Executor = DefaultLinuxScreenAwakeExecutor,
+    private val onWarning: (message: String, cause: Throwable?) -> Unit = ::logLinuxScreenAwakeWarning,
 ) : DesktopScreenAwakeController {
     private sealed interface LeaseState {
         data object Acquiring : LeaseState
@@ -125,7 +134,15 @@ internal class LinuxDbusScreenAwakeController(
             }
             if (releasedBeforeOpen) return@execute
 
-            val session = runCatching { openSession() }.getOrNull()
+            val session = try {
+                openSession()
+            } catch (error: Exception) {
+                onWarning("Linux D-Bus screen-awake session open failed (type=${error::class.simpleName})", error)
+                null
+            } catch (error: LinkageError) {
+                onWarning("Linux D-Bus screen-awake session open failed (type=${error::class.simpleName})", error)
+                null
+            }
             if (session == null) {
                 synchronized(lock) { state = LeaseState.Released }
                 return@execute
@@ -143,9 +160,15 @@ internal class LinuxDbusScreenAwakeController(
                 }
                 if (releasedBeforeInhibit) return@execute
 
-                val cookie = runCatching {
+                val cookie = try {
                     session.inhibit(SCREEN_SAVER_APP_NAME, SCREEN_SAVER_INHIBIT_REASON)
-                }.getOrNull()
+                } catch (error: Exception) {
+                    onWarning("Linux D-Bus screen-awake inhibit failed (type=${error::class.simpleName})", error)
+                    null
+                } catch (error: LinkageError) {
+                    onWarning("Linux D-Bus screen-awake inhibit failed (type=${error::class.simpleName})", error)
+                    null
+                }
                 if (cookie == null) {
                     synchronized(lock) { state = LeaseState.Released }
                     return@execute
@@ -163,11 +186,23 @@ internal class LinuxDbusScreenAwakeController(
                 }
                 if (releasedDuringInhibit) {
                     // 申请过程中已触发释放：立即在同一连接上撤销抑制，再由 finally 关闭连接。
-                    runCatching { session.uninhibit(cookie) }
+                    try {
+                        session.uninhibit(cookie)
+                    } catch (error: Exception) {
+                        onWarning("Linux D-Bus screen-awake uninhibit failed during acquire release (type=${error::class.simpleName})", error)
+                    } catch (error: LinkageError) {
+                        onWarning("Linux D-Bus screen-awake uninhibit failed during acquire release (type=${error::class.simpleName})", error)
+                    }
                 }
             } finally {
                 if (!keepSessionOpen) {
-                    runCatching { session.close() }
+                    try {
+                        session.close()
+                    } catch (error: Exception) {
+                        onWarning("Linux D-Bus screen-awake session close failed (type=${error::class.simpleName})", error)
+                    } catch (error: LinkageError) {
+                        onWarning("Linux D-Bus screen-awake session close failed (type=${error::class.simpleName})", error)
+                    }
                 }
             }
         }
@@ -191,9 +226,21 @@ internal class LinuxDbusScreenAwakeController(
             if (activeToRelease != null) {
                 executor.execute {
                     try {
-                        runCatching { activeToRelease.session.uninhibit(activeToRelease.cookie) }
+                        try {
+                            activeToRelease.session.uninhibit(activeToRelease.cookie)
+                        } catch (error: Exception) {
+                            onWarning("Linux D-Bus screen-awake uninhibit failed (type=${error::class.simpleName})", error)
+                        } catch (error: LinkageError) {
+                            onWarning("Linux D-Bus screen-awake uninhibit failed (type=${error::class.simpleName})", error)
+                        }
                     } finally {
-                        runCatching { activeToRelease.session.close() }
+                        try {
+                            activeToRelease.session.close()
+                        } catch (error: Exception) {
+                            onWarning("Linux D-Bus screen-awake session close failed on release (type=${error::class.simpleName})", error)
+                        } catch (error: LinkageError) {
+                            onWarning("Linux D-Bus screen-awake session close failed on release (type=${error::class.simpleName})", error)
+                        }
                     }
                 }
             }
@@ -253,15 +300,32 @@ private interface LibDbus : Library {
     fun dbus_message_iter_get_basic(iter: Pointer, value: Pointer)
 }
 
+internal fun <T> loadNativeDbusLibrary(
+    libraryNames: List<String> = listOf("dbus-1", "libdbus-1.so.3"),
+    loader: (String) -> T,
+    onWarning: (message: String, cause: Throwable?) -> Unit = ::logLinuxScreenAwakeWarning,
+): T? {
+    for (libraryName in libraryNames) {
+        try {
+            return loader(libraryName)
+        } catch (error: UnsatisfiedLinkError) {
+            onWarning("Failed to load Linux D-Bus library '$libraryName' (type=${error::class.simpleName})", error)
+        } catch (error: Exception) {
+            onWarning("Failed to initialize Linux D-Bus library '$libraryName' (type=${error::class.simpleName})", error)
+        }
+    }
+    return null
+}
+
 private val LoadedLibDbus: LibDbus? by lazy {
     // 优先按标准库名加载，在未安装 -dev 无版本软链的 Linux 桌面环境回退到 libdbus-1.so.3。
-    listOf("dbus-1", "libdbus-1.so.3").firstNotNullOfOrNull { libraryName ->
-        runCatching {
+    loadNativeDbusLibrary(
+        loader = { libraryName ->
             Native.load(libraryName, LibDbus::class.java).also { lib ->
                 lib.dbus_threads_init_default()
             }
-        }.getOrNull()
-    }
+        },
+    )
 }
 
 internal fun openLibDbusScreenSaverSession(

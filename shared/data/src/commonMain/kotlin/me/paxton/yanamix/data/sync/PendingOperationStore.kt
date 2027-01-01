@@ -22,6 +22,10 @@ import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.PendingOperation
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.mapStorageErrors
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
+import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -990,71 +994,85 @@ class PendingOperationStore(
      * place and is made immediately eligible by clearing next_attempt_at_epoch_ms,
      * response_received_at_epoch_ms, last_error_kind, and last_error_detail.
      */
-    suspend fun retryFailed(id: Long): FailedRetryResult = writeMutex.withLock {
-        withContext(storageContext) {
-            var result: FailedRetryResult = FailedRetryResult.NotFound
-            val now = clock()
-            cache.transaction {
-                val queries = cache.pendingOperationQueries
-                val failed = queries.selectById(id).executeAsOneOrNull()
-                if (failed == null || failed.state != PendingOperationState.Failed.name) return@transaction
-                val activeSameKind = queries.selectActiveByCoalesceKeyExcept(failed.coalesce_key, id).executeAsOneOrNull()
-                val superseded = if (activeSameKind != null) {
-                    true
-                } else if (isPlaybackOrWatchedKindName(failed.op_kind)) {
-                    val hasNewerActiveCrossKind = queries.selectNewerActivePlaybackOrWatchedIntentId(
-                        failed.server_id,
-                        failed.user_id,
-                        failed.entity_id,
-                        failed.id,
-                    ).executeAsOneOrNull() != null
-                    val maxConfirmedId = cache.pendingOperationWatermarkQueries
-                        .selectMaxConfirmedPlaybackOrWatchedId(
+    suspend fun retryFailed(id: Long): DomainResult<FailedRetryResult> = withQueueStorageBoundary(
+        operation = "retryFailed",
+        errorCode = DomainErrorCode.SyncQueueActionFailed,
+    ) {
+        writeMutex.withLock {
+            withContext(storageContext) {
+                var result: FailedRetryResult = FailedRetryResult.NotFound
+                val now = clock()
+                cache.transaction {
+                    val queries = cache.pendingOperationQueries
+                    val failed = queries.selectById(id).executeAsOneOrNull()
+                    if (failed == null || failed.state != PendingOperationState.Failed.name) return@transaction
+                    val activeSameKind = queries.selectActiveByCoalesceKeyExcept(failed.coalesce_key, id).executeAsOneOrNull()
+                    val superseded = if (activeSameKind != null) {
+                        true
+                    } else if (isPlaybackOrWatchedKindName(failed.op_kind)) {
+                        val hasNewerActiveCrossKind = queries.selectNewerActivePlaybackOrWatchedIntentId(
                             failed.server_id,
                             failed.user_id,
                             failed.entity_id,
-                        )
-                        .executeAsOneOrNull()
-                    hasNewerActiveCrossKind || (maxConfirmedId != null && maxConfirmedId > failed.id)
-                } else {
-                    false
+                            failed.id,
+                        ).executeAsOneOrNull() != null
+                        val maxConfirmedId = cache.pendingOperationWatermarkQueries
+                            .selectMaxConfirmedPlaybackOrWatchedId(
+                                failed.server_id,
+                                failed.user_id,
+                                failed.entity_id,
+                            )
+                            .executeAsOneOrNull()
+                        hasNewerActiveCrossKind || (maxConfirmedId != null && maxConfirmedId > failed.id)
+                    } else {
+                        false
+                    }
+                    if (superseded) {
+                        queries.deleteFailed(id)
+                        afterCommit { markTerminatedStopRowInactiveLocked(id) }
+                        result = FailedRetryResult.Superseded
+                    } else {
+                        queries.retryFailed(now, id)
+                        result = queries.selectById(id).executeAsOneOrNull()
+                            ?.let { FailedRetryResult.Requeued(it.toRecord()) }
+                            ?: FailedRetryResult.NotFound
+                    }
                 }
-                if (superseded) {
-                    queries.deleteFailed(id)
-                    afterCommit { markTerminatedStopRowInactiveLocked(id) }
-                    result = FailedRetryResult.Superseded
-                } else {
-                    queries.retryFailed(now, id)
-                    result = queries.selectById(id).executeAsOneOrNull()
-                        ?.let { FailedRetryResult.Requeued(it.toRecord()) }
-                        ?: FailedRetryResult.NotFound
-                }
+                stateChangeFlow.tryEmit(Unit)
+                if (result is FailedRetryResult.Requeued) changeChannel.trySend(Unit)
+                result
             }
-            stateChangeFlow.tryEmit(Unit)
-            if (result is FailedRetryResult.Requeued) changeChannel.trySend(Unit)
-            result
         }
     }
 
-    override suspend fun retryFailedOperation(id: Long) {
-        retryFailed(id)
-    }
+    override suspend fun retryFailedOperation(id: Long): DomainResult<Unit> =
+        when (val result = retryFailed(id)) {
+            is DomainResult.Success -> DomainResult.Success(Unit)
+            is DomainResult.Failure -> result
+        }
 
-    override suspend fun discardFailedOperation(id: Long) {
-        discardFailed(id)
-    }
+    override suspend fun discardFailedOperation(id: Long): DomainResult<Unit> =
+        when (val result = discardFailed(id)) {
+            is DomainResult.Success -> DomainResult.Success(Unit)
+            is DomainResult.Failure -> result
+        }
 
     /** Explicitly discard one Failed row; no automatic caller uses this command. */
-    suspend fun discardFailed(id: Long): Boolean = writeMutex.withLock {
-        withContext(storageContext) {
-            val deleted = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
-                ?.state == PendingOperationState.Failed.name
-            if (deleted) {
-                cache.pendingOperationQueries.deleteFailed(id)
-                markTerminatedStopRowInactiveLocked(id)
-                stateChangeFlow.tryEmit(Unit)
+    suspend fun discardFailed(id: Long): DomainResult<Boolean> = withQueueStorageBoundary(
+        operation = "discardFailed",
+        errorCode = DomainErrorCode.SyncQueueActionFailed,
+    ) {
+        writeMutex.withLock {
+            withContext(storageContext) {
+                val deleted = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
+                    ?.state == PendingOperationState.Failed.name
+                if (deleted) {
+                    cache.pendingOperationQueries.deleteFailed(id)
+                    markTerminatedStopRowInactiveLocked(id)
+                    stateChangeFlow.tryEmit(Unit)
+                }
+                deleted
             }
-            deleted
         }
     }
 
@@ -1071,19 +1089,24 @@ class PendingOperationStore(
      * 本地值的回退由既有 SQL 派生完成：effective 覆盖层不再 JOIN 到该行 ⇒ 派生列表按 effective
      * 过滤 ⇒ 所有存活订阅重发射（ADR-0072 决策 A 明确禁止「手动通知各页面」）。
      */
-    suspend fun cancelPending(id: Long): Boolean = writeMutex.withLock {
-        withContext(storageContext) {
-            var cancelled = false
-            cache.transaction {
-                val queries = cache.pendingOperationQueries
-                queries.cancelPending(id)
-                cancelled = queries.selectChanges().executeAsOne() > 0
-                if (cancelled) {
-                    afterCommit { markTerminatedStopRowInactiveLocked(id) }
+    suspend fun cancelPending(id: Long): DomainResult<Boolean> = withQueueStorageBoundary(
+        operation = "cancelPending",
+        errorCode = DomainErrorCode.SyncQueueActionFailed,
+    ) {
+        writeMutex.withLock {
+            withContext(storageContext) {
+                var cancelled = false
+                cache.transaction {
+                    val queries = cache.pendingOperationQueries
+                    queries.cancelPending(id)
+                    cancelled = queries.selectChanges().executeAsOne() > 0
+                    if (cancelled) {
+                        afterCommit { markTerminatedStopRowInactiveLocked(id) }
+                    }
                 }
+                if (cancelled) stateChangeFlow.tryEmit(Unit)
+                cancelled
             }
-            if (cancelled) stateChangeFlow.tryEmit(Unit)
-            cancelled
         }
     }
 
@@ -1092,27 +1115,32 @@ class PendingOperationStore(
      * **不动 `InFlight`**——请求已在发送中，删掉它只会让前驱的 `completeX` 无所依附，
      * 队列也会少掉一条真实在途记录。返回实际删除的行数（供确认框如实报数）。
      */
-    suspend fun clearQueue(serverId: String? = null): Int = writeMutex.withLock {
-        withContext(storageContext) {
-            var cleared = 0
-            cache.transaction {
-                val queries = cache.pendingOperationQueries
-                if (serverId == null) queries.clearPendingAndFailed() else queries.clearPendingAndFailedByServer(serverId)
-                cleared = queries.selectChanges().executeAsOne().toInt()
-            }
-            if (cleared > 0) {
-                terminatedPlaybackSessions.forEach { (session, record) ->
-                    if ((serverId == null || session.serverId == serverId) &&
-                        record.stopRowActive &&
-                        cache.pendingOperationQueries.selectById(record.stopOperationId).executeAsOneOrNull() == null
-                    ) {
-                        record.stopRowActive = false
-                    }
+    suspend fun clearQueue(serverId: String? = null): DomainResult<Int> = withQueueStorageBoundary(
+        operation = "clearQueue",
+        errorCode = DomainErrorCode.SyncQueueActionFailed,
+    ) {
+        writeMutex.withLock {
+            withContext(storageContext) {
+                var cleared = 0
+                cache.transaction {
+                    val queries = cache.pendingOperationQueries
+                    if (serverId == null) queries.clearPendingAndFailed() else queries.clearPendingAndFailedByServer(serverId)
+                    cleared = queries.selectChanges().executeAsOne().toInt()
                 }
-                reclaimAllSafeTerminatedSessionsLocked()
-                stateChangeFlow.tryEmit(Unit)
+                if (cleared > 0) {
+                    terminatedPlaybackSessions.forEach { (session, record) ->
+                        if ((serverId == null || session.serverId == serverId) &&
+                            record.stopRowActive &&
+                            cache.pendingOperationQueries.selectById(record.stopOperationId).executeAsOneOrNull() == null
+                        ) {
+                            record.stopRowActive = false
+                        }
+                    }
+                    reclaimAllSafeTerminatedSessionsLocked()
+                    stateChangeFlow.tryEmit(Unit)
+                }
+                cleared
             }
-            cleared
         }
     }
 
@@ -1199,10 +1227,53 @@ class PendingOperationStore(
             }
         }
 
-    override suspend fun failedOperations(): List<PendingOperationRecord> = writeMutex.withLock {
-        withContext(storageContext) {
-            cache.pendingOperationQueries.selectFailed().executeAsList().map(PendingOperation::toRecord)
+    override suspend fun failedOperations(): DomainResult<List<PendingOperationRecord>> = withQueueStorageBoundary(
+        operation = "failedOperations",
+        errorCode = DomainErrorCode.SyncQueueReadFailed,
+    ) {
+        writeMutex.withLock {
+            withContext(storageContext) {
+                cache.pendingOperationQueries.selectFailed().executeAsList().mapNotNull { row ->
+                    row.toRecordOrNull(logger)
+                }
+            }
         }
+    }
+
+    private suspend inline fun <T> withQueueStorageBoundary(
+        operation: String,
+        errorCode: DomainErrorCode,
+        block: suspend () -> T,
+    ): DomainResult<T> = mapStorageErrors(
+        mapFailure = { error ->
+            val errorType = error::class.simpleName ?: "Throwable"
+            logStorageFailure(operation = operation, errorType = errorType)
+            DomainResult.Failure(
+                DomainError.StorageFailure(
+                    message = "Sync queue storage operation failed: $operation.",
+                    cause = errorType,
+                    code = errorCode,
+                ),
+            )
+        },
+    ) {
+        DomainResult.Success(block())
+    }
+
+    private fun logStorageFailure(operation: String, errorType: String) {
+        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese ->
+                "同步队列存储操作失败：operation=$operation; errorType=$errorType"
+            else ->
+                "Sync queue storage operation failed: operation=$operation; errorType=$errorType"
+        }
+        logger?.log(
+            level = LogLevel.Error,
+            tag = "PendingOperationStore",
+            message = message,
+            cause = null,
+            context = LogContext(),
+        )
     }
 
     suspend fun drainBucket(
@@ -1521,6 +1592,44 @@ private fun coalesceKeyFor(
 
 private fun PendingOperationInput.coalesceKey(): String =
     coalesceKeyFor(serverId, userId, entityId, kind)
+
+private fun PendingOperation.toRecordOrNull(logger: AppLogger?): PendingOperationRecord? {
+    val parsedKind = PendingOperationKind.entries.firstOrNull { it.name == op_kind }
+    val parsedState = PendingOperationState.entries.firstOrNull { it.name == state }
+    if (parsedKind == null || parsedState == null) {
+        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese ->
+                "跳过损坏的同步队列记录：rowId=$id; invalidKind=${parsedKind == null}; invalidState=${parsedState == null}"
+            else ->
+                "Skipping corrupt sync queue record: rowId=$id; invalidKind=${parsedKind == null}; invalidState=${parsedState == null}"
+        }
+        logger?.log(
+            level = LogLevel.Warning,
+            tag = "PendingOperationStore",
+            message = message,
+            cause = null,
+            context = LogContext(),
+        )
+        return null
+    }
+    return PendingOperationRecord(
+        id = id,
+        serverId = server_id,
+        userId = user_id,
+        entityId = entity_id,
+        kind = parsedKind,
+        payload = payload,
+        coalesceKey = coalesce_key,
+        state = parsedState,
+        createdAtEpochMs = created_at_epoch_ms,
+        updatedAtEpochMs = updated_at_epoch_ms,
+        attemptCount = attempt_count,
+        nextAttemptAtEpochMs = next_attempt_at_epoch_ms,
+        responseReceivedAtEpochMs = response_received_at_epoch_ms,
+        lastErrorKind = last_error_kind,
+        lastErrorDetail = last_error_detail,
+    )
+}
 
 private fun PendingOperation.toRecord(): PendingOperationRecord = PendingOperationRecord(
     id = id,

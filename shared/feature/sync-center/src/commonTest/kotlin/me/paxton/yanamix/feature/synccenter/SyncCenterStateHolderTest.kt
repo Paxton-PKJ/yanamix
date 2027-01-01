@@ -356,20 +356,24 @@ class SyncCenterStateHolderTest {
         var clearQueueCalls = 0
             private set
 
-        override suspend fun cancel(id: Long) {
+        override suspend fun cancel(id: Long): DomainResult<Unit> {
             cancelled += id
+            return DomainResult.Success(Unit)
         }
 
-        override suspend fun retry(id: Long) {
+        override suspend fun retry(id: Long): DomainResult<Unit> {
             retried += id
+            return DomainResult.Success(Unit)
         }
 
-        override suspend fun discard(id: Long) {
+        override suspend fun discard(id: Long): DomainResult<Unit> {
             discarded += id
+            return DomainResult.Success(Unit)
         }
 
-        override suspend fun clearQueue() {
+        override suspend fun clearQueue(): DomainResult<Unit> {
             clearQueueCalls += 1
+            return DomainResult.Success(Unit)
         }
     }
 

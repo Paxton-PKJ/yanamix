@@ -61,6 +61,7 @@ fun ServerManagementRoute(
         onCloseTagEditor = { holder.closeTagEditor() },
         onServerCustomTagsChanged = { serverId, tags -> holder.replaceServerCustomTags(serverId, tags) },
         onCloseCategoryManager = { holder.closeCategoryManager() },
+        onRetryCategoryManager = { holder.retryCategoryManager() },
         onCategoryVisibleChange = { libraryId, visible -> holder.setCategoryVisible(libraryId, visible) },
         onCategoryReorder = { orderedIds -> holder.reorderCategories(orderedIds) },
         onOpenAggregationManager = { holder.openAggregationManager() },

@@ -154,6 +154,10 @@ fun presentDomainErrorCode(
             if (isChinese) "弹幕源请求异常，请稍后重试。" else "Danmaku provider request failed. Please try again."
         DomainErrorCode.DanmakuBindingSaveFailed ->
             if (isChinese) "弹幕选集绑定保存失败。" else "Failed to save danmaku episode binding."
+        DomainErrorCode.SyncQueueReadFailed ->
+            if (isChinese) "读取待同步队列失败，请重试。" else "Failed to read sync queue. Please try again."
+        DomainErrorCode.SyncQueueActionFailed ->
+            if (isChinese) "同步队列操作失败，本地存储读写异常。" else "Failed to update sync queue due to a local storage error."
     }
 }
 

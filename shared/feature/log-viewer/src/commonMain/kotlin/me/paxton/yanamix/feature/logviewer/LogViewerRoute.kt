@@ -92,6 +92,7 @@ private fun AppLogViewerBody(
         state = state,
         onFilterLevelSelected = { level -> scope.launch { holder.filterByLevel(level) } },
         trailingActions = trailingActions,
+        onRetry = { scope.launch { holder.load() } },
     )
 }
 
@@ -105,6 +106,7 @@ private fun MpvLogViewerBody(holder: MpvLogViewerStateHolder) {
         onMinLevelSelected = { level -> scope.launch { holder.setMinLevel(level) } },
         onToggleModule = { prefix -> scope.launch { holder.toggleModule(prefix) } },
         onClearModuleSelection = { scope.launch { holder.clearModuleSelection() } },
+        onRetry = { scope.launch { holder.load() } },
     )
 }
 

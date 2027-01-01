@@ -18,18 +18,25 @@ import androidx.compose.ui.platform.testTag
 import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.appPluralStringResource
 
 internal const val SyncCenterLoadingTestTag = "sync-empty-loading"
 internal const val SyncCenterEmptyTestTag = "sync-empty-none"
+internal const val SyncCenterErrorTestTag = "sync-empty-error"
+internal const val SyncCenterRetryLoadTestTag = "sync-retry-load"
+internal const val SyncCenterActionErrorTestTag = "sync-action-error"
 internal const val SyncClearTestTag = "sync-clear"
 internal const val SyncClearConfirmTestTag = "sync-clear-confirm"
 
@@ -65,8 +72,11 @@ fun SyncCenterContent(
     onConfirmClear: () -> Unit,
     onDismissClear: () -> Unit,
     onReLogin: (serverId: String) -> Unit,
+    onRetryLoad: () -> Unit = {},
+    onDismissActionError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val displayLanguage = LocalAppDisplayLanguage.current
     Column(modifier = modifier.fillMaxSize()) {
         HeaderRow(state = state, onClearAll = onClearAll)
         Column(
@@ -79,7 +89,52 @@ fun SyncCenterContent(
             when (state) {
                 SyncCenterUiState.Loading -> StatusText(tag = SyncCenterLoadingTestTag, text = loadingText)
 
-                is SyncCenterUiState.Content ->
+                is SyncCenterUiState.Error -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = spacingS)
+                            .testTag(SyncCenterErrorTestTag),
+                    ) {
+                        Text(
+                            text = presentDomainError(state.error, displayLanguage),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
+                        )
+                        TextButton(
+                            onClick = onRetryLoad,
+                            modifier = Modifier
+                                .padding(top = spacingXS)
+                                .testTag(SyncCenterRetryLoadTestTag),
+                        ) {
+                            Text(retryText)
+                        }
+                    }
+                }
+
+                is SyncCenterUiState.Content -> {
+                    state.actionError?.let { actionError ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = spacingS)
+                                .testTag(SyncCenterActionErrorTestTag),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = presentDomainError(actionError, displayLanguage),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .statusLiveRegion(StatusLiveRegionRole.Status),
+                            )
+                            TextButton(onClick = onDismissActionError) {
+                                Text(closeText)
+                            }
+                        }
+                    }
                     if (state.groups.isEmpty()) {
                         StatusText(tag = SyncCenterEmptyTestTag, text = emptyQueueText)
                     } else {
@@ -93,6 +148,7 @@ fun SyncCenterContent(
                             )
                         }
                     }
+                }
             }
         }
     }
@@ -292,6 +348,7 @@ private fun ClearQueueDialog(inFlightCount: Int, onConfirm: () -> Unit, onDismis
 private val syncTitleText: String @Composable get() = appStringResource(AppStrings.sync_center_title)
 private val clearText: String @Composable get() = appStringResource(AppStrings.sync_center_clear)
 private val cancelText: String @Composable get() = appStringResource(AppStrings.common_cancel)
+private val closeText: String @Composable get() = appStringResource(AppStrings.common_close)
 private val retryText: String @Composable get() = appStringResource(AppStrings.sync_center_retry)
 private val discardText: String @Composable get() = appStringResource(AppStrings.sync_center_discard)
 private val reLoginText: String @Composable get() = appStringResource(AppStrings.sync_center_relogin)

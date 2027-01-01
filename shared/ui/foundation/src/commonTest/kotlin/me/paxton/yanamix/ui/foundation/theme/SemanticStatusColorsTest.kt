@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.compositeOver
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.resolveSnackbarFocusRingColor
 import me.paxton.yanamix.ui.foundation.component.resolveSnackbarIconColor
 
 /**
@@ -97,6 +98,12 @@ class SemanticStatusColorsTest {
                     "$name snackbar($severity) on inverseSurface contrast $ratio < $MinNonTextContrastRatio",
                 )
             }
+            val focusRingColor = resolveSnackbarFocusRingColor(scheme)
+            val focusRingRatio = contrastRatio(focusRingColor, scheme.inverseSurface)
+            assertTrue(
+                focusRingRatio >= MinNonTextContrastRatio,
+                "$name snackbar focusRing on inverseSurface contrast $focusRingRatio < $MinNonTextContrastRatio",
+            )
         }
     }
 

@@ -57,24 +57,7 @@ class SettingsStateHolder(
     private val subtitleLanguageMutex = Mutex()
 
     init {
-        val generation = ++measurementGeneration
-        scope.launch {
-            var cacheSize: CacheSizeMeasurement? = null
-            var cacheMeasurementError: String? = null
-            try {
-                cacheSize = withContext(ioDispatcher) { cacheMaintenance.measure() }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                cacheMeasurementError = error.message ?: error.toString()
-            }
-            if (generation != measurementGeneration) return@launch
-            val current = _state.value as? SettingsUiState.Content ?: return@launch
-            _state.value = current.copy(
-                cacheSize = cacheSize ?: current.cacheSize,
-                cacheClearError = cacheMeasurementError,
-            )
-        }
+        measureCache()
         scope.launch {
             try {
                 val preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey)
@@ -291,6 +274,51 @@ class SettingsStateHolder(
         }
     }
 
+    fun retryMeasureCache() {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        if (current.isClearingCache) return
+        measureCache()
+    }
+
+    fun dismissCacheMeasureError() {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        if (current.cacheMeasureError != null) {
+            _state.value = current.copy(cacheMeasureError = null)
+        }
+    }
+
+    fun dismissCacheClearError() {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        if (current.cacheClearError != null) {
+            _state.value = current.copy(cacheClearError = null)
+        }
+    }
+
+    private fun measureCache() {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        val generation = ++measurementGeneration
+        if (current.cacheMeasureError != null) {
+            _state.value = current.copy(cacheMeasureError = null)
+        }
+        scope.launch {
+            var cacheSize: CacheSizeMeasurement? = null
+            var cacheMeasurementError: String? = null
+            try {
+                cacheSize = withContext(ioDispatcher) { cacheMaintenance.measure() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                cacheMeasurementError = error.message ?: error.toString()
+            }
+            if (generation != measurementGeneration) return@launch
+            val latest = _state.value as? SettingsUiState.Content ?: return@launch
+            _state.value = latest.copy(
+                cacheSize = cacheSize ?: latest.cacheSize,
+                cacheMeasureError = cacheMeasurementError,
+            )
+        }
+    }
+
     fun clearCache() {
         val current = _state.value as? SettingsUiState.Content ?: return
         val generation = ++measurementGeneration
@@ -313,6 +341,7 @@ class SettingsStateHolder(
                     _state.value = latest.copy(
                         cacheSize = newSize ?: latest.cacheSize,
                         isClearingCache = false,
+                        cacheMeasureError = if (newSize != null) null else latest.cacheMeasureError,
                         cacheClearError = clearError,
                     )
                 }

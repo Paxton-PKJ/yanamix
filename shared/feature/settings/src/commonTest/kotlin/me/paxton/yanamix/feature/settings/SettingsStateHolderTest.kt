@@ -207,6 +207,88 @@ class SettingsStateHolderTest {
         assertFalse("/secret/settings.db" in message)
     }
 
+    @Test
+    fun initialMeasurementFailureWritesCacheMeasureErrorNotCacheClearError() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = MemorySettingsStore()
+        val maintenance = FakeCacheMaintenance(measurementsBeforeFailure = 0)
+        val holder = newHolder(store, maintenance, dispatcher)
+        advanceUntilIdle()
+
+        val content = holder.content()
+        assertNotNull(content.cacheMeasureError)
+        assertTrue(content.cacheMeasureError.contains("measure failed"))
+        assertEquals(null, content.cacheClearError)
+    }
+
+    @Test
+    fun retryMeasureCacheRecoversAndGuardsAgainstStaleFailure() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = MemorySettingsStore()
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val recoveredMeasurement = measurement(clearableBytes = 64L, userContentBytes = 16L)
+        var calls = 0
+        val maintenance = object : CacheMaintenance {
+            override suspend fun clearAll(): CacheClearResult = CacheClearResult(CacheComponent.entries.toSet())
+            override suspend fun measure(): CacheSizeMeasurement {
+                calls++
+                return when (calls) {
+                    1 -> error("initial disk error")
+                    2 -> {
+                        firstStarted.complete(Unit)
+                        releaseFirst.await()
+                        error("stale retry error")
+                    }
+                    else -> recoveredMeasurement
+                }
+            }
+        }
+        val holder = newHolder(store, maintenance, dispatcher)
+        advanceUntilIdle()
+        assertTrue(holder.content().cacheMeasureError.orEmpty().contains("initial disk error"))
+
+        // Start a slow retry that will fail, then supersede it with a newer retry that succeeds.
+        holder.retryMeasureCache()
+        runCurrent()
+        firstStarted.await()
+
+        holder.retryMeasureCache()
+        runCurrent()
+        releaseFirst.complete(Unit)
+        advanceUntilIdle()
+
+        val content = holder.content()
+        assertEquals(recoveredMeasurement, content.cacheSize)
+        assertEquals(null, content.cacheMeasureError)
+        assertEquals(null, content.cacheClearError)
+    }
+
+    @Test
+    fun dismissCacheMeasureErrorAndDismissCacheClearErrorClearOnlyTargetField() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = MemorySettingsStore()
+        val maintenance = FakeCacheMaintenance(
+            clearFailure = IllegalStateException("clear error"),
+            measurementsBeforeFailure = 0,
+        )
+        val holder = newHolder(store, maintenance, dispatcher)
+        advanceUntilIdle()
+        holder.clearCache()
+        advanceUntilIdle()
+
+        assertNotNull(holder.content().cacheMeasureError)
+        assertNotNull(holder.content().cacheClearError)
+
+        holder.dismissCacheMeasureError()
+        assertEquals(null, holder.content().cacheMeasureError)
+        assertNotNull(holder.content().cacheClearError)
+
+        holder.dismissCacheClearError()
+        assertEquals(null, holder.content().cacheMeasureError)
+        assertEquals(null, holder.content().cacheClearError)
+    }
+
     private fun newHolder(
         store: MemorySettingsStore,
         maintenance: CacheMaintenance,
