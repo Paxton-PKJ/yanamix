@@ -101,6 +101,7 @@ internal class AppRouteHostChrome(
     val libraryNavButtonTopAnchor: Dp,
     val orientationUi: OrientationUi,
     val uiFormFactor: UiFormFactor,
+    val desktopMediampAvailable: Boolean = uiFormFactor == UiFormFactor.Desktop,
     val windowSizeClass: WindowSizeClass,
     val layoutProfile: LayoutProfile,
     val inputProfile: InputProfile,
@@ -331,6 +332,7 @@ internal fun AppRouteHost(
                 padding = padding,
                 settingsHolder = state.rootPageHolders.settingsHolder.value,
                 uiFormFactor = chrome.uiFormFactor,
+                desktopMediampAvailable = chrome.desktopMediampAvailable,
             )
         }
         entry<AppRoute.AppearanceSettings> {

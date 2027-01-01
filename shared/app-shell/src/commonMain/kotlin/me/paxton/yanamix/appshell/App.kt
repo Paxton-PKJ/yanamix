@@ -916,6 +916,7 @@ private fun AppShell(
                             libraryNavButtonTopAnchor = libraryNavButtonTopAnchor,
                             orientationUi = orientationUi,
                             uiFormFactor = uiFormFactor,
+                            desktopMediampAvailable = isDesktopMediampBackendAvailable(playerFactory.capabilities),
                             windowSizeClass = windowSizeClass,
                             layoutProfile = layoutProfile,
                             inputProfile = inputProfile,
