@@ -18,6 +18,8 @@ import java.util.Properties
 import java.util.UUID
 import jdk.jfr.Recording
 import kotlin.system.exitProcess
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal const val GC_CANDIDATE_MODE = "yanamix.experiment.explicitGcMode"
 internal const val GC_CANDIDATE_WORKTREE = "yanamix.diagnostics.gcCandidateWorktree"
@@ -66,6 +68,7 @@ internal class GcCandidateCapture private constructor(
     val captureId: String,
     private val recording: Recording,
     private val receipt: Properties,
+    private val logger: AppLogger? = null,
 ) : AutoCloseable {
     private var sequence = 0L
     private var closed = false
@@ -111,7 +114,11 @@ internal class GcCandidateCapture private constructor(
             recording.close()
             receipt.setProperty("state", "completed")
             writeReceipt()
-            System.err.println("[Yanamix GC] capture complete: ${directory.resolve("receipt.properties")}")
+            logger?.log(
+                LogLevel.Info,
+                "GcCandidateCapture",
+                "[Yanamix GC] capture complete: ${directory.resolve("receipt.properties")}",
+            )
         } catch (failure: Throwable) {
             receipt.setProperty("state", "failed")
             receipt.setProperty("failure_class", failure.javaClass.name)
@@ -125,7 +132,7 @@ internal class GcCandidateCapture private constructor(
     }
 
     companion object {
-        fun startIfRequested(): GcCandidateCapture? {
+        fun startIfRequested(logger: AppLogger? = null): GcCandidateCapture? {
             val rawProfile = System.getProperty(GC_CAPTURE_PROFILE)
             val profile = GcCaptureProfile.parse(rawProfile)
             val mode = GcCandidateMode.parse(System.getProperty(GC_CANDIDATE_MODE))
@@ -135,7 +142,7 @@ internal class GcCandidateCapture private constructor(
             }
             val root = System.getProperty(GC_CANDIDATE_WORKTREE)
             check(!root.isNullOrBlank()) { "GC candidate requires the run task's worktree identity" }
-            return start(Path.of(root), mode, profile)
+            return start(Path.of(root), mode, profile, logger = logger)
         }
 
         /** The caller's application loop must RETURN rather than call System.exit.
@@ -143,8 +150,8 @@ internal class GcCandidateCapture private constructor(
          * second shutdown hook races an already-stopped recorder. Own the order:
          * application loop returns -> close/dump -> the original process exit.
          */
-        fun runApplication(block: () -> Unit): Nothing {
-            checkNotNull(startIfRequested()) { "GC candidate mode is not configured" }.use {
+        fun runApplication(logger: AppLogger? = null, block: () -> Unit): Nothing {
+            checkNotNull(startIfRequested(logger = logger)) { "GC candidate mode is not configured" }.use {
                 StallTraceContext.mark(StallTraceKind.AppLoopStarted)
                 try {
                     block()
@@ -157,7 +164,12 @@ internal class GcCandidateCapture private constructor(
             exitProcess(0)
         }
 
-        fun start(worktree: Path, mode: GcCandidateMode, profile: GcCaptureProfile = GcCaptureProfile.Gc): GcCandidateCapture {
+        fun start(
+            worktree: Path,
+            mode: GcCandidateMode,
+            profile: GcCaptureProfile = GcCaptureProfile.Gc,
+            logger: AppLogger? = null,
+        ): GcCandidateCapture {
             check(System.getProperty("os.name").startsWith("Windows")) { "GC/PresentMon candidate requires Windows QPC" }
             val bean = checkNotNull(ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean::class.java)) {
                 "HotSpot GC options unavailable"
@@ -214,7 +226,7 @@ internal class GcCandidateCapture private constructor(
                         properties.setProperty("profile_setting.$key", value)
                     }
                 }
-                val capture = GcCandidateCapture(directory, id, recording, properties)
+                val capture = GcCandidateCapture(directory, id, recording, properties, logger)
                 capture.writeReceipt(first = true)
                 recording.start()
                 capture.markClock()
@@ -222,8 +234,18 @@ internal class GcCandidateCapture private constructor(
                     StallTraceContext.activate(id)
                     StallTraceContext.mark(StallTraceKind.CaptureStarted)
                 }
-                System.err.println("[Yanamix GC] mode=${mode.value} effective concurrent=${flags["ExplicitGCInvokesConcurrent"]}; receipt: ${directory.resolve("receipt.properties")}")
-                if (profile == GcCaptureProfile.Stalls) System.err.println("[Yanamix stalls] profile=stalls version=1; sampling and wait events active")
+                logger?.log(
+                    LogLevel.Info,
+                    "GcCandidateCapture",
+                    "[Yanamix GC] mode=${mode.value} effective concurrent=${flags["ExplicitGCInvokesConcurrent"]}; receipt: ${directory.resolve("receipt.properties")}",
+                )
+                if (profile == GcCaptureProfile.Stalls) {
+                    logger?.log(
+                        LogLevel.Info,
+                        "GcCandidateCapture",
+                        "[Yanamix stalls] profile=stalls version=1; sampling and wait events active",
+                    )
+                }
                 return capture
             } catch (failure: Throwable) {
                 StallTraceContext.deactivate(id)

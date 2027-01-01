@@ -10,10 +10,15 @@ import me.paxton.yanamix.data.player.playerEngineSettingsModule
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule
 import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import org.koin.compose.KoinContext
 import org.koin.core.KoinApplication
 import org.koin.core.module.Module
+import org.koin.dsl.module
 
 /**
  * The platform entry owns this container. No Activity or composition belongs in its modules.
@@ -31,6 +36,7 @@ fun createYanamixApplication(
     val definitions = listOfNotNull(
         dataModule,
         platformModule,
+        playerDiagnosticLoggingModule(),
         playerBackendModule,
         datasourceModule,
         danmakuModule,
@@ -53,6 +59,25 @@ fun createYanamixApplication(
             failure.addSuppressed(closeFailure)
         }
         throw failure
+    }
+}
+
+private fun playerDiagnosticLoggingModule(): Module = module {
+    single<PlayerDiagnosticLogger> {
+        val appLogger = getOrNull<AppLogger>()
+        if (appLogger == null) {
+            PlayerDiagnosticLogger.Noop
+        } else {
+            PlayerDiagnosticLogger { level, tag, message, cause ->
+                val mappedLevel = when (level) {
+                    PlayerDiagnosticLogLevel.Debug -> LogLevel.Debug
+                    PlayerDiagnosticLogLevel.Info -> LogLevel.Info
+                    PlayerDiagnosticLogLevel.Warning -> LogLevel.Warning
+                    PlayerDiagnosticLogLevel.Error -> LogLevel.Error
+                }
+                appLogger.log(mappedLevel, tag, message, cause)
+            }
+        }
     }
 }
 

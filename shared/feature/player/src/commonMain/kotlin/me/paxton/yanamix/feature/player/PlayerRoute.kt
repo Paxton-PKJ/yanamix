@@ -198,7 +198,7 @@ fun PlayerRoute(
     // PlayerScreenshotActionController（见 PlayerScreenshotAction.kt）：后端只提供 capture、平台只提供
     // save，route 只做透明转发。可测试的生命周期规则——重复点击不排队、换集/卸载取消、旧轮次迟到结果
     // 不污染新轮次——都在那个类里。
-    val screenshotSaver = rememberPlayerScreenshotSaver()
+    val screenshotSaver = rememberPlayerScreenshotSaver(logger = appLogger)
     val screenshotController = remember(routeScope, appLogger) {
         PlayerScreenshotActionController(scope = routeScope, logger = appLogger)
     }

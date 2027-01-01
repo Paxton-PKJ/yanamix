@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
+import me.paxton.yanamix.videoplayer.api.diagnostics.warn
 
 /**
  * 用**本次唯一**的临时 PNG 承接 MediaMP 上游 `Screenshots.takeScreenshot` 的文件输出，读回并校验为
@@ -58,6 +60,7 @@ internal object MediampScreenshot {
      */
     suspend fun capture(
         createTempFile: () -> File = { File.createTempFile(TEMP_FILE_PREFIX, TEMP_FILE_SUFFIX) },
+        diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
         writePng: suspend (path: String) -> Unit,
     ): PlayerResult<PlayerScreenshot> {
         // 创建与清理放在**同一个** IO 作用域内：tempFile 在 try 之前被持有，无论成功、局部失败还是
@@ -95,9 +98,9 @@ internal object MediampScreenshot {
                 // 显式处理清理失败：不再忽略 delete=false。删除失败会留下一个本应用专属前缀的临时 PNG，
                 // 记一条可观测告警（含路径），不静默放过。
                 if (!tempFile.delete() && tempFile.exists()) {
-                    System.err.println(
-                        "[Yanamix mediamp][warn] could not delete the temporary screenshot file " +
-                            tempFile.absolutePath,
+                    diagnosticLogger.warn(
+                        tag = "MediampScreenshot",
+                        message = "could not delete the temporary screenshot file ${tempFile.absolutePath}",
                     )
                 }
             }

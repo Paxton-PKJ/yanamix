@@ -11,6 +11,8 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicLong
 import me.paxton.yanamix.danmaku.ui.DanmakuFrameSource
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal const val DANMAKU_FRAME_SOURCE = "yanamix.experiment.danmakuFrameSource"
 internal const val DANMAKU_FRAME_SOURCE_FAILURE = "yanamix.diagnostics.danmakuFrameSourceFailure"
@@ -29,7 +31,8 @@ internal fun configuredDanmakuFrameSource(
 internal fun rememberDesktopDanmakuFrameSource(
     window: Window,
     mainWindowContainsPlayer: Boolean,
-    owner: DesktopDanmakuFrameSourceOwner = remember(window) { DesktopDanmakuFrameSourceOwner() },
+    logger: AppLogger? = null,
+    owner: DesktopDanmakuFrameSourceOwner = remember(window, logger) { DesktopDanmakuFrameSourceOwner(logger = logger) },
 ): DanmakuFrameSource {
     val source = owner.sourceFor(window, mainWindowContainsPlayer)
     DisposableEffect(owner) { onDispose { owner.close() } }
@@ -38,6 +41,7 @@ internal fun rememberDesktopDanmakuFrameSource(
 
 internal class WindowVBlankFrameSource(
     window: Window,
+    private val logger: AppLogger? = null,
     private val createDriver: (WinDef.HWND, Long) -> BlockingFramePulse = { handle, id -> WindowsVBlankDriver(handle, id) },
 ) : DanmakuFrameSource, AutoCloseable {
     val sourceId: Long = sequence.incrementAndGet()
@@ -67,7 +71,12 @@ internal class WindowVBlankFrameSource(
 
     private fun reportFailure(cause: Throwable) {
         System.getProperties().putIfAbsent(DANMAKU_FRAME_SOURCE_FAILURE, cause.toString())
-        System.err.println("[Yanamix display clock] FAILED: $cause")
+        logger?.log(
+            LogLevel.Error,
+            "WindowVBlankFrameSource",
+            "[Yanamix display clock] FAILED: $cause",
+            cause = cause,
+        )
     }
 
     companion object { private val sequence = AtomicLong() }

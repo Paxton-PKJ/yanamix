@@ -40,3 +40,16 @@ tasks.register<Exec>("checkUiI18n") {
         }
     commandLine(command)
 }
+
+tasks.register<Exec>("checkLoggingBypasses") {
+    group = "verification"
+    description = "Verify production Kotlin sources contain no unallowlisted direct logging bypasses."
+    val isWindows = System.getProperty("os.name").lowercase().contains("windows")
+    val command = mutableListOf(if (isWindows) "python" else "python3", "tools/ci/check_logging_bypasses.py")
+    providers.gradleProperty("loggingBypassBaseRef").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.let { baseRef ->
+            command += listOf("--base-ref", baseRef)
+        }
+    commandLine(command)
+}

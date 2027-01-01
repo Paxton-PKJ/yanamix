@@ -21,6 +21,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
 
 /**
@@ -275,30 +278,39 @@ class DesktopPlayerScreenshotSaverTest {
     @Test
     fun cleanupFailureIsObservableAndKeepsTheSavedResult() = runTest {
         // 提交成功后临时文件本应被 move 消费掉；注入一个「删除恒失败、exists 恒真」的受控文件模拟残留，
-        // 验证清理失败被显式、可观察地告警（与 MediampScreenshot.capture 同口径），且**不改变**已成功保存
-        // 的结果。真实路径仍在目标同目录（同卷），故 Files.move 成功；只有末尾 delete/exists 被改写。
+        // 验证清理失败通过 AppLogger 显式、可观察地告警（与 MediampScreenshot.capture 同口径），且**不改变**
+        // 已成功保存的结果。真实路径仍在目标同目录（同卷），故 Files.move 成功；只有末尾 delete/exists 被改写。
         val target = File(workDir, "saved-despite-leftover.png")
         val bytes = pngLikeBytes(9)
-        val originalErr = System.err
-        val captured = ByteArrayOutputStream()
-        val result = try {
-            System.setErr(PrintStream(captured, true))
-            writeScreenshotAtomically(
-                PlayerScreenshot(bytes, 2, 2),
-                target,
-                createTempFile = { directory ->
-                    UndeletableTempFile(File.createTempFile("yanamix-screenshot-", ".tmp", directory).path)
-                },
-            )
-        } finally {
-            System.setErr(originalErr)
+        val logged = mutableListOf<Triple<LogLevel, String, String>>()
+        val logger = object : AppLogger {
+            override fun log(
+                level: LogLevel,
+                tag: String,
+                message: String,
+                cause: Throwable?,
+                context: LogContext?,
+            ) {
+                logged += Triple(level, tag, message)
+            }
         }
+        val result = writeScreenshotAtomically(
+            PlayerScreenshot(bytes, 2, 2),
+            target,
+            createTempFile = { directory ->
+                UndeletableTempFile(File.createTempFile("yanamix-screenshot-", ".tmp", directory).path)
+            },
+            logger = logger,
+        )
 
         assertEquals(PlayerScreenshotSaveResult.Saved, result)
         assertContentEquals(bytes, target.readBytes(), "the commit must still have written the target")
         assertTrue(
-            captured.toString().contains("could not delete the temporary screenshot file"),
-            "a failed cleanup must be reported observably, captured stderr was: $captured",
+            logged.any { (level, _, message) ->
+                level == LogLevel.Warning &&
+                    message.contains("could not delete the temporary screenshot file")
+            },
+            "a failed cleanup must be reported observably via AppLogger, captured was: $logged",
         )
         assertTrue(
             leftoverTempFiles(workDir).isEmpty(),

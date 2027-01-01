@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 
 /**
  * 截图产物的**受控验证**：用一个可编程的 writer 覆盖上游公开 API 表达不出来的失败面。
@@ -151,26 +153,30 @@ class MediampScreenshotTest {
     @Test
     fun cleanupFailureIsObservableAndKeepsTheSuccessfulResult() = runTest {
         // delete() 失败（返回 false 且文件仍在）不得静默忽略，也不得把已成功的捕获变成失败；本用例断言
-        // 告警真的被写出（可观察），且结果仍是 Success。
+        // 告警通过 PlayerDiagnosticLogger 报告（可观察），且结果仍是 Success。
         val real = File.createTempFile("yanamix-screenshot-test-", ".png").apply { deleteOnExit() }
         val bytes = pngBytes(width = 3, height = 3)
-        val originalErr = System.err
-        val captured = ByteArrayOutputStream()
+        val logged = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val logger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            logged += Triple(level, tag, message)
+        }
         val result = try {
-            System.setErr(PrintStream(captured, true))
             MediampScreenshot.capture(
                 createTempFile = { UndeletableFile(real.path) },
                 writePng = { path -> File(path).writeBytes(bytes) },
+                diagnosticLogger = logger,
             )
         } finally {
-            System.setErr(originalErr)
             real.delete()
         }
 
         assertIs<PlayerResult.Success<me.paxton.yanamix.videoplayer.api.PlayerScreenshot>>(result)
         assertTrue(
-            captured.toString().contains("could not delete the temporary screenshot file"),
-            "a failed cleanup must be reported observably, captured stderr was: ${captured}",
+            logged.any { (level, _, message) ->
+                level == PlayerDiagnosticLogLevel.Warning &&
+                    message.contains("could not delete the temporary screenshot file")
+            },
+            "a failed cleanup must be reported observably via PlayerDiagnosticLogger, captured was: $logged",
         )
     }
 

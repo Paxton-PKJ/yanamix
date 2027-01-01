@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
+import me.paxton.yanamix.danmaku.api.error
 import me.paxton.yanamix.danmaku.ui.ComposeDanmakuTextRenderer
 import me.paxton.yanamix.danmaku.ui.DanmakuTextRenderer
 import me.paxton.yanamix.danmaku.ui.DanmakuTextRendererFrame
@@ -42,6 +44,7 @@ internal class DesktopAtlasTextRenderer(
     override val initialWidthPreparationEnabled: Boolean = resolveInitialWidthPreparation(System.getProperty(INITIAL_WIDTH_PREPARATION_PROPERTY)),
     override val continuousWidthPreparationEnabled: Boolean = resolveContinuousWidthPreparation(System.getProperty(CONTINUOUS_WIDTH_PREPARATION_PROPERTY)),
     override val cohortWidthPreparationEnabled: Boolean = resolveCohortWidthPreparation(System.getProperty(COHORT_WIDTH_PREPARATION_PROPERTY)),
+    private val logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
     private val beforeBuild: () -> Unit = {},
 ) : DanmakuTextRenderer, DanmakuInitialWidthPreparer, RememberObserver {
     // Keyed by the fill layout; [outline] is the layout drawn under it when this asset was captured.
@@ -106,8 +109,7 @@ internal class DesktopAtlasTextRenderer(
             } catch (cause: Throwable) {
                 failure.compareAndSet(null, cause)
                 if (closed) {
-                    System.err.println("[Yanamix danmaku atlas] initialization failed during close")
-                    cause.printStackTrace()
+                    logger.error("DanmakuAtlas", "Initialization failed during close", cause)
                 }
                 requestRedraw()
             }
@@ -317,8 +319,7 @@ internal class DesktopAtlasTextRenderer(
         } catch (cause: Throwable) {
             failure.compareAndSet(null, cause)
             if (closed) {
-                System.err.println("[Yanamix danmaku atlas] preparation failed during close")
-                cause.printStackTrace()
+                logger.error("DanmakuAtlas", "Preparation failed during close", cause)
             }
             requestRedraw()
         } finally {
@@ -402,8 +403,7 @@ internal class DesktopAtlasTextRenderer(
                 workspace = null
             } catch (cause: Throwable) {
                 failure.compareAndSet(null, cause)
-                System.err.println("[Yanamix danmaku atlas] CPU workspace release failed")
-                cause.printStackTrace()
+                logger.error("DanmakuAtlas", "CPU workspace release failed", cause)
             } finally { workerClosed.countDown() }
         }
         executor.shutdown()
