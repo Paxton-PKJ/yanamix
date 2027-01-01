@@ -1,0 +1,98 @@
+Windows x64 graphics and text notices — Skiko 0.150.1, Skia m150-1f14f1166a, ICU 74.2
+
+This software is based in part on the work of the Independent JPEG Group.
+
+Skiko uses ../Apache-2.0.txt and ../Skiko-NOTICE.txt. Wuffs and SPIRV-Cross
+also use the shared Apache 2.0 text. Copyright 2017 The Wuffs Authors.
+Skia-LICENSE.txt covers Skia, including the headers used by the atlas bridge.
+ICU-LICENSE.txt includes the Unicode license and third-party notices for ICU.
+
+Skiko v0.150.1 selects Skia m150-1f14f1166a in skiko/gradle.properties.
+Skia DEPS pins Chromium ICU 364118a1d9da24bb5b770ac3d762ac144d6da5a4.
+The Skiko Maven runtime contains the DLL and ICU data below. Both match the
+unpacked app files byte for byte. The data also matches the Skia release ZIP
+member out/Release-windows-x64/icudtl.dat and the pinned Chromium ICU file.
+The Skia release contains static libraries and some third-party notices.
+Library availability alone does not establish final linkage. The notices
+cover selected components and do not certify the complete dependency tree.
+
+Upstream file SHA-256 and sources (Gitiles TEXT decoded from Base64).
+A ZIP fragment identifies the member whose bytes were hashed.
+
+Skia-LICENSE.txt  5f787c1dee3c56547f09ccc2906ab5f5293c4d8dd6c8654e573216c38e908dbd
+https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/LICENSE
+
+ICU-LICENSE.txt  17510cf7a58b4879b887ec05a45d72cf1b73544dd9ec7e72f20110ed104229ee
+https://chromium.googlesource.com/chromium/deps/icu/+/364118a1d9da24bb5b770ac3d762ac144d6da5a4/LICENSE?format=TEXT
+
+libjpeg-turbo-LICENSE.txt  96f5b328adbb78eeaaec6980d73fd558cb1e4d62560ed615646bc3cf5e532430
+https://chromium.googlesource.com/chromium/deps/libjpeg_turbo/+/e14cbfaa85529d47f9f55b0f104a579c1061f9ad/LICENSE.md?format=TEXT
+
+libjpeg-turbo-README.ijg.txt  75815e3bf6484201a3c3d17a1bbf10f2e8e3237f84df10a2357ea896db2a81d6
+https://chromium.googlesource.com/chromium/deps/libjpeg_turbo/+/e14cbfaa85529d47f9f55b0f104a579c1061f9ad/README.ijg?format=TEXT
+
+Expat-COPYING.txt  31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87
+https://raw.githubusercontent.com/libexpat/libexpat/6154446fccefbf3ca644894f598969113b0c7bcd/expat/COPYING
+
+D3D12MemoryAllocator-LICENSE.txt  e078ee4f8c5ed0673f4d93b5318557eb8b4e0d7dbccef2ab45c763c7693f0f37
+https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator/169895d529dfce00390a20e69c2f516066fe7a3b/LICENSE.txt
+
+Dawn-LICENSE.txt  e2908f7576fb12be5bdb8480cddb0be62badb498cadb821d043aeaf01b0b0899
+https://raw.githubusercontent.com/google/dawn/63f25feec51e9351fb25222b6d5de1af791d7c4f/LICENSE
+
+SPIRV-Cross-KhronosFreeUse.txt  fbeaca472f4f70e276dd1106ca5097435967a22ad6c1d8200aef7ad9f70aaf3f
+https://raw.githubusercontent.com/KhronosGroup/SPIRV-Cross/b8fcf307f1f347089e3c46eb4451d27f32ebc8d3/LICENSES/LicenseRef-KhronosFreeUse.txt
+
+HarfBuzz-COPYING.txt  ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64
+https://github.com/JetBrains/skia/releases/download/m150-1f14f1166a/Skia-m150-1f14f1166a-windows-Release-x64.zip#third_party/externals/harfbuzz/COPYING
+
+libpng-LICENSE.txt  bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526
+https://github.com/JetBrains/skia/releases/download/m150-1f14f1166a/Skia-m150-1f14f1166a-windows-Release-x64.zip#third_party/externals/libpng/LICENSE
+
+libwebp-COPYING.txt  5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf
+https://github.com/JetBrains/skia/releases/download/m150-1f14f1166a/Skia-m150-1f14f1166a-windows-Release-x64.zip#third_party/externals/libwebp/COPYING
+
+libwebp-PATENTS.txt  cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c
+https://github.com/JetBrains/skia/releases/download/m150-1f14f1166a/Skia-m150-1f14f1166a-windows-Release-x64.zip#third_party/externals/libwebp/PATENTS
+
+zlib-LICENSE.txt  e1cfcc55c325b3f78cf55df9664abaa066e2271dffe8213347d9fccdfbac8f2c
+https://github.com/JetBrains/skia/releases/download/m150-1f14f1166a/Skia-m150-1f14f1166a-windows-Release-x64.zip#third_party/externals/zlib/LICENSE
+
+Version and artifact evidence (SHA-256)
+
+Skiko v0.150.1  f222d00ee6a82939341c0bae05795bd0ae79d5ddad1654faecf6a0743f5f3c00
+https://raw.githubusercontent.com/JetBrains/skiko/3956e988e6e93eaf1ee985d725049443e7845807/skiko/gradle.properties
+
+Skia m150-1f14f1166a  83573d68e6eea2a8ea7308dfd9215803fa1794137bcc40b60bec9e6e722bd35b
+https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/DEPS
+
+ICU 74.2  fa40e348cbe751167a6fdb7ed9e20e01e369c94dcf04bdc37dc3cd40e0a3f2da
+https://chromium.googlesource.com/chromium/deps/icu/+/364118a1d9da24bb5b770ac3d762ac144d6da5a4/README.chromium?format=TEXT
+
+Skia Windows x64 release  13e89a4073eaa9a17c47bd4f37c7a563113133fba2e5872b799c505b7ffae8ba
+https://github.com/JetBrains/skia/releases/download/m150-1f14f1166a/Skia-m150-1f14f1166a-windows-Release-x64.zip
+
+../Apache-2.0.txt (Skiko, excludes initial LF)  c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+https://raw.githubusercontent.com/JetBrains/skiko/3956e988e6e93eaf1ee985d725049443e7845807/LICENSE
+
+../Skiko-NOTICE.txt  35dd077c24768b53625101cfcc0ad853ae7e2abc08bd2a111a0267760d1406d8
+https://raw.githubusercontent.com/JetBrains/skiko/3956e988e6e93eaf1ee985d725049443e7845807/NOTICE
+
+../Apache-2.0.txt (Wuffs)  cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+https://raw.githubusercontent.com/google/wuffs-mirror-release-c/e3f919ccfe3ef542cfc983a82146070258fb57f8/LICENSE
+
+../Apache-2.0.txt (SPIRV-Cross)  cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+https://raw.githubusercontent.com/KhronosGroup/SPIRV-Cross/b8fcf307f1f347089e3c46eb4451d27f32ebc8d3/LICENSE
+
+skiko-awt  bb610ada28509ebee3a623c0469aff3665689fbec73d118055f3dbf5a37211f5
+https://repo.maven.apache.org/maven2/org/jetbrains/skiko/skiko-awt/0.150.1/skiko-awt-0.150.1.jar
+
+skiko-awt-runtime-windows-x64  22a5e52c9fb4278f998785c5029d96f007c8eb8944f6eb0d3f4b06fb3775edcf
+https://repo.maven.apache.org/maven2/org/jetbrains/skiko/skiko-awt-runtime-windows-x64/0.150.1/skiko-awt-runtime-windows-x64-0.150.1.jar
+
+skiko-windows-x64.dll  5061ffbbfbad9fc8c6c8e0c1741b674c863293d3d071b061db9e6e0fc3ef1d38
+https://repo.maven.apache.org/maven2/org/jetbrains/skiko/skiko-awt-runtime-windows-x64/0.150.1/skiko-awt-runtime-windows-x64-0.150.1.jar#skiko-windows-x64.dll
+
+icudtl.dat  9ae98c06cbb0ea43c5cd6b5725310c008c65e46072421a1118cb88e1de9a8b92
+https://repo.maven.apache.org/maven2/org/jetbrains/skiko/skiko-awt-runtime-windows-x64/0.150.1/skiko-awt-runtime-windows-x64-0.150.1.jar#icudtl.dat
+https://chromium.googlesource.com/chromium/deps/icu/+/364118a1d9da24bb5b770ac3d762ac144d6da5a4/common/icudtl.dat?format=TEXT
