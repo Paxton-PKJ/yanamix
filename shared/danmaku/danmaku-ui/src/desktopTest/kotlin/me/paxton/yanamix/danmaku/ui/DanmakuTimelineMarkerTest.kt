@@ -1,6 +1,7 @@
 package me.paxton.yanamix.danmaku.ui
 
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import jdk.jfr.Enabled
@@ -14,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
@@ -158,9 +160,15 @@ class DanmakuTimelineMarkerTest {
     @Test
     fun existingSidecar_isNeverOverwritten_exportFailsVisibly() {
         val dir = tempDir("yanamix-timeline-nooverwrite")
-        val logged = CopyOnWriteArrayList<Triple<DanmakuDiagnosticLogLevel, String, String>>()
-        val logger = DanmakuDiagnosticLogger { level, tag, message, _ ->
-            logged += Triple(level, tag, message)
+        data class LoggedEvent(
+            val level: DanmakuDiagnosticLogLevel,
+            val tag: String,
+            val message: String,
+            val cause: Throwable?,
+        )
+        val logged = CopyOnWriteArrayList<LoggedEvent>()
+        val logger = DanmakuDiagnosticLogger { level, tag, message, cause ->
+            logged += LoggedEvent(level, tag, message, cause)
         }
         val trace = newTrace(dir, logger = logger)
         // 预置同名 sidecar（模拟既有一份 capture）：导出必须拒绝覆盖，且失败可见。
@@ -171,13 +179,16 @@ class DanmakuTimelineMarkerTest {
         trace.exportThread!!.join(20_000)
         assertFalse(trace.exportThread!!.isAlive)
         assertEquals("PRESERVED-SIDECAR-BYTES", trace.timelineFile.readText(), "既有字节不得被覆盖")
+        val failureLog = logged.firstOrNull { entry ->
+            entry.level == DanmakuDiagnosticLogLevel.Error &&
+                entry.tag == "DanmakuFrameTrace" &&
+                entry.message.contains("Timeline sidecar export failed")
+        }
+        assertNotNull(failureLog, "sidecar 导出失败必须可见（DanmakuDiagnosticLogger）; logged=$logged")
+        assertIs<FileAlreadyExistsException>(failureLog.cause, "冲突失败须附带文件已存在异常; cause=${failureLog.cause}")
         assertTrue(
-            logged.any { (level, tag, message) ->
-                level == DanmakuDiagnosticLogLevel.Error &&
-                    tag == "DanmakuFrameTrace" &&
-                    message.contains("Timeline sidecar export failed")
-            },
-            "sidecar 导出失败必须可见（DanmakuDiagnosticLogger）; logged=$logged",
+            logged.none { it.message.contains("Timeline sidecar export complete") },
+            "导出失败不得冒充成功; logged=$logged",
         )
         // 帧 CSV 与 sidecar 独立成败：帧 CSV 仍照常写出。
         assertTrue(trace.targetFile.isFile, "帧 CSV 不受 sidecar 冲突影响")

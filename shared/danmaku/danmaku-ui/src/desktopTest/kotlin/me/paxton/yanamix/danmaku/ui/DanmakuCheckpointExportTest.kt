@@ -1,12 +1,15 @@
 package me.paxton.yanamix.danmaku.ui
 
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
 import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
@@ -273,9 +276,15 @@ class DanmakuCheckpointExportTest {
     @Test
     fun existingCheckpointsFile_isNeverOverwritten_exportFailsVisibly_frameStillExports() {
         val dir = tempDir("yanamix-ck-nooverwrite")
-        val logged = CopyOnWriteArrayList<Triple<DanmakuDiagnosticLogLevel, String, String>>()
-        val logger = DanmakuDiagnosticLogger { level, tag, message, _ ->
-            logged += Triple(level, tag, message)
+        data class LoggedEvent(
+            val level: DanmakuDiagnosticLogLevel,
+            val tag: String,
+            val message: String,
+            val cause: Throwable?,
+        )
+        val logged = CopyOnWriteArrayList<LoggedEvent>()
+        val logger = DanmakuDiagnosticLogger { level, tag, message, cause ->
+            logged += LoggedEvent(level, tag, message, cause)
         }
         val trace = newTrace(dir, source = FakeCpuSource(listOf(1L)), logger = logger)
         trace.checkpointsFile.writeText("PRESERVED-CHECKPOINT-BYTES")
@@ -284,13 +293,16 @@ class DanmakuCheckpointExportTest {
         trace.exportThread!!.join(20_000)
         assertFalse(trace.exportThread!!.isAlive)
         assertEquals("PRESERVED-CHECKPOINT-BYTES", trace.checkpointsFile.readText(), "既有字节不得被覆盖")
+        val failureLog = logged.firstOrNull { entry ->
+            entry.level == DanmakuDiagnosticLogLevel.Error &&
+                entry.tag == "DanmakuFrameTrace" &&
+                entry.message.contains("Checkpoint sidecar export failed")
+        }
+        assertNotNull(failureLog, "失败必须可见; logged=$logged")
+        assertIs<FileAlreadyExistsException>(failureLog.cause, "冲突失败须附带文件已存在异常; cause=${failureLog.cause}")
         assertTrue(
-            logged.any { (level, tag, message) ->
-                level == DanmakuDiagnosticLogLevel.Error &&
-                    tag == "DanmakuFrameTrace" &&
-                    message.contains("Checkpoint sidecar export failed")
-            },
-            "失败必须可见; logged=$logged",
+            logged.none { it.message.contains("Checkpoint sidecar export complete") },
+            "导出失败不得冒充成功; logged=$logged",
         )
         assertTrue(trace.targetFile.isFile, "帧 CSV 与检查点独立成败")
         assertTrue(trace.timelineFile.isFile, "timeline sidecar 与检查点独立成败")

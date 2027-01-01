@@ -1,12 +1,15 @@
 package me.paxton.yanamix.danmaku.ui
 
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
@@ -18,7 +21,7 @@ import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
  * - 开启后：合成记录 → `close()` → 后台导出**保留全部行、顺序、独立 UUID 文件名不覆盖、无 .part 残留、无丢尾**，
  *   且记录列（两速度、累计计数器、匿名代表、新增 `anchor_reset_pending`/`buffer_grew`）与输入一致；
  * - `close()` 幂等且只导出一次；**close 之后**晚到的计数/记录回调按「采样范围外」返回，**不改**已导出行/内容；
- * - 同名 `.part` 已存在时**显式失败、绝不覆盖**既有字节，且失败可经 stderr 观察、不伪装成 complete。
+ * - 同名 `.part` 已存在时**显式失败、绝不覆盖**既有字节，且失败可经 [DanmakuDiagnosticLogger] 观察、不伪装成 complete。
  *
  * 边界：只证明桌面工厂 + 导出文件正确（临时目录、离线文件），**不**创建窗口/正式 profile，**不**采样真实 tick/draw、
  * **不**证明真实帧时间线或 jank（tick/draw 的接线由 commonMain 编译与后续真实运行体现）。等待后台写完成用
@@ -213,9 +216,15 @@ class DanmakuFrameTraceExportTest {
     @Test
     fun partCollision_isNotOverwritten_exportFailsVisibly_targetUntouched() {
         val dir = Files.createTempDirectory("yanamix-trace-part").toFile()
-        val logged = CopyOnWriteArrayList<Triple<DanmakuDiagnosticLogLevel, String, String>>()
-        val logger = DanmakuDiagnosticLogger { level, tag, message, _ ->
-            logged += Triple(level, tag, message)
+        data class LoggedEvent(
+            val level: DanmakuDiagnosticLogLevel,
+            val tag: String,
+            val message: String,
+            val cause: Throwable?,
+        )
+        val logged = CopyOnWriteArrayList<LoggedEvent>()
+        val logger = DanmakuDiagnosticLogger { level, tag, message, cause ->
+            logged += LoggedEvent(level, tag, message, cause)
         }
         withProperty(dir.absolutePath) {
             val trace = openDanmakuFrameTrace("BOTH", logger = logger)!! as DesktopDanmakuFrameTrace
@@ -230,13 +239,16 @@ class DanmakuFrameTraceExportTest {
             assertEquals("PRESERVED-BYTES", part.readText(), "既有 .part 字节不得被覆盖")
             assertFalse(trace.targetFile.exists(), "导出失败时不得生成目标 CSV")
         }
+        val failureLog = logged.firstOrNull { entry ->
+            entry.level == DanmakuDiagnosticLogLevel.Error &&
+                entry.tag == "DanmakuFrameTrace" &&
+                entry.message.contains("Frame trace export failed")
+        }
+        assertNotNull(failureLog, "失败必须可见（经 DanmakuDiagnosticLogger 记录失败）; logged=$logged")
+        assertIs<FileAlreadyExistsException>(failureLog.cause, "冲突失败须附带文件已存在异常; cause=${failureLog.cause}")
         assertTrue(
-            logged.any { (level, tag, message) ->
-                level == DanmakuDiagnosticLogLevel.Error &&
-                    tag == "DanmakuFrameTrace" &&
-                    message.contains("Frame trace export failed")
-            },
-            "失败必须可见（经 DanmakuDiagnosticLogger 记录失败）; logged=$logged",
+            logged.none { it.message.contains("Frame trace export complete") },
+            "导出失败不得冒充成功; logged=$logged",
         )
     }
 }
