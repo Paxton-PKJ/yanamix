@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.decodeResumePlaybackOverlayOrNull
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -25,8 +26,6 @@ import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationStore
-import me.paxton.yanamix.data.sync.decodePendingProgressPayload
-import me.paxton.yanamix.data.sync.decodePendingStopPayload
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
@@ -474,20 +473,12 @@ class RealPlaybackUseCase(
             return null
         }
         if (latestProgress != null) {
-            val (positionMs, durationMs) = when (latestProgress.op_kind) {
-                PendingOperationKind.ReportStop.name -> {
-                    val stop = decodePendingStopPayload(latestProgress.payload)
-                    stop.positionMs to stop.durationMs
-                }
-                else -> {
-                    val prog = decodePendingProgressPayload(latestProgress.payload)
-                    prog.positionMs to prog.durationMs
-                }
-            }
+            val overlay = decodeResumePlaybackOverlayOrNull(latestProgress.op_kind, latestProgress.payload)
+            val positionMs = overlay?.positionMs
             if (positionMs != null) {
                 return PlaybackPosition(
                     position = positionMs.milliseconds,
-                    duration = durationMs?.milliseconds ?: remotePosition?.duration,
+                    duration = overlay.durationMs?.milliseconds ?: remotePosition?.duration,
                 )
             }
         }

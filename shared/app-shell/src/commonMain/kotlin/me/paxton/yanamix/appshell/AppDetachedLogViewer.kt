@@ -1,12 +1,23 @@
 package me.paxton.yanamix.appshell
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.CoroutineScope
 import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
@@ -15,7 +26,11 @@ import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
@@ -157,16 +172,35 @@ internal fun AppDetachedLogViewerHost(
                 onCloseRequest = { logViewerDetached = false },
             ) {
                 YanamixTheme(colorScheme = globalScheme) {
-                    AdaptiveScaffold(
-                        inputMode = LocalInputMode.current,
-                        uiFormFactor = uiFormFactor,
-                    ) {
-                        DetachedLogViewerContent(
-                            holder = detachedHolder.app,
-                            alwaysOnTop = logViewerAlwaysOnTop,
-                            onToggleAlwaysOnTop = { logViewerAlwaysOnTop = !logViewerAlwaysOnTop },
-                            mpvHolder = detachedHolder.mpv,
-                        )
+                    val detachedSnackbarManager = remember { AppSnackbarManager() }
+                    CompositionLocalProvider(LocalAppSnackbarManager provides detachedSnackbarManager) {
+                        AdaptiveScaffold(
+                            inputMode = LocalInputMode.current,
+                            uiFormFactor = uiFormFactor,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .onKeyEvent { event ->
+                                        event.type == KeyEventType.KeyDown &&
+                                            event.key == Key.Escape &&
+                                            detachedSnackbarManager.tryDismissCurrent()
+                                    },
+                            ) {
+                                DetachedLogViewerContent(
+                                    holder = detachedHolder.app,
+                                    alwaysOnTop = logViewerAlwaysOnTop,
+                                    onToggleAlwaysOnTop = { logViewerAlwaysOnTop = !logViewerAlwaysOnTop },
+                                    mpvHolder = detachedHolder.mpv,
+                                )
+                                AppSnackbarHost(
+                                    manager = detachedSnackbarManager,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = spacingM, vertical = spacingM),
+                                )
+                            }
+                        }
                     }
                 }
             }

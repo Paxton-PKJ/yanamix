@@ -12,6 +12,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,7 +21,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -31,13 +35,16 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -60,6 +67,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBanner
@@ -135,8 +143,15 @@ fun PlayerRoute(
     // （假数据装配 / 预览）→ 本 route 自持一份 remember 状态，行为等价于「不锁定」。
     // **不得**以 mediaRef 之类媒体身份作 remember key：那样每次换集都会悄悄解锁。
     pageLock: PlayerPageLockState? = null,
+    // 宿主应用级退出收尾作用域（如 app-shell 的 dependencies.appScope）：route 退出释放后，后台
+    // closingQueue.close() 挂在其子 SupervisorJob 下运行，宿主关闭时统一取消；null（独立预览/测试）时
+    // 回退到带显式超时上限的受监督子作用域，避免卡死的关闭协程永久泄漏。
+    exitCleanupScope: CoroutineScope? = null,
 ) {
-    val routeScope = rememberCoroutineScope()
+    val compositionScope = rememberCoroutineScope()
+    val routeScope = remember(compositionScope, appLogger) {
+        PlayerRouteScope(parent = compositionScope, logger = appLogger)
+    }
     // 诊断自动播放场景（仅桌面统一采集显式提供；普通启动为 null）。弹幕层可见性只控制本次 Host 挂载。
     val diagnosticScenario = LocalPlayerDiagnosticScenario.current
     // 注入优先，缺失时自持一份。remember 无 key ⇒ 跨重组稳定；键里没有 mediaRef ⇒ 原地换集不重置锁。
@@ -175,6 +190,7 @@ fun PlayerRoute(
     val currentMediaRef by rememberUpdatedState(mediaRef)
     val currentOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
     val currentIsExiting by rememberUpdatedState(isExiting)
+    val currentExitCleanupScope by rememberUpdatedState(exitCleanupScope)
 
     // 自动续播的一次尝试。只在「本集完成事件的上报已成功」之后由采集器调用；调用内**不再挂起**，故从判定到
     // 导航之间不会被打断（判定与会话作废都在同一组合线程里原子发生）。
@@ -208,7 +224,7 @@ fun PlayerRoute(
     // ---------------------------------------------------------------- 页面锁定
     // 锁定前置（取消在途截图 + 抑制 native 统计 OSD）与解除恢复收在 PlayerPageLockController；本 route 只
     // 提供锁态、入口回调与解除按钮。锁定/解除的 UI 呈现都不依赖 error / loading 分支，见下方 Box。
-    val lockController = remember(lockState, screenshotController, appLogger) {
+    val lockController = remember(lockState, routeScope, screenshotController, appLogger) {
         PlayerPageLockController(
             lockState = lockState,
             scope = routeScope,
@@ -348,6 +364,7 @@ fun PlayerRoute(
                     closingQueue = closingQueue,
                     appLogger = appLogger,
                     diagnosticScenario = diagnosticScenario,
+                    exitCleanupScope = currentExitCleanupScope,
                 )
             }
         }
@@ -489,6 +506,9 @@ fun PlayerRoute(
                                         }
                                     }
                                 }
+                            },
+                            onWorkerFailure = { event, error ->
+                                logSanitizedPlaybackQueueWorkerFailure(appLogger, event, error)
                             },
                         )
                         eventBridgeQueue = newQueue
@@ -1151,12 +1171,112 @@ internal suspend fun pausePlayerForExit(
 }
 
 /**
+ * 播放页路由的受监督子作用域：以 `SupervisorJob` 隔离截图、页锁、画质设置写入与播放事件上报等子系统的
+ * 未捕获异常，避免单个子协程异常取消整个播放页路由；同时实现 [RememberObserver]，在退出组合或组合被放弃时
+ * 主动取消子作用域与全部在途协程（与 [PlayerDanmakuScope] 和 `OwnedAppScope` 生命周期契约一致）。
+ */
+internal class PlayerRouteScope(
+    parent: CoroutineScope,
+    private val logger: AppLogger? = null,
+) : CoroutineScope, RememberObserver {
+    private val job = SupervisorJob(parent.coroutineContext[Job])
+    private val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+        if (failure !is CancellationException) {
+            logSanitizedPlayerRouteUnhandledException(logger, failure)
+        }
+    }
+
+    override val coroutineContext: CoroutineContext = parent.coroutineContext + job +
+        pageScopeContextElement(PlayerPageScope) + exceptionHandler
+
+    fun close() {
+        job.cancel()
+    }
+
+    override fun onRemembered() = Unit
+    override fun onForgotten() = close()
+    override fun onAbandoned() = close()
+}
+
+internal fun formatSanitizedPlayerThrowableDetail(error: Throwable): String {
+    val errorType = error::class.simpleName ?: "Throwable"
+    val causeType = error.firstDistinctCauseSimpleName()
+    return if (causeType != null) {
+        "exception_type=$errorType, cause_type=$causeType"
+    } else {
+        "exception_type=$errorType"
+    }
+}
+
+private fun Throwable.firstDistinctCauseSimpleName(): String? {
+    val seen = mutableSetOf(this)
+    var current = cause
+    while (current != null && seen.add(current)) {
+        if (current::class != this::class) return current::class.simpleName ?: "Throwable"
+        current = current.cause
+    }
+    return null
+}
+
+internal fun logSanitizedPlayerRouteUnhandledException(
+    logger: AppLogger?,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val detail = formatSanitizedPlayerThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Error,
+        tag = PlayerRouteLogTag,
+        message = "播放器路由协程未捕获异常 ($detail)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
+internal fun logSanitizedPlaybackQueueWorkerFailure(
+    logger: AppLogger?,
+    event: PlayerEvent,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val eventType = event::class.simpleName ?: "PlayerEvent"
+    val detail = formatSanitizedPlayerThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Error,
+        tag = PlayerRouteLogTag,
+        message = "播放事件上报协程异常: event=$eventType ($detail)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
+internal fun logSanitizedExitCleanupException(
+    logger: AppLogger?,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val detail = formatSanitizedPlayerThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Warning,
+        tag = PlayerRouteLogTag,
+        message = "播放器会话关闭异常 ($detail)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
+internal val DefaultStandaloneExitCleanupTimeout: Duration = 15.seconds
+
+/**
  * 播放页退出收尾：
  * 1. 先非阻塞调用 `closingQueue?.cancelPending()`，确保在途慢网络上报不阻塞原生释放；
  * 2. 仅在 `NonCancellable` 中执行本地原生 `activePlayer.release()` 并捕获直接抛出的异常，
  *    避免原生释放抛错跳过后续本地收尾与诊断通知；
- * 3. 在独立可取消协程（绝不包进 `NonCancellable`）中执行 `closingQueue.close(sessionSnapshot)`，
- *    保证远端 HTTP 上报仍可取消，同时在退出取消外层 `LaunchedEffect` 时仍能完成旧会话收尾；
+ * 3. 在受监督的可取消协程（绝不包进 `NonCancellable`）中执行 `closingQueue.close(sessionSnapshot)`：
+ *    当提供宿主 [exitCleanupScope] 时，以 `SupervisorJob(exitCleanupScope.coroutineContext[Job])` 挂载其下，
+ *    既能在退出取消外层 `LaunchedEffect` 后完成旧会话收尾，又能在宿主关闭时统一取消卡死请求；
+ *    当 [exitCleanupScope] 为 null（独立预览/测试）时，回退到带显式超时上限 [standaloneCloseTimeout] 的
+ *    受监督子作用域，避免关闭任务永久泄漏；
  * 4. 无论 `release()` 返回失败还是直接抛错，均保证执行 `diagnosticScenario?.playerReleased()`。
  *
  * 返回后台可取消的关闭 `Job`（若有 `closingQueue`），供测试可控取消与等待。
@@ -1166,6 +1286,9 @@ internal suspend fun cleanupPlayerRouteOnExit(
     closingQueue: PlayerPlaybackEventQueue?,
     appLogger: AppLogger?,
     diagnosticScenario: PlayerDiagnosticScenario?,
+    exitCleanupScope: CoroutineScope? = null,
+    standaloneCloseTimeout: Duration = DefaultStandaloneExitCleanupTimeout,
+    standaloneTimeoutContext: CoroutineContext = Dispatchers.Default,
 ): Job? {
     // 1. 非阻塞取消在途上报，并读取释前会话快照作为兜底。
     closingQueue?.cancelPending()
@@ -1194,10 +1317,19 @@ internal suspend fun cleanupPlayerRouteOnExit(
         }
     }
 
-    // 3. 在可取消的独立协程中执行 closingQueue.close()：绝不把可能含远端 HTTP 的关闭放进 NonCancellable。
+    // 3. 在受监督的可取消协程中执行 closingQueue.close()：绝不把可能含远端 HTTP 的关闭放进 NonCancellable。
     val closeJob = if (closingQueue != null) {
-        val closeScope = CoroutineScope(SupervisorJob() + currentCoroutineContext().minusKey(Job))
-        closeScope.launch {
+        val closeScopeJob = SupervisorJob(exitCleanupScope?.coroutineContext?.get(Job))
+        val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+            if (failure !is CancellationException) {
+                logSanitizedExitCleanupException(appLogger, failure)
+            }
+        }
+        val baseContext = exitCleanupScope?.coroutineContext ?: currentCoroutineContext().minusKey(Job)
+        val closeScope = CoroutineScope(
+            baseContext + closeScopeJob + pageScopeContextElement(PlayerPageScope) + exceptionHandler,
+        )
+        val job = closeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 when (val closeResult = closingQueue.close(sessionSnapshot = outgoingSnapshot)) {
                     is DomainResult.Failure -> appLogger?.log(
@@ -1210,15 +1342,25 @@ internal suspend fun cleanupPlayerRouteOnExit(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                appLogger?.log(
-                    LogLevel.Warning,
-                    PlayerRouteLogTag,
-                    "播放器会话关闭异常: ${error.message ?: error::class.simpleName}",
-                )
-            } finally {
-                closeScope.cancel()
+                logSanitizedExitCleanupException(appLogger, error)
             }
         }
+        val timeoutWatcher = if (exitCleanupScope == null) {
+            closeScope.launch(standaloneTimeoutContext) {
+                delay(standaloneCloseTimeout)
+                job.cancel(
+                    CancellationException("Standalone player exit cleanup timed out after $standaloneCloseTimeout"),
+                )
+            }
+        } else {
+            null
+        }
+        job.invokeOnCompletion {
+            timeoutWatcher?.cancel()
+            closeScopeJob.cancel()
+        }
+        job.start()
+        job
     } else {
         null
     }

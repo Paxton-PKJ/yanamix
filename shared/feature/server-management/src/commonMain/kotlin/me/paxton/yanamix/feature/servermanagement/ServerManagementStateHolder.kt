@@ -49,6 +49,8 @@ class ServerManagementStateHolder(
     private val writeDisplayMode: suspend (ServerDisplayMode) -> Unit = {},
     // 卡片详情刷新失败的一次性提示：卡片保留旧值，失败只经此回调提示；app-shell 接到全局 snackbar。
     private val notifyCardRefreshFailed: suspend (ServerCardRefreshFailure) -> Unit = {},
+    private val onSettingsReadFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
+    private val onSettingsWriteFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -57,6 +59,7 @@ class ServerManagementStateHolder(
     // 仅在弹窗打开期间有效；关闭或切换服务器时重置。与 LibraryStateHolder 同思路：
     // 改动即时反映到弹窗 UI，随后异步持久化。
     private var categoryManagerServerId: ServerId? = null
+    private var categoryManagerGeneration: Long = 0L
     private var cachedCategoryLibraries: List<LibrarySummary> = emptyList()
     private var cachedCategoryPreference: LibraryCategoryPreference = LibraryCategoryPreference.Empty
     private val usernameVisibilityWriteMutex = Mutex()
@@ -437,7 +440,13 @@ class ServerManagementStateHolder(
         if (current is ServerManagementUiState.Content) {
             _state.value = current.copy(displayMode = mode)
             scope.launch {
-                writeDisplayMode(mode)
+                try {
+                    writeDisplayMode(mode)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    onSettingsWriteFailure("writeDisplayMode", error)
+                }
             }
         }
     }
@@ -447,7 +456,13 @@ class ServerManagementStateHolder(
         if (current is ServerManagementUiState.Content) {
             _state.value = current.copy(iconPresentation = presentation)
             scope.launch {
-                writeIconPresentation(presentation)
+                try {
+                    writeIconPresentation(presentation)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    onSettingsWriteFailure("writeIconPresentation", error)
+                }
             }
         }
     }
@@ -488,28 +503,41 @@ class ServerManagementStateHolder(
      * 暴露真实错误信息。
      */
     fun openCategoryManager(server: ServerProfile) {
+        loadCategoryManager(serverId = server.id, serverName = server.name)
+    }
+
+    /** 重试当前「管理分类」弹窗的分类拉取（保持弹窗打开）。 */
+    fun retryCategoryManager() {
+        val manager = currentContent()?.categoryManager ?: return
+        loadCategoryManager(serverId = manager.serverId, serverName = manager.serverName)
+    }
+
+    private fun loadCategoryManager(serverId: ServerId, serverName: String) {
         val content = currentContent() ?: return
-        categoryManagerServerId = server.id
+        val generation = ++categoryManagerGeneration
+        categoryManagerServerId = serverId
         cachedCategoryLibraries = emptyList()
         cachedCategoryPreference = LibraryCategoryPreference.Empty
         _state.value = content.copy(
             categoryManager = ServerCategoryManagerUiState(
-                serverId = server.id,
-                serverName = server.name,
+                serverId = serverId,
+                serverName = serverName,
                 phase = ServerCategoryManagerPhase.Loading,
             ),
         )
         scope.launch {
-            val librariesResult = mediaRepo.libraries(LibraryQuery(server.id))
+            val librariesResult = mediaRepo.libraries(LibraryQuery(serverId))
+            if (categoryManagerServerId != serverId || generation != categoryManagerGeneration) return@launch
             val libraries = when (librariesResult) {
                 is DomainResult.Success -> librariesResult.value
                 is DomainResult.Failure -> {
-                    updateCategoryPhase(server.id, ServerCategoryManagerPhase.Error(librariesResult.error.toDisplayMessage()))
+                    updateCategoryPhase(serverId, ServerCategoryManagerPhase.Error(librariesResult.error.toDisplayMessage()))
                     return@launch
                 }
             }
             // 读取偏好失败不阻断分类管理：退回空偏好，reconcile 时全部默认可见。
-            val prefResult = categoryPreferenceRepo.get(server.id)
+            val prefResult = categoryPreferenceRepo.get(serverId)
+            if (categoryManagerServerId != serverId || generation != categoryManagerGeneration) return@launch
             val preference = when (prefResult) {
                 is DomainResult.Success -> prefResult.value
                 is DomainResult.Failure -> LibraryCategoryPreference.Empty
@@ -520,18 +548,19 @@ class ServerManagementStateHolder(
             // 对齐后若与存储不一致（剔除失效分类 / 落地新分类默认可见），回写清理后的偏好。
             // 只有读取成功才回写：读失败时的空偏好不是存储真值，写回会覆盖用户的隐藏与排序。
             if (prefResult is DomainResult.Success && reconciled.changed) {
-                categoryPreferenceRepo.set(server.id, reconciled.preference)
+                categoryPreferenceRepo.set(serverId, reconciled.preference)
             }
-            // 弹窗打开期间用户可能已关闭或切换到别的服务器；仅当仍在管理同一服务器时落地。
-            if (categoryManagerServerId != server.id) return@launch
+            // 弹窗打开期间用户可能已关闭或切换到别的服务器；仅当仍在管理同一服务器且代次最新时落地。
+            if (categoryManagerServerId != serverId || generation != categoryManagerGeneration) return@launch
             cachedCategoryLibraries = reconciled.orderedLibraries
             cachedCategoryPreference = reconciled.preference
-            updateCategoryPhase(server.id, ServerCategoryManagerPhase.Ready(buildServerCategories()))
+            updateCategoryPhase(serverId, ServerCategoryManagerPhase.Ready(buildServerCategories()))
         }
     }
 
     /** 关闭「管理分类」弹窗并重置缓存。 */
     fun closeCategoryManager() {
+        ++categoryManagerGeneration
         categoryManagerServerId = null
         cachedCategoryLibraries = emptyList()
         cachedCategoryPreference = LibraryCategoryPreference.Empty
@@ -729,8 +758,8 @@ class ServerManagementStateHolder(
 
     private suspend fun load(message: String? = null) {
         val previous = currentContent()
-        val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
-        val displayMode = previous?.displayMode ?: readDisplayMode()
+        val iconPresentation = previous?.iconPresentation ?: readIconPresentationSafely()
+        val displayMode = previous?.displayMode ?: readDisplayModeSafely()
         val usernameVisibility = when (val existing = previous?.usernameVisibility) {
             is ServerUsernameVisibilityState.Ready -> existing
             else -> readUsernameVisibilityState()
@@ -793,6 +822,43 @@ class ServerManagementStateHolder(
         }
     }
 
+    private suspend fun readIconPresentationSafely(): ServerIconPresentation = try {
+        readIconPresentation()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        onSettingsReadFailure("readIconPresentation", error)
+        ServerIconPresentation.Leading
+    }
+
+    private suspend fun readDisplayModeSafely(): ServerDisplayMode = try {
+        readDisplayMode()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        onSettingsReadFailure("readDisplayMode", error)
+        ServerDisplayMode.List
+    }
+
+    private suspend fun readCardDetailsCacheSafely(serverId: ServerId): ServerCardDetailsCache? = try {
+        cacheStore.read(serverId)
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        onSettingsReadFailure("readServerCardDetailsCache", error)
+        null
+    }
+
+    private suspend fun writeCardDetailsCacheSafely(cache: ServerCardDetailsCache) {
+        try {
+            cacheStore.write(cache)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            onSettingsWriteFailure("writeServerCardDetailsCache", error)
+        }
+    }
+
     private suspend fun readUsernameVisibilityState(): ServerUsernameVisibilityState = try {
         ServerUsernameVisibilityState.Ready(readUsernameVisibleServerIds())
     } catch (error: Throwable) {
@@ -821,128 +887,134 @@ class ServerManagementStateHolder(
             // 标记为刷新中
             updateCardDetails(serverId) { it.copy(isRefreshing = true) }
 
-            // 并发请求三项独立卡片信息，缩短单次刷新等待时间
-            val (currentUserResult, lastPlayedResult, countsResult) = coroutineScope {
-                val currentUserDeferred = async { serverRepo.currentUser(serverId) }
-                val lastPlayedDeferred = async { mediaRepo.lastPlayedDate(serverId) }
-                val countsDeferred = async { mediaRepo.collectionCounts(serverId) }
-                Triple(
-                    currentUserDeferred.await(),
-                    lastPlayedDeferred.await(),
-                    countsDeferred.await(),
-                )
-            }
-
-            // 提取数据
-            val username = (currentUserResult as? DomainResult.Success)?.value?.profile?.displayName
-            val serverVersion = (currentUserResult as? DomainResult.Success)?.value?.server?.serverVersion
-            val lastPlayedDate = (lastPlayedResult as? DomainResult.Success)?.value
-            val counts = (countsResult as? DomainResult.Success)?.value
-            val now = kotlin.time.Clock.System.now()
-
-            // 保存缓存：null 字段既可能是服务器真实给出的「没有」，也可能是本次失败，缓存模型分不开两者，
-            // 所以失败字段绝不以 null 落盘。全部成功时整份刷新并前移 cachedAt；部分成功时只把成功字段
-            // 合并进已有缓存，cachedAt 保持旧值，过期后仍会自动重试失败字段；全部失败或没有旧缓存可合并时不写。
-            val userSucceeded = currentUserResult is DomainResult.Success
-            val lastPlayedSucceeded = lastPlayedResult is DomainResult.Success
-            val countsSucceeded = countsResult is DomainResult.Success
-            val allSucceeded = userSucceeded && lastPlayedSucceeded && countsSucceeded
-            // 有字段失败时才读一次已存缓存：既供部分成功合并，也作为界面上失败字段的旧值来源。
-            val storedCache = if (allSucceeded) null else cacheStore.read(serverId)
-            val cache = if (allSucceeded) {
-                ServerCardDetailsCache(
-                    serverId = serverId.value,
-                    username = username,
-                    serverVersion = serverVersion,
-                    movieCount = counts?.movieCount,
-                    seriesCount = counts?.seriesCount,
-                    lastPlayedDate = lastPlayedDate?.toEpochMilliseconds(),
-                    cachedAt = now.toEpochMilliseconds(),
-                )
-            } else if (userSucceeded || lastPlayedSucceeded || countsSucceeded) {
-                storedCache?.let { previous ->
-                    previous.copy(
-                        username = if (userSucceeded) username else previous.username,
-                        serverVersion = if (userSucceeded) serverVersion else previous.serverVersion,
-                        movieCount = if (countsSucceeded) counts?.movieCount else previous.movieCount,
-                        seriesCount = if (countsSucceeded) counts?.seriesCount else previous.seriesCount,
-                        lastPlayedDate = if (lastPlayedSucceeded) {
-                            lastPlayedDate?.toEpochMilliseconds()
-                        } else {
-                            previous.lastPlayedDate
-                        },
+            try {
+                // 并发请求三项独立卡片信息，缩短单次刷新等待时间
+                val (currentUserResult, lastPlayedResult, countsResult) = coroutineScope {
+                    val currentUserDeferred = async { serverRepo.currentUser(serverId) }
+                    val lastPlayedDeferred = async { mediaRepo.lastPlayedDate(serverId) }
+                    val countsDeferred = async { mediaRepo.collectionCounts(serverId) }
+                    Triple(
+                        currentUserDeferred.await(),
+                        lastPlayedDeferred.await(),
+                        countsDeferred.await(),
                     )
                 }
-            } else {
-                null
-            }
-            cache?.let { cacheStore.write(it) }
 
-            // 更新卡片详情状态：失败字段保留旧值（本页已显示的 Ready 优先，其次已存缓存，即使已过期），
-            // 两者都没有时才显示失败；失败只经 notifyCardRefreshFailed 一次性提示，不清空卡片。
-            serverVersion?.let { updateServerVersion(serverId, it) }
-            updateCardDetails(serverId) {
-                it.copy(
-                    username = when (currentUserResult) {
-                        is DomainResult.Success -> ServerCardFieldState.Ready(username)
-                        is DomainResult.Failure -> it.username.keptOnFailure(
-                            stored = storedCache?.let { stored -> ServerCardFieldState.Ready(stored.username) },
-                            failure = currentUserResult,
-                        )
-                    },
-                    lastPlayedDate = when (lastPlayedResult) {
-                        is DomainResult.Success -> ServerCardFieldState.Ready(lastPlayedDate)
-                        is DomainResult.Failure -> it.lastPlayedDate.keptOnFailure(
-                            stored = storedCache?.let { stored ->
-                                ServerCardFieldState.Ready(stored.lastPlayedDate?.let { ms -> Instant.fromEpochMilliseconds(ms) })
+                // 提取数据
+                val username = (currentUserResult as? DomainResult.Success)?.value?.profile?.displayName
+                val serverVersion = (currentUserResult as? DomainResult.Success)?.value?.server?.serverVersion
+                val lastPlayedDate = (lastPlayedResult as? DomainResult.Success)?.value
+                val counts = (countsResult as? DomainResult.Success)?.value
+                val now = kotlin.time.Clock.System.now()
+
+                // 保存缓存：null 字段既可能是服务器真实给出的「没有」，也可能是本次失败，缓存模型分不开两者，
+                // 所以失败字段绝不以 null 落盘。全部成功时整份刷新并前移 cachedAt；部分成功时只把成功字段
+                // 合并进已有缓存，cachedAt 保持旧值，过期后仍会自动重试失败字段；全部失败或没有旧缓存可合并时不写。
+                val userSucceeded = currentUserResult is DomainResult.Success
+                val lastPlayedSucceeded = lastPlayedResult is DomainResult.Success
+                val countsSucceeded = countsResult is DomainResult.Success
+                val allSucceeded = userSucceeded && lastPlayedSucceeded && countsSucceeded
+                // 有字段失败时才读一次已存缓存：既供部分成功合并，也作为界面上失败字段的旧值来源。
+                val storedCache = if (allSucceeded) null else readCardDetailsCacheSafely(serverId)
+                val cache = if (allSucceeded) {
+                    ServerCardDetailsCache(
+                        serverId = serverId.value,
+                        username = username,
+                        serverVersion = serverVersion,
+                        movieCount = counts?.movieCount,
+                        seriesCount = counts?.seriesCount,
+                        lastPlayedDate = lastPlayedDate?.toEpochMilliseconds(),
+                        cachedAt = now.toEpochMilliseconds(),
+                    )
+                } else if (userSucceeded || lastPlayedSucceeded || countsSucceeded) {
+                    storedCache?.let { previous ->
+                        previous.copy(
+                            username = if (userSucceeded) username else previous.username,
+                            serverVersion = if (userSucceeded) serverVersion else previous.serverVersion,
+                            movieCount = if (countsSucceeded) counts?.movieCount else previous.movieCount,
+                            seriesCount = if (countsSucceeded) counts?.seriesCount else previous.seriesCount,
+                            lastPlayedDate = if (lastPlayedSucceeded) {
+                                lastPlayedDate?.toEpochMilliseconds()
+                            } else {
+                                previous.lastPlayedDate
                             },
-                            failure = lastPlayedResult,
                         )
-                    },
-                    collectionCounts = when (countsResult) {
-                        is DomainResult.Success -> ServerCardFieldState.Ready(
-                            ServerCardCollectionCounts(
-                                movieCount = counts?.movieCount,
-                                seriesCount = counts?.seriesCount,
-                            ),
-                        )
-                        is DomainResult.Failure -> it.collectionCounts.keptOnFailure(
-                            stored = storedCache?.let { stored ->
-                                ServerCardFieldState.Ready(
-                                    ServerCardCollectionCounts(
-                                        movieCount = stored.movieCount,
-                                        seriesCount = stored.seriesCount,
-                                    ),
-                                )
-                            },
-                            failure = countsResult,
-                        )
-                    },
-                    serverVersion = if (userSucceeded) {
-                        serverVersion
-                    } else {
-                        it.serverVersion ?: storedCache?.serverVersion
-                    },
-                    // cachedAt 表示所显示数据的获取时间：只有全部成功才前移，否则沿用旧值。
-                    cachedAt = if (allSucceeded) {
-                        now
-                    } else {
-                        it.cachedAt ?: storedCache?.cachedAt?.let { ms -> Instant.fromEpochMilliseconds(ms) }
-                    },
-                    isRefreshing = false,
-                )
-            }
-            // Unsupported 表示数据源不提供该字段（卡片一直显示「—」），不是本次刷新失败，不提示。
-            val failure = listOf(currentUserResult, lastPlayedResult, countsResult)
-                .filterIsInstance<DomainResult.Failure>()
-                .firstOrNull { it.error !is DomainError.Unsupported }
-            if (failure != null) {
-                notifyCardRefreshFailed(
-                    ServerCardRefreshFailure(
-                        serverId = serverId,
-                        message = cardRefreshFailedMessage(server.name, failure.error),
-                    ),
-                )
+                    }
+                } else {
+                    null
+                }
+                cache?.let { writeCardDetailsCacheSafely(it) }
+
+                // 更新卡片详情状态：失败字段保留旧值（本页已显示的 Ready 优先，其次已存缓存，即使已过期），
+                // 两者都没有时才显示失败；失败只经 notifyCardRefreshFailed 一次性提示，不清空卡片。
+                serverVersion?.let { updateServerVersion(serverId, it) }
+                updateCardDetails(serverId) {
+                    it.copy(
+                        username = when (currentUserResult) {
+                            is DomainResult.Success -> ServerCardFieldState.Ready(username)
+                            is DomainResult.Failure -> it.username.keptOnFailure(
+                                stored = storedCache?.let { stored -> ServerCardFieldState.Ready(stored.username) },
+                                failure = currentUserResult,
+                            )
+                        },
+                        lastPlayedDate = when (lastPlayedResult) {
+                            is DomainResult.Success -> ServerCardFieldState.Ready(lastPlayedDate)
+                            is DomainResult.Failure -> it.lastPlayedDate.keptOnFailure(
+                                stored = storedCache?.let { stored ->
+                                    ServerCardFieldState.Ready(stored.lastPlayedDate?.let { ms -> Instant.fromEpochMilliseconds(ms) })
+                                },
+                                failure = lastPlayedResult,
+                            )
+                        },
+                        collectionCounts = when (countsResult) {
+                            is DomainResult.Success -> ServerCardFieldState.Ready(
+                                ServerCardCollectionCounts(
+                                    movieCount = counts?.movieCount,
+                                    seriesCount = counts?.seriesCount,
+                                ),
+                            )
+                            is DomainResult.Failure -> it.collectionCounts.keptOnFailure(
+                                stored = storedCache?.let { stored ->
+                                    ServerCardFieldState.Ready(
+                                        ServerCardCollectionCounts(
+                                            movieCount = stored.movieCount,
+                                            seriesCount = stored.seriesCount,
+                                        ),
+                                    )
+                                },
+                                failure = countsResult,
+                            )
+                        },
+                        serverVersion = if (userSucceeded) {
+                            serverVersion
+                        } else {
+                            it.serverVersion ?: storedCache?.serverVersion
+                        },
+                        // cachedAt 表示所显示数据的获取时间：只有全部成功才前移，否则沿用旧值。
+                        cachedAt = if (allSucceeded) {
+                            now
+                        } else {
+                            it.cachedAt ?: storedCache?.cachedAt?.let { ms -> Instant.fromEpochMilliseconds(ms) }
+                        },
+                        isRefreshing = false,
+                    )
+                }
+                // Unsupported 表示数据源不提供该字段（卡片一直显示「—」），不是本次刷新失败，不提示。
+                val failure = listOf(currentUserResult, lastPlayedResult, countsResult)
+                    .filterIsInstance<DomainResult.Failure>()
+                    .firstOrNull { it.error !is DomainError.Unsupported }
+                if (failure != null) {
+                    notifyCardRefreshFailed(
+                        ServerCardRefreshFailure(
+                            serverId = serverId,
+                            message = cardRefreshFailedMessage(server.name, failure.error),
+                        ),
+                    )
+                }
+            } finally {
+                updateCardDetails(serverId) {
+                    if (it.isRefreshing) it.copy(isRefreshing = false) else it
+                }
             }
         }
     }
@@ -972,7 +1044,7 @@ class ServerManagementStateHolder(
         servers.filter { it.loggedIn }.forEach { server ->
             scope.launch {
                 // 1. 先尝试读取缓存
-                val cache = cacheStore.read(server.id)
+                val cache = readCardDetailsCacheSafely(server.id)
                 val now = kotlin.time.Clock.System.now()
                 val cacheExpired = cache?.let {
                     ServerCardDetailsCache.isExpired(

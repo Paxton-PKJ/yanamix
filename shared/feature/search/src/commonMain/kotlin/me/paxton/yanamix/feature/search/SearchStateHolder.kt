@@ -44,6 +44,8 @@ class SearchStateHolder(
     private val scope: CoroutineScope,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
+    private val onSettingsReadFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
+    private val onSettingsWriteFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow<SearchUiState>(SearchUiState.Idle())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
@@ -58,9 +60,16 @@ class SearchStateHolder(
 
     init {
         scope.launch {
-            val displayStyle = readSetting(searchDisplayStyleKey)
-                ?.let(MediaCardDisplayStyle::fromStorageValue)
-                ?: MediaCardDisplayStyle.List
+            val displayStyle = try {
+                readSetting(searchDisplayStyleKey)
+                    ?.let(MediaCardDisplayStyle::fromStorageValue)
+                    ?: MediaCardDisplayStyle.List
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                onSettingsReadFailure("readSearchDisplayStyle", error)
+                return@launch
+            }
             _state.value = _state.value.withDisplayStyle(displayStyle)
         }
         startLoadSuggestions()
@@ -158,7 +167,9 @@ class SearchStateHolder(
 
     fun updateDisplayStyle(displayStyle: MediaCardDisplayStyle) {
         _state.value = _state.value.withDisplayStyle(displayStyle)
-        scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
+        launchSettingsWrite("writeSearchDisplayStyle") {
+            writeSetting(searchDisplayStyleKey, displayStyle.storageValue)
+        }
     }
 
     fun resetResultPreferences() {
@@ -172,7 +183,21 @@ class SearchStateHolder(
             )
             else -> current.withDisplayStyle(displayStyle)
         }
-        scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
+        launchSettingsWrite("resetSearchResultPreferences") {
+            writeSetting(searchDisplayStyleKey, displayStyle.storageValue)
+        }
+    }
+
+    private fun launchSettingsWrite(operation: String, write: suspend () -> Unit) {
+        scope.launch {
+            try {
+                write()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                onSettingsWriteFailure(operation, error)
+            }
+        }
     }
 
     private fun cancelActiveFilterOptions() {
