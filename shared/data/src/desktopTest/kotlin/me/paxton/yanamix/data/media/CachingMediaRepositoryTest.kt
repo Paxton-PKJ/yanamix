@@ -3488,9 +3488,10 @@ class CachingMediaRepositoryTest {
         assertTrue("CacheMetadata" in snapshotSql)
         assertTrue("CachedQueryResult" in snapshotSql)
         assertTrue("CachedMediaItem" in snapshotSql)
-        assertTrue("CachedMediaUserState" in snapshotSql)
-        assertTrue("CachedMediaImage" in snapshotSql)
-        assertTrue(selects.any { "PendingOperation" in it.sql && "LEFT JOIN" in it.sql })
+        assertFalse("CachedMediaUserState" in snapshotSql)
+        assertFalse("CachedMediaImage" in snapshotSql)
+        assertTrue(selects.any { "CachedMediaImage" in it.sql })
+        assertTrue(selects.any { "CachedMediaUserState" in it.sql && "PendingOperation" in it.sql && "LEFT JOIN" in it.sql })
         assertEquals(1, selects.count { "CacheMetadata" in it.sql })
         assertFalse(selects.any { "SELECT * FROM CachedMediaItem WHERE" in it.sql })
     }
