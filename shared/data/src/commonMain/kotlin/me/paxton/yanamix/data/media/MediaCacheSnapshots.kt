@@ -3,7 +3,6 @@ package me.paxton.yanamix.data.media
 import me.paxton.yanamix.data.cache.CachedImageOwnerKind
 import me.paxton.yanamix.data.cache.observeInBatches
 import me.paxton.yanamix.data.cache.readEffectiveUserStates
-import me.paxton.yanamix.data.cache.readPendingUserStateOverlays
 import me.paxton.yanamix.data.cache.selectInBatches
 import me.paxton.yanamix.data.cache.readMediaSummaries
 import me.paxton.yanamix.data.cache.readMediaSummary
@@ -43,7 +42,6 @@ import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.cachedMediaJson
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
-import me.paxton.yanamix.data.cache.selectPendingUserStateOverlays
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -1018,9 +1016,10 @@ internal class MediaCacheSnapshots(
     internal fun observeEffectiveUserStates(
         scope: CacheScope,
         detail: MediaDetail,
+        minConfirmedCachedAtEpochMs: Long,
     ): Flow<MediaDetail> {
         val mediaIds = mediaIdsFor(detail)
-        return observeEffectiveUserStates(scope, mediaIds)
+        return observeEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
             .map { userStates -> applyEffectiveUserStates(scope, detail, userStates) }
             .distinctUntilChanged()
     }
@@ -1028,10 +1027,11 @@ internal class MediaCacheSnapshots(
     internal fun observeEffectiveUserStates(
         scope: CacheScope,
         detail: PersonDetail,
+        minConfirmedCachedAtEpochMs: Long,
     ): Flow<PersonDetail> {
         val mediaIds = mediaIdsFor(detail)
         if (mediaIds.isEmpty()) return flowOf(detail)
-        return observeEffectiveUserStates(scope, mediaIds)
+        return observeEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
             .map { userStates -> applyEffectiveUserStates(scope, detail, userStates) }
             .distinctUntilChanged()
     }
@@ -1039,13 +1039,19 @@ internal class MediaCacheSnapshots(
     private fun observeEffectiveUserStates(
         scope: CacheScope,
         mediaIds: List<String>,
+        minConfirmedCachedAtEpochMs: Long,
     ): Flow<Map<String, CachedMediaUserState>> {
         val distinctIds = mediaIds.distinct()
         if (distinctIds.isEmpty()) return flowOf(emptyMap())
         return distinctIds
             .observeInBatches(storageContext) { batch ->
                 cache.cachedMediaUserStateQueries
-                    .selectPendingUserStateOverlays(scope.serverId.value, scope.userId.value, batch)
+                    .selectEffectiveUserStates(
+                        serverId = scope.serverId.value,
+                        userId = scope.userId.value,
+                        mediaIds = batch,
+                        minConfirmedCachedAtEpochMs = minConfirmedCachedAtEpochMs,
+                    )
             }
             .map { rows -> rows.associateBy { it.media_id } }
             .distinctUntilChanged()
@@ -1060,9 +1066,13 @@ internal class MediaCacheSnapshots(
     private fun mediaIdsFor(detail: PersonDetail): List<String> =
         (detail.movies + detail.series).map { it.ref.mediaId.value }.distinct()
 
-    internal fun applyEffectiveUserStates(scope: CacheScope, detail: MediaDetail): MediaDetail {
+    internal fun applyEffectiveUserStates(
+        scope: CacheScope,
+        detail: MediaDetail,
+        minConfirmedCachedAtEpochMs: Long,
+    ): MediaDetail {
         val mediaIds = mediaIdsFor(detail)
-        val userStates = cache.readPendingUserStateOverlays(scope, mediaIds)
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
@@ -1136,10 +1146,14 @@ internal class MediaCacheSnapshots(
         return unplayed
     }
 
-    internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {
+    internal fun applyEffectiveUserStates(
+        scope: CacheScope,
+        detail: PersonDetail,
+        minConfirmedCachedAtEpochMs: Long,
+    ): PersonDetail {
         val mediaIds = mediaIdsFor(detail)
         if (mediaIds.isEmpty()) return detail
-        val userStates = cache.readPendingUserStateOverlays(scope, mediaIds)
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 

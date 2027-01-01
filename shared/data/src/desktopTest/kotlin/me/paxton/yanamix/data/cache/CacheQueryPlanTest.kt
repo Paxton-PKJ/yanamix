@@ -1215,6 +1215,93 @@ class CacheQueryPlanTest {
         }
     }
 
+    @Test
+    fun selectEffectiveUserStatesFiltersConfirmedRowsByMinConfirmedCachedAtEpochMs() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val cache = YanamixCache(driver)
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m-old",
+                watched_status = "Watched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 1L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 1_999L,
+            )
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m-exact",
+                watched_status = "Watched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 1L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 2_000L,
+            )
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m-new",
+                watched_status = "Unwatched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 0L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 2_001L,
+            )
+            cache.pendingOperationQueries.insert(
+                "s1",
+                "u1",
+                "m-old",
+                "SetFavorite",
+                "false",
+                "c-old-fav",
+                1_500L,
+                1_500L,
+            )
+            cache.pendingOperationQueries.insert(
+                "s1",
+                "u1",
+                "m-pending-only",
+                "SetWatched",
+                "Watched",
+                "c-pending-only",
+                1_500L,
+                1_500L,
+            )
+
+            val rows = cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates(
+                    serverId = "s1",
+                    userId = "u1",
+                    mediaIds = listOf("m-old", "m-exact", "m-new", "m-pending-only"),
+                    minConfirmedCachedAtEpochMs = 2_000L,
+                )
+                .executeAsList()
+                .associateBy { it.media_id }
+
+            assertEquals(setOf("m-old", "m-new", "m-pending-only"), rows.keys)
+            assertEquals(null, rows["m-exact"])
+            // m-old confirmed row (1_999L <= 2_000L) is filtered out; only its pending favorite remains.
+            assertEquals(0L, rows.getValue("m-old").is_favorite)
+            assertEquals(null, rows.getValue("m-old").watched_status)
+            // m-new confirmed row (2_001L > 2_000L) is retained.
+            assertEquals(0L, rows.getValue("m-new").is_favorite)
+            assertEquals("Unwatched", rows.getValue("m-new").watched_status)
+            // m-pending-only is retained regardless of created_at_epoch_ms.
+            assertEquals("Watched", rows.getValue("m-pending-only").watched_status)
+        } finally {
+            driver.close()
+        }
+    }
+
     private fun assertSearches(plan: List<String>, table: String) {
         assertFalse(plan.any { it.contains("SCAN $table") }, "$table query plan contains SCAN: $plan")
         assertTrue(plan.any { it.contains("SEARCH $table") }, "$table query plan contains no SEARCH: $plan")

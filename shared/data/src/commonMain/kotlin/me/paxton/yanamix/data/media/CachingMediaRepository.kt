@@ -363,8 +363,12 @@ class CachingMediaRepository internal constructor(
             observeCached = { scope -> cacheSnapshots.observeCachedDetail(scope, ref) },
             readCached = { scope -> cacheSnapshots.readCachedDetail(scope, ref) },
             refresh = { session, scope -> refreshDetail(session, scope, ref) },
-            applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
-            observeEffectiveUserStates = { scope, detail -> cacheSnapshots.observeEffectiveUserStates(scope, detail) },
+            applyEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.applyEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
+            observeEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.observeEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
         )
 
     override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> =
@@ -442,8 +446,12 @@ class CachingMediaRepository internal constructor(
             observeCached = { scope -> cacheSnapshots.observeCachedPersonDetail(scope, ref) },
             readCached = { scope -> cacheSnapshots.readCachedPersonDetail(scope, ref) },
             refresh = { session, scope -> refreshPersonDetail(session, scope, ref) },
-            applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
-            observeEffectiveUserStates = { scope, detail -> cacheSnapshots.observeEffectiveUserStates(scope, detail) },
+            applyEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.applyEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
+            observeEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.observeEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
         )
 
     override suspend fun cachedPersonDetail(ref: PersonRef): DomainResult<PersonDetail> =
