@@ -10,12 +10,15 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.resolveAppPluralString
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerErrorCode
 
 /**
- * Exhaustive UI error presenter for [DomainError], [DomainErrorCode], and [SyncErrorKind].
+ * Exhaustive UI error presenter for [DomainError], [DomainErrorCode], [SyncErrorKind],
+ * [PlayerError], and [PlayerErrorCode].
  *
  * All user-facing error copy is formatted here for the active [AppDisplayLanguage], keeping
- * diagnostic [DomainError.message] strings out of user-facing banners.
+ * diagnostic [DomainError.message] and raw [PlayerError] backend causes out of user-facing banners.
  */
 fun presentDomainError(
     error: DomainError,
@@ -201,6 +204,38 @@ fun presentAggregatePartitionError(
         "此服务器加载失败：$reason"
     } else {
         "Failed to load this server: $reason"
+    }
+}
+
+/**
+ * Exhaustive UI error presenter for [PlayerError].
+ *
+ * Delegates to [presentPlayerErrorCode] so raw backend [PlayerError.message] and `cause` strings
+ * stay in diagnostic logs and never leak into user-facing player banners or error screens.
+ */
+fun presentPlayerError(
+    error: PlayerError,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String = presentPlayerErrorCode(error.code, language)
+
+fun presentPlayerErrorCode(
+    code: PlayerErrorCode,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (code) {
+        PlayerErrorCode.MediaLoadFailed ->
+            if (isChinese) "媒体加载失败，请稍后重试" else "Failed to load media. Please try again"
+        PlayerErrorCode.PlaybackFailed ->
+            if (isChinese) "播放失败，请稍后重试" else "Playback failed. Please try again"
+        PlayerErrorCode.SurfaceBindingFailed ->
+            if (isChinese) "视频画面初始化失败，请重试" else "Failed to initialize video surface. Please try again"
+        PlayerErrorCode.UnsupportedOperation ->
+            if (isChinese) "当前播放器不支持此操作" else "This operation is not supported by the current player"
+        PlayerErrorCode.InvalidState ->
+            if (isChinese) "当前播放状态无法执行此操作" else "This action is unavailable in the current playback state"
+        PlayerErrorCode.BackendFailure ->
+            if (isChinese) "播放器引擎异常，请稍后重试" else "Player engine error. Please try again"
     }
 }
 

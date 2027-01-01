@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.compositeOver
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.resolvePlayerFeedbackIconColor
 import me.paxton.yanamix.ui.foundation.component.resolveSnackbarIconColor
 
 /**
@@ -127,6 +128,24 @@ class SemanticStatusColorsTest {
                 watchedIconRatio >= MinNonTextContrastRatio,
                 "CardCornerButtonScrimColor watched icon over $backdropName contrast $watchedIconRatio < $MinNonTextContrastRatio",
             )
+        }
+    }
+
+    @Test
+    fun playerFeedbackBannerIconColorsMeetNonTextContrastOverPureWhiteAndBlack() {
+        val worstCaseBackdrops = listOf("white" to Color.White, "black" to Color.Black)
+        for ((schemeName, scheme) in allTestSchemes()) {
+            for (severity in AppSnackbarSeverity.entries) {
+                val iconColor = resolvePlayerFeedbackIconColor(severity, scheme)
+                for ((backdropName, backdrop) in worstCaseBackdrops) {
+                    val scrimBg = PlayerHudScrimColor.compositeOver(backdrop)
+                    val ratio = contrastRatio(iconColor, scrimBg)
+                    assertTrue(
+                        ratio >= MinNonTextContrastRatio,
+                        "$schemeName PlayerFeedbackBanner($severity) over $backdropName contrast $ratio < $MinNonTextContrastRatio",
+                    )
+                }
+            }
         }
     }
 }

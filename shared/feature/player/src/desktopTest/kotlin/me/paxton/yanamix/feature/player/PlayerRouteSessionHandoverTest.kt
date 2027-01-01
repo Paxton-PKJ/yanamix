@@ -55,7 +55,9 @@ import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerErrorCode
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerErrorCode
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
@@ -475,7 +477,8 @@ class PlayerRouteSessionHandoverTest {
         waitForIdle()
 
         assertTrue(fixture.player.currentSessionSnapshot().sessionEpoch > epochBeforeSwitch)
-        onNodeWithText("snapshot reload failed").assertExists()
+        onNodeWithText(presentPlayerErrorCode(PlayerErrorCode.PlaybackFailed)).assertExists()
+        onNodeWithText("snapshot reload failed", substring = true).assertDoesNotExist()
         onNodeWithText("重试").assertExists()
     }
 

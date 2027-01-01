@@ -12,6 +12,8 @@ import me.paxton.yanamix.domain.error.ServerStorageRollbackFailure
 import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerErrorCode
 
 class UiErrorPresenterTest {
 
@@ -301,5 +303,55 @@ class UiErrorPresenterTest {
             "此服务器加载失败：本地存储读写失败",
             presentAggregatePartitionError(storageError, AppDisplayLanguage.SimplifiedChinese),
         )
+    }
+
+    @Test
+    fun presentPlayerErrorCoversAllSixCodesInChineseAndEnglishWithoutLeakingRawCauses() {
+        assertEquals(6, PlayerErrorCode.entries.size)
+        val rawMessage = "FFmpeg avformat_open_input failed /private/stream?token=secret_tok_42"
+        val rawCause = "MediaMP native errno=-104 ECONNRESET https://cdn.example.invalid/video.mkv?sig=abc"
+        val errors: List<PlayerError> = listOf(
+            PlayerError.MediaLoadFailed(message = rawMessage, cause = rawCause),
+            PlayerError.PlaybackFailed(message = rawMessage, cause = rawCause),
+            PlayerError.SurfaceBindingFailed(message = rawMessage, cause = rawCause),
+            PlayerError.UnsupportedOperation(message = rawMessage),
+            PlayerError.InvalidState(message = rawMessage),
+            PlayerError.BackendFailure(message = rawMessage, cause = rawCause),
+        )
+        assertEquals(
+            PlayerErrorCode.entries.toSet(),
+            errors.map { it.code }.toSet(),
+            "Test must cover every PlayerErrorCode variant",
+        )
+
+        val sensitiveFragments = listOf(
+            "FFmpeg",
+            "avformat_open_input",
+            "/private/stream",
+            "secret_tok_42",
+            "MediaMP",
+            "ECONNRESET",
+            "cdn.example.invalid",
+            "sig=abc",
+        )
+        val zhSet = mutableSetOf<String>()
+        val enSet = mutableSetOf<String>()
+        errors.forEach { error ->
+            val zh = presentPlayerError(error, AppDisplayLanguage.SimplifiedChinese)
+            val en = presentPlayerError(error, AppDisplayLanguage.English)
+            assertEquals(presentPlayerErrorCode(error.code, AppDisplayLanguage.SimplifiedChinese), zh)
+            assertEquals(presentPlayerErrorCode(error.code, AppDisplayLanguage.English), en)
+            assertTrue(zh.isNotBlank(), "Chinese text must not be blank for ${error.code}")
+            assertTrue(en.isNotBlank(), "English text must not be blank for ${error.code}")
+            assertTrue(zh != en, "Chinese and English text should differ for ${error.code}: zh=$zh en=$en")
+            sensitiveFragments.forEach { fragment ->
+                assertFalse(zh.contains(fragment), "Chinese output leaked '$fragment' for ${error.code}: $zh")
+                assertFalse(en.contains(fragment), "English output leaked '$fragment' for ${error.code}: $en")
+            }
+            zhSet += zh
+            enSet += en
+        }
+        assertEquals(PlayerErrorCode.entries.size, zhSet.size, "Each PlayerErrorCode should have distinct Chinese copy")
+        assertEquals(PlayerErrorCode.entries.size, enSet.size, "Each PlayerErrorCode should have distinct English copy")
     }
 }

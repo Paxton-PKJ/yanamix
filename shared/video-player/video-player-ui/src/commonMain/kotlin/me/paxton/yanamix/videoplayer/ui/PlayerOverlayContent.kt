@@ -158,6 +158,7 @@ fun PlayerOverlayContent(
     onToggleStats: (() -> Unit)? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
+    onDismissCommandError: () -> Unit = {},
     logoUrl: String? = null,
     // Episode caption shown above the timeline (e.g. "S01E02 · Title"); null hides it.
     episodeLabel: String? = null,
@@ -759,6 +760,7 @@ fun PlayerOverlayContent(
                     selected = selected,
                     sources = sources,
                     commandError = commandError,
+                    onDismissCommandError = onDismissCommandError,
                     seekPreviewImageUrl = seekPreviewImageUrl,
                     showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
                     onPlayPause = {

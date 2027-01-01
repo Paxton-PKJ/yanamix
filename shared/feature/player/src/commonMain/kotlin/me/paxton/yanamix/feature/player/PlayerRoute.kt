@@ -1,20 +1,14 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,8 +59,9 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
-import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBanner
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.state.toUiText
@@ -112,6 +107,8 @@ fun PlayerRoute(
     seekPreviewProvider: SeekPreviewProvider? = null,
     appLogger: AppLogger? = null,
     onDanmakuSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
+    danmakuFeedbackNotice: String? = null,
+    onDismissDanmakuFeedback: () -> Unit = {},
     onExit: () -> Unit,
     // startPosition：非空时从该位置起播（章节点播），优先于服务端续播位置；null 时沿用原续播逻辑。
     startPosition: kotlin.time.Duration? = null,
@@ -304,8 +301,13 @@ fun PlayerRoute(
                         if (!errorGuard.shouldAcceptPlaybackError(bridge, event.sessionEpoch)) {
                             return@collect
                         }
+                        appLogger?.log(
+                            LogLevel.Error,
+                            PlayerRouteLogTag,
+                            "播放过程中发生错误 (${event.error.code}): ${event.error.rawDiagnosticDescription()}",
+                        )
                         switching = false
-                        error = UiText.Raw(event.error.displayMessage())
+                        error = UiText.Raw(presentPlayerError(event.error))
                         if (bridge != null) {
                             autoNextController.invalidateActiveSession(bridge)
                         }
@@ -523,7 +525,12 @@ fun PlayerRoute(
                                     closeQueueSafely(newQueue, sessionSnapshot = null, appLogger = appLogger)
                                 }
                                 errorGuard.markSessionFailed(sessionEpoch)
-                                error = UiText.Raw(loadResult.error.displayMessage())
+                                appLogger?.log(
+                                    LogLevel.Error,
+                                    PlayerRouteLogTag,
+                                    "媒体加载失败 (${loadResult.error.code}): ${loadResult.error.rawDiagnosticDescription()}",
+                                )
+                                error = UiText.Raw(presentPlayerError(loadResult.error))
                                 // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
                                 // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
                                 autoNextController.invalidateSession(newBridge)
@@ -679,7 +686,12 @@ fun PlayerRoute(
                     if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
                         switching = false
                         autoNextController.invalidateActiveSession(activeBridge)
-                        error = UiText.Raw(result.error.displayMessage())
+                        appLogger?.log(
+                            LogLevel.Error,
+                            PlayerRouteLogTag,
+                            "切换播放源失败 (${result.error.code}): ${result.error.rawDiagnosticDescription()}",
+                        )
+                        error = UiText.Raw(presentPlayerError(result.error))
                     }
                 } else {
                     errorGuard.cancelSourceSwitch(switchToken)
@@ -851,31 +863,21 @@ fun PlayerRoute(
                         },
                     )
                 }
-                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败）：叠在播放器之上的一小块可关闭提示，
+                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败 / 弹幕设置写入失败）：叠在播放器之上的统一可关闭提示横幅，
                 // **不替换**播放器内容（失败时用户仍能继续看视频），也不依赖宿主注入的全局通知器。
                 // 锁定态下不呈现任何提示——锁态承诺「全页只剩视频与解除按钮」，提示属于常规 UI。
-                if (!lockState.isLocked) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        lockNotice?.let { notice ->
-                            PlayerScreenshotNotice(
-                                text = notice.asString(),
-                                onDismiss = { lockController.dismissNotice() },
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
-                        screenshotNotice?.let { notice ->
-                            PlayerScreenshotNotice(
-                                text = notice.asString(),
-                                onDismiss = { screenshotController.dismissNotice() },
-                            )
-                        }
-                    }
-                }
+                PlayerFeedbackBannerStack(
+                    locked = lockState.isLocked,
+                    lockNotice = lockNotice,
+                    onDismissLockNotice = { lockController.dismissNotice() },
+                    screenshotNotice = screenshotNotice,
+                    onDismissScreenshotNotice = { screenshotController.dismissNotice() },
+                    danmakuFeedbackNotice = danmakuFeedbackNotice,
+                    onDismissDanmakuFeedback = onDismissDanmakuFeedback,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 16.dp),
+                )
             }
         }
     }
@@ -948,47 +950,49 @@ internal fun PlayerPageBody(
 }
 
 /**
- * 截图动作结果的局部提示条。可关闭；不自动消失（失败原因需要用户自己决定什么时候看够）。
- *
- * 文案限制在最宽 [PlayerScreenshotNoticeMaxWidth]，[Text] 用 `weight(1f, fill = false)` 收缩换行，
- * 使较长的错误不会把关闭按钮挤出提示条之外（关闭按钮所在列始终保有自己的布局空间）。
+ * 播放器顶部局部反馈横幅栈：统一渲染锁屏提示、截图提示与弹幕设置写入失败提示，并在锁态下完全抑制组合。
  */
 @Composable
-private fun PlayerScreenshotNotice(
-    text: String,
-    onDismiss: () -> Unit,
+internal fun PlayerFeedbackBannerStack(
+    locked: Boolean,
+    lockNotice: PlayerFeedbackNotice?,
+    onDismissLockNotice: () -> Unit,
+    screenshotNotice: PlayerFeedbackNotice?,
+    onDismissScreenshotNotice: () -> Unit,
+    danmakuFeedbackNotice: String?,
+    onDismissDanmakuFeedback: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.widthIn(max = PlayerScreenshotNoticeMaxWidth),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 3.dp,
+    if (locked) return
+    if (lockNotice == null && screenshotNotice == null && danmakuFeedbackNotice == null) return
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                // fill=false：允许在极窄宽度下收缩到内容以下换行，同时为右侧关闭按钮保留布局空间。
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .statusLiveRegion(StatusLiveRegionRole.Status),
+        lockNotice?.let { notice ->
+            PlayerFeedbackBanner(
+                text = notice.text.asString(),
+                severity = notice.severity,
+                onDismiss = onDismissLockNotice,
             )
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = appStringResource(AppStrings.player_notice_dismiss),
-                )
-            }
+        }
+        screenshotNotice?.let { notice ->
+            PlayerFeedbackBanner(
+                text = notice.text.asString(),
+                severity = notice.severity,
+                onDismiss = onDismissScreenshotNotice,
+            )
+        }
+        danmakuFeedbackNotice?.let { noticeText ->
+            PlayerFeedbackBanner(
+                text = noticeText,
+                severity = AppSnackbarSeverity.Error,
+                onDismiss = onDismissDanmakuFeedback,
+            )
         }
     }
 }
-
-private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
 @Composable
 internal fun playerLoadingMessage(): String = appStringResource(AppStrings.player_loading)
@@ -1254,7 +1258,7 @@ private fun PlayerInteractionConfig.toOverlayOptions(): PlayerOverlayInteraction
         autoHideTimeout = autoHideTimeout.durationMillis?.milliseconds,
     )
 
-private fun PlayerError.displayMessage(): String {
+private fun PlayerError.rawDiagnosticDescription(): String {
     val cause = when (this) {
         is PlayerError.BackendFailure -> cause
         is PlayerError.MediaLoadFailed -> cause
@@ -1264,5 +1268,5 @@ private fun PlayerError.displayMessage(): String {
         is PlayerError.UnsupportedOperation,
         -> null
     }
-    return if (cause.isNullOrBlank()) message else "$message\n$cause"
+    return if (cause.isNullOrBlank()) message else "$message | cause=$cause"
 }

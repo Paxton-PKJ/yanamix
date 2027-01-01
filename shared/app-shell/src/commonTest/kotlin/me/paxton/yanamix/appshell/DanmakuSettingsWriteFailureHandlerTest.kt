@@ -3,7 +3,6 @@ package me.paxton.yanamix.appshell
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.feature.player.DanmakuBindingSaveOperation
-import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogEntry
@@ -41,7 +40,7 @@ class DanmakuSettingsWriteFailureHandlerTest {
     }
 
     @Test
-    fun bindingSaveFailureShowsSafeLocalizedSnackbarAndLogsSanitizedDiagnosticsWithoutLeaks() = runTest {
+    fun bindingSaveFailureShowsSafeLocalizedPlayerFeedbackAndLogsSanitizedDiagnosticsWithoutLeaks() = runTest {
         val rootCause = RuntimeException(
             "inner failure /var/private/secret.db?sig=nested_review_marker_51",
         )
@@ -54,32 +53,30 @@ class DanmakuSettingsWriteFailureHandlerTest {
         val consoleLogger = RecordingLogger()
         val recordingSink = RecordingLogSink()
         val logger = StorageBackedLogger(consoleLogger, recordingSink, this)
-        val rawSettingsWriteErrors = mutableListOf<Throwable>()
-        val settingsWriteErrors = SettingsWriteErrors(logger = logger) { rawSettingsWriteErrors += it }
-        val shownSnackbars = mutableListOf<String>()
+        val shownFeedback = mutableListOf<String>()
 
         reportPlayerDanmakuSettingsWriteFailure(
             operation = DanmakuBindingSaveOperation,
             error = sensitiveError,
-            settingsWriteErrors = settingsWriteErrors,
             appLogger = logger,
-            onShowSafeSnackbar = { shownSnackbars += it },
+            isPlayerLocked = false,
+            onShowPlayerFeedback = { shownFeedback += it },
             language = AppDisplayLanguage.SimplifiedChinese,
         )
         reportPlayerDanmakuSettingsWriteFailure(
             operation = DanmakuBindingSaveOperation,
             error = sensitiveError,
-            settingsWriteErrors = settingsWriteErrors,
             appLogger = logger,
-            onShowSafeSnackbar = { shownSnackbars += it },
+            isPlayerLocked = false,
+            onShowPlayerFeedback = { shownFeedback += it },
             language = AppDisplayLanguage.English,
         )
         logger.close()
 
-        // 1. Snackbar 出口在中英文下仅展示安全本地化的绑定保存失败文案，不泄漏路径、查询串或异常原文。
+        // 1. 播放器局部反馈横幅在中英文下仅展示安全本地化的绑定保存失败文案，不泄漏路径、查询串或异常原文。
         assertEquals(
             listOf("弹幕选集绑定保存失败。", "Failed to save danmaku episode binding."),
-            shownSnackbars,
+            shownFeedback,
         )
         val sensitiveFragments = listOf(
             "C:\\Users",
@@ -93,14 +90,13 @@ class DanmakuSettingsWriteFailureHandlerTest {
             "/var/private/secret.db",
             "nested_review_marker_51",
         )
-        shownSnackbars.forEach { text ->
+        shownFeedback.forEach { text ->
             sensitiveFragments.forEach { fragment ->
-                assertFalse(text.contains(fragment), "Snackbar leaked $fragment: $text")
+                assertFalse(text.contains(fragment), "Player feedback leaked $fragment: $text")
             }
         }
 
-        // 2. 不走 SettingsWriteErrors 的异常原文 Snackbar，控制台与持久化日志均只保留安全操作与异常类型。
-        assertTrue(rawSettingsWriteErrors.isEmpty())
+        // 2. 控制台与持久化日志均只保留安全操作与异常类型。
         assertEquals(2, consoleLogger.entries.size)
         consoleLogger.entries.forEach { entry ->
             assertEquals(LogLevel.Error, entry.level)
@@ -136,25 +132,61 @@ class DanmakuSettingsWriteFailureHandlerTest {
     }
 
     @Test
-    fun otherDanmakuSettingsWriteFailuresKeepExistingSettingsWriteErrorsBehavior() {
-        val error = IllegalStateException("disk full")
+    fun otherDanmakuSettingsWriteFailuresLogErrorAndRouteToPlayerFeedbackBanner() {
+        val error = IllegalStateException("disk full /var/data/danmaku.db")
         val logger = RecordingLogger()
-        val rawSettingsWriteErrors = mutableListOf<Throwable>()
-        val settingsWriteErrors = SettingsWriteErrors(logger = logger) { rawSettingsWriteErrors += it }
-        val shownSafeSnackbars = mutableListOf<String>()
+        val shownFeedback = mutableListOf<String>()
 
         reportPlayerDanmakuSettingsWriteFailure(
             operation = "弹幕渲染设置",
             error = error,
-            settingsWriteErrors = settingsWriteErrors,
             appLogger = logger,
-            onShowSafeSnackbar = { shownSafeSnackbars += it },
+            isPlayerLocked = false,
+            onShowPlayerFeedback = { shownFeedback += it },
+            language = AppDisplayLanguage.SimplifiedChinese,
+        )
+        reportPlayerDanmakuSettingsWriteFailure(
+            operation = "弹幕渲染设置",
+            error = error,
+            appLogger = logger,
+            isPlayerLocked = false,
+            onShowPlayerFeedback = { shownFeedback += it },
+            language = AppDisplayLanguage.English,
         )
 
-        assertTrue(shownSafeSnackbars.isEmpty())
-        assertEquals(listOf<Throwable>(error), rawSettingsWriteErrors)
-        assertEquals(1, logger.entries.size)
-        assertEquals("设置写入失败: 弹幕渲染设置", logger.entries.single().message)
-        assertSame(error, logger.entries.single().cause)
+        assertEquals(
+            listOf("弹幕设置保存失败，请稍后重试。", "Failed to save danmaku settings. Please try again."),
+            shownFeedback,
+        )
+        shownFeedback.forEach { text ->
+            assertFalse(text.contains("disk full"), "Raw exception text must not leak: $text")
+        }
+        assertEquals(2, logger.entries.size)
+        assertEquals("设置写入失败: 弹幕渲染设置", logger.entries.first().message)
+        assertSame(error, logger.entries.first().cause)
+    }
+
+    @Test
+    fun danmakuSettingsWriteFailuresWhilePlayerLockedLogOnlyAndSuppressBanner() {
+        val logger = RecordingLogger()
+        val shownFeedback = mutableListOf<String>()
+
+        reportPlayerDanmakuSettingsWriteFailure(
+            operation = DanmakuBindingSaveOperation,
+            error = IllegalStateException("locked write error"),
+            appLogger = logger,
+            isPlayerLocked = true,
+            onShowPlayerFeedback = { shownFeedback += it },
+        )
+        reportPlayerDanmakuSettingsWriteFailure(
+            operation = "弹幕渲染设置",
+            error = IllegalStateException("locked render write error"),
+            appLogger = logger,
+            isPlayerLocked = true,
+            onShowPlayerFeedback = { shownFeedback += it },
+        )
+
+        assertTrue(shownFeedback.isEmpty(), "Locked player must suppress feedback banner emission")
+        assertEquals(2, logger.entries.size, "Diagnostics must still be recorded while locked")
     }
 }
