@@ -211,6 +211,75 @@ class KeepScreenAwakeDesktopTest {
     }
 
     @Test
+    fun linuxDbusControllerLogsWarningsOnOpenInhibitUninhibitAndCloseFailures() {
+        val directExecutor = Executor { it.run() }
+
+        // 1. openSession throws
+        val openWarnings = CopyOnWriteArrayList<String>()
+        val failingOpenController = LinuxDbusScreenAwakeController(
+            hasSessionBus = { true },
+            openSession = { throw IllegalStateException("dbus unavailable") },
+            executor = directExecutor,
+            onWarning = { message, _ -> openWarnings += message },
+        )
+        failingOpenController.acquire().release()
+        assertEquals(1, openWarnings.size)
+        assertTrue("session open failed" in openWarnings.single())
+
+        // 2. inhibit throws and close throws
+        val inhibitWarnings = CopyOnWriteArrayList<String>()
+        val failingInhibitSession = object : LinuxScreenSaverSession {
+            override fun inhibit(applicationName: String, reason: String): Long? =
+                throw IllegalStateException("inhibit error")
+
+            override fun uninhibit(cookie: Long) = Unit
+            override fun close() = throw IllegalStateException("close error")
+        }
+        val failingInhibitController = LinuxDbusScreenAwakeController(
+            hasSessionBus = { true },
+            openSession = { failingInhibitSession },
+            executor = directExecutor,
+            onWarning = { message, _ -> inhibitWarnings += message },
+        )
+        failingInhibitController.acquire().release()
+        assertEquals(2, inhibitWarnings.size)
+        assertTrue(inhibitWarnings.any { "inhibit failed" in it })
+        assertTrue(inhibitWarnings.any { "session close failed" in it })
+
+        // 3. uninhibit throws and close throws on release
+        val releaseWarnings = CopyOnWriteArrayList<String>()
+        val failingReleaseSession = object : LinuxScreenSaverSession {
+            override fun inhibit(applicationName: String, reason: String): Long = 123L
+            override fun uninhibit(cookie: Long) = throw IllegalStateException("uninhibit error")
+            override fun close() = throw IllegalStateException("release close error")
+        }
+        val failingReleaseController = LinuxDbusScreenAwakeController(
+            hasSessionBus = { true },
+            openSession = { failingReleaseSession },
+            executor = directExecutor,
+            onWarning = { message, _ -> releaseWarnings += message },
+        )
+        failingReleaseController.acquire().release()
+        assertEquals(2, releaseWarnings.size)
+        assertTrue(releaseWarnings.any { "uninhibit failed" in it })
+        assertTrue(releaseWarnings.any { "session close failed on release" in it })
+
+        // 4. native D-Bus library load failure emits warnings and falls back cleanly
+        val loadWarnings = CopyOnWriteArrayList<String>()
+        val loaded = loadNativeDbusLibrary<String>(
+            libraryNames = listOf("dbus-1", "libdbus-1.so.3"),
+            loader = { name ->
+                if (name == "dbus-1") throw UnsatisfiedLinkError("missing dbus-1")
+                "loaded-$name"
+            },
+            onWarning = { message, _ -> loadWarnings += message },
+        )
+        assertEquals("loaded-libdbus-1.so.3", loaded)
+        assertEquals(1, loadWarnings.size)
+        assertTrue("dbus-1" in loadWarnings.single())
+    }
+
+    @Test
     fun linuxDbusControllerDegradesToNoopWhenSessionBusOrSessionFactoryIsAbsent() {
         val directExecutor = Executor { it.run() }
         var invoked = false

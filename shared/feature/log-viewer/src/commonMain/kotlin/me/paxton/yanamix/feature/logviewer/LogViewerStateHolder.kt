@@ -12,11 +12,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
+import me.paxton.yanamix.platform.api.diagnostics.LogRedactor
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
 
 /**
  * 连续刷新之间的最小间隔（毫秒）。日志查看器改为订阅 [LogStorage.changes] 实时追加后，用它把密集写入
@@ -60,6 +62,9 @@ class LogViewerStateHolder(
     // 最新时写回。读取跑在 workDispatcher 上，两次快速切换筛选的完成顺序可能颠倒，不判代次时旧读取
     // 晚到会把新筛选的节点盖掉，筛选值与节点从此不一致。代次只在调用方线程上读写，无需同步。
     private var readGeneration = 0L
+    private var currentFilterLevel: LogLevel? = null
+    private var currentQuery: String = ""
+    private var currentSelectedDomains: Set<LogDomain> = emptySet()
 
     init {
         // 首次加载：Holder 创建时加载一次初始日志，后续通过实时订阅或手动操作更新。
@@ -120,7 +125,11 @@ class LogViewerStateHolder(
         val generation = ++readGeneration
         _state.value = LogViewerUiState.Loading
         try {
-            val content = readContent(filterLevel = null)
+            val content = readContent(
+                filterLevel = currentFilterLevel,
+                query = currentQuery,
+                selectedDomains = currentSelectedDomains,
+            )
             if (generation == readGeneration) _state.value = content
         } catch (e: CancellationException) {
             throw e
@@ -139,11 +148,20 @@ class LogViewerStateHolder(
         val current = _state.value as? LogViewerUiState.Content ?: return
         val generation = ++readGeneration
         try {
-            val fresh = readContent(filterLevel = current.filterLevel)
+            val fresh = readContent(
+                filterLevel = current.filterLevel,
+                query = current.query,
+                selectedDomains = current.selectedDomains,
+            )
             // 期间若切了筛选 / 清空，本次结果按旧筛选读出，已过期，丢弃。
             if (generation != readGeneration) return
             val latest = _state.value as? LogViewerUiState.Content ?: return
-            _state.value = latest.copy(nodes = fresh.nodes, totalCount = fresh.totalCount)
+            _state.value = latest.copy(
+                nodes = fresh.nodes,
+                totalCount = fresh.totalCount,
+                availableDomains = fresh.availableDomains,
+                matchedCount = fresh.matchedCount,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -161,24 +179,95 @@ class LogViewerStateHolder(
      * 同时 `readRecentLogs` 与 `append` 争同一把 mutex，持锁遍历也不应发生在 UI 线程上。
      * 只有最终的 state 赋值留在调用方线程。
      */
-    private suspend fun readContent(filterLevel: LogLevel?): LogViewerUiState.Content =
+    private suspend fun readContent(
+        filterLevel: LogLevel?,
+        query: String,
+        selectedDomains: Set<LogDomain>,
+    ): LogViewerUiState.Content =
         withContext(workDispatcher) {
             val logs = logStorage.readRecentLogs(maxCount = 2000, minLevel = filterLevel)
             val totalCount = logStorage.getLogCount()
+            val allNodes = buildLogTree(logs)
+            val trimmedQuery = query.trim()
+            val queryMatchedNodes = if (trimmedQuery.isEmpty()) {
+                allNodes
+            } else {
+                allNodes.filter { it.matchesQuery(trimmedQuery) }
+            }
+            val domainFacets = computeDomainFacets(queryMatchedNodes)
+            val filteredNodes = if (selectedDomains.isEmpty()) {
+                queryMatchedNodes
+            } else {
+                queryMatchedNodes.filter { it.matchesDomains(selectedDomains) }
+            }
             LogViewerUiState.Content(
-                nodes = buildLogTree(logs),
+                nodes = filteredNodes,
                 totalCount = totalCount,
                 filterLevel = filterLevel,
+                query = query,
+                selectedDomains = selectedDomains,
+                availableDomains = domainFacets,
+                matchedCount = filteredNodes.sumOf(::nodeEntryCount),
             )
         }
 
     suspend fun filterByLevel(level: LogLevel?) {
+        currentFilterLevel = level
+        applyFilters(
+            filterLevel = level,
+            query = currentQuery,
+            selectedDomains = currentSelectedDomains,
+        )
+    }
+
+    suspend fun setQuery(query: String) {
+        currentQuery = query
+        applyFilters(
+            filterLevel = currentFilterLevel,
+            query = query,
+            selectedDomains = currentSelectedDomains,
+        )
+    }
+
+    suspend fun toggleDomain(domain: LogDomain) {
+        val next = currentSelectedDomains.toMutableSet()
+        if (!next.remove(domain)) next += domain
+        currentSelectedDomains = next
+        applyFilters(
+            filterLevel = currentFilterLevel,
+            query = currentQuery,
+            selectedDomains = next,
+        )
+    }
+
+    suspend fun clearDomainSelection() {
+        currentSelectedDomains = emptySet()
+        applyFilters(
+            filterLevel = currentFilterLevel,
+            query = currentQuery,
+            selectedDomains = emptySet(),
+        )
+    }
+
+    private suspend fun applyFilters(
+        filterLevel: LogLevel?,
+        query: String,
+        selectedDomains: Set<LogDomain>,
+    ) {
         val currentState = _state.value as? LogViewerUiState.Content ?: return
         val generation = ++readGeneration
-        _state.value = currentState.copy(filterLevel = level)
+        _state.value = currentState.copy(
+            filterLevel = filterLevel,
+            query = query,
+            selectedDomains = selectedDomains,
+        )
 
         try {
-            val fresh = readContent(filterLevel = level)
+            val fresh = readContent(
+                filterLevel = filterLevel,
+                query = query,
+                selectedDomains = selectedDomains,
+            )
             // 期间又切了筛选或清空：本次结果已过期，丢弃（最新的赢）。
             if (generation != readGeneration) return
             // 用 `as?` 而非 `as`：readContent 会挂起（切到 workDispatcher），期间状态可能已被清空
@@ -186,7 +275,12 @@ class LogViewerStateHolder(
             // 「class ...Loading cannot be cast to ...Content」摊给用户的错误页——那不是错误，
             // 只是本次筛选结果已过期，丢弃即可（与 refreshSilently 同口径）。
             val latest = _state.value as? LogViewerUiState.Content ?: return
-            _state.value = latest.copy(nodes = fresh.nodes)
+            _state.value = latest.copy(
+                nodes = fresh.nodes,
+                totalCount = fresh.totalCount,
+                availableDomains = fresh.availableDomains,
+                matchedCount = fresh.matchedCount,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -206,11 +300,18 @@ class LogViewerStateHolder(
         ++readGeneration
         try {
             logStorage.clearAllLogs()
-            val filterLevel = (_state.value as? LogViewerUiState.Content)?.filterLevel
+            val existing = _state.value as? LogViewerUiState.Content
+            val filterLevel = existing?.filterLevel ?: currentFilterLevel
+            val query = existing?.query ?: currentQuery
+            val selectedDomains = existing?.selectedDomains ?: currentSelectedDomains
             _state.value = LogViewerUiState.Content(
                 nodes = emptyList(),
                 totalCount = 0L,
                 filterLevel = filterLevel,
+                query = query,
+                selectedDomains = selectedDomains,
+                availableDomains = emptyList(),
+                matchedCount = 0,
             )
         } catch (e: CancellationException) {
             throw e
@@ -580,12 +681,133 @@ data class RequestGroup(
     val finalStatus: String? = null,
 )
 
+/** 域筛选 chip 的一项：域 + 在当前（等级/搜索筛选后）结果中的节点数。 */
+data class LogDomainFacet(
+    val domain: LogDomain,
+    val count: Int,
+)
+
+private fun nodeEntryCount(node: LogNode): Int = when (node) {
+    is LogNode.Operation -> node.entryCount
+    is LogNode.Standalone -> 1
+}
+
+private fun LogNode.nodeDomain(): LogDomain? = when (this) {
+    is LogNode.Operation -> domain
+    is LogNode.Standalone -> entry.context?.domain
+}
+
+private fun computeDomainFacets(nodes: List<LogNode>): List<LogDomainFacet> =
+    nodes.mapNotNull { it.nodeDomain() }
+        .groupingBy { it }
+        .eachCount()
+        .entries
+        .sortedWith(compareByDescending<Map.Entry<LogDomain, Int>> { it.value }.thenBy { it.key.ordinal })
+        .map { LogDomainFacet(domain = it.key, count = it.value) }
+
+private fun LogNode.matchesDomains(selectedDomains: Set<LogDomain>): Boolean =
+    nodeDomain() in selectedDomains
+
+private fun LogNode.matchesQuery(query: String): Boolean = when (this) {
+    is LogNode.Standalone -> entry.matchesQuery(query)
+    is LogNode.Operation -> {
+        title.contains(query, ignoreCase = true) ||
+            (operation?.contains(query, ignoreCase = true) == true) ||
+            (serverName?.contains(query, ignoreCase = true) == true) ||
+            (finalHttpStatus?.contains(query, ignoreCase = true) == true) ||
+            (domain?.name?.contains(query, ignoreCase = true) == true) ||
+            (pageScope?.contains(query, ignoreCase = true) == true) ||
+            traceId.contains(query, ignoreCase = true) ||
+            children.any { child ->
+                when (child) {
+                    is OperationChild.Log -> child.entry.matchesQuery(query)
+                    is OperationChild.Request -> child.group.summary.contains(query, ignoreCase = true) ||
+                        child.group.entries.any { it.matchesQuery(query) }
+                }
+            }
+    }
+}
+
+private fun LogEntry.matchesQuery(query: String): Boolean =
+    tag.contains(query, ignoreCase = true) ||
+        message.contains(query, ignoreCase = true) ||
+        (throwableMessage?.contains(query, ignoreCase = true) == true) ||
+        (context?.operation?.contains(query, ignoreCase = true) == true) ||
+        (context?.domain?.name?.contains(query, ignoreCase = true) == true) ||
+        (pageScope?.contains(query, ignoreCase = true) == true) ||
+        (context?.extras?.values?.any { it.contains(query, ignoreCase = true) } == true)
+
+/**
+ * Formats currently visible App Logs into redacted plain text suitable for system clipboard copy.
+ */
+fun formatVisibleAppLogsForClipboard(state: LogViewerUiState.Content): String {
+    val raw = buildString {
+        for (node in state.nodes) {
+            when (node) {
+                is LogNode.Standalone -> appendFormattedEntry(node.entry)
+                is LogNode.Operation -> {
+                    val time = formatLocalTimeOfDay(node.sortTimestamp) ?: node.sortTimestamp.toString()
+                    append("[$time] [${node.maxLevel.name}] ${node.title}")
+                    node.domain?.let { append(" (${it.name})") }
+                    node.serverName?.let { append(" [$it]") }
+                    node.finalHttpStatus?.let { append(" HTTP $it") }
+                    append('\n')
+                    for (child in node.children) {
+                        when (child) {
+                            is OperationChild.Log -> appendFormattedEntry(child.entry, indent = "  ")
+                            is OperationChild.Request -> {
+                                append("  [REQ] ${child.group.summary}\n")
+                                child.group.entries.forEach { appendFormattedEntry(it, indent = "    ") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return LogRedactor.redactText(raw).trimEnd()
+}
+
+private fun StringBuilder.appendFormattedEntry(entry: LogEntry, indent: String = "") {
+    val time = formatLocalTimeOfDay(entry.timestamp) ?: entry.timestamp.toString()
+    append(indent)
+    append("[$time] [${entry.level.name}] [${entry.tag}] ${entry.message}\n")
+    entry.throwableMessage?.let { throwable ->
+        append(indent)
+        append("  Throwable: $throwable\n")
+    }
+}
+
+/**
+ * Formats currently visible mpv Logs into redacted plain text suitable for system clipboard copy.
+ */
+fun formatVisibleMpvLogsForClipboard(state: MpvLogViewerUiState.Content): String {
+    val raw = buildString {
+        for (session in state.sessions) {
+            append("# Session #${session.sessionId}")
+            session.label?.let { append(" ($it)") }
+            append('\n')
+            for (module in session.modules) {
+                for (entry in module.entries) {
+                    val time = formatLocalTimeOfDay(entry.timestamp) ?: entry.timestamp.toString()
+                    append("[$time] [${entry.level.name.uppercase()}] [${entry.prefix}] ${entry.line}\n")
+                }
+            }
+        }
+    }
+    return LogRedactor.redactText(raw).trimEnd()
+}
+
 sealed interface LogViewerUiState {
     data object Loading : LogViewerUiState
     data class Content(
         val nodes: List<LogNode>,
         val totalCount: Long,
         val filterLevel: LogLevel?,
+        val query: String = "",
+        val selectedDomains: Set<LogDomain> = emptySet(),
+        val availableDomains: List<LogDomainFacet> = emptyList(),
+        val matchedCount: Int = nodes.sumOf(::nodeEntryCount),
     ) : LogViewerUiState
     data class Error(val message: String) : LogViewerUiState
 }

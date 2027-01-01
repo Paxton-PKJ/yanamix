@@ -24,7 +24,7 @@ class YanamixApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = createYanamixApplication(
-            platformModule = androidPlatformModule(this),
+            platformModule = androidPlatformModule(this, isTv = true),
             dataModule = dataRealServerModule,
             datasourceModule = embyDatasourceModule(version = yanamixAppVersion),
             playerBackendModule = mediampPlayerBackendModule(

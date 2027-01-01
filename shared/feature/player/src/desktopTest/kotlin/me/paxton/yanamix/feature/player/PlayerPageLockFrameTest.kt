@@ -2,16 +2,28 @@ package me.paxton.yanamix.feature.player
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocusable
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerDismissTag
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerTag
+import me.paxton.yanamix.ui.foundation.component.playerFeedbackSeverityIconTag
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 
 /**
@@ -241,6 +253,132 @@ class PlayerPageLockFrameTest {
             }
 
             onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun feedbackBannerStackRendersDistinctSeveritiesAndSupportsDismissWhenUnlocked() {
+        runComposeUiTest {
+            var screenshotNotice by mutableStateOf<PlayerFeedbackNotice?>(
+                PlayerFeedbackNotice(UiText.Resource(AppStrings.player_screenshot_saved), AppSnackbarSeverity.Success),
+            )
+            var lockNotice by mutableStateOf<PlayerFeedbackNotice?>(
+                PlayerFeedbackNotice(unlockRestoreFailedText(), AppSnackbarSeverity.Warning),
+            )
+            var danmakuNotice by mutableStateOf<String?>("弹幕选集绑定保存失败。")
+
+            setContent {
+                MaterialTheme {
+                    PlayerPageLockFrame(lockState = PlayerPageLockState(), onUnlock = {}) {
+                        PlayerFeedbackBannerStack(
+                            locked = false,
+                            lockNotice = lockNotice,
+                            onDismissLockNotice = { lockNotice = null },
+                            screenshotNotice = screenshotNotice,
+                            onDismissScreenshotNotice = { screenshotNotice = null },
+                            danmakuFeedbackNotice = danmakuNotice,
+                            onDismissDanmakuFeedback = { danmakuNotice = null },
+                        )
+                    }
+                }
+            }
+
+            onNodeWithTag(playerFeedbackSeverityIconTag(AppSnackbarSeverity.Success), useUnmergedTree = true).assertExists()
+            onNodeWithTag(playerFeedbackSeverityIconTag(AppSnackbarSeverity.Warning), useUnmergedTree = true).assertExists()
+            onNodeWithTag(playerFeedbackSeverityIconTag(AppSnackbarSeverity.Error), useUnmergedTree = true).assertExists()
+            onNodeWithText("弹幕选集绑定保存失败。").assertExists()
+
+            // Dismissing each banner clears it cleanly.
+            onAllNodes(hasClickAction())[0].performClick()
+            waitForIdle()
+            onNodeWithTag(playerFeedbackSeverityIconTag(AppSnackbarSeverity.Warning), useUnmergedTree = true).assertDoesNotExist()
+
+            onAllNodes(hasClickAction())[0].performClick()
+            waitForIdle()
+            onNodeWithTag(playerFeedbackSeverityIconTag(AppSnackbarSeverity.Success), useUnmergedTree = true).assertDoesNotExist()
+
+            onNodeWithTag(PlayerFeedbackBannerDismissTag).assertExists().performClick()
+            waitForIdle()
+            onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun feedbackBannerStackRendersReportingNoticeWithWarningSeverityAndDismissesCleanly() {
+        runComposeUiTest {
+            var reportingNotice by mutableStateOf<UiText?>(
+                UiText.Resource(AppStrings.player_reporting_network_failed),
+            )
+
+            setContent {
+                MaterialTheme {
+                    PlayerPageLockFrame(lockState = PlayerPageLockState(), onUnlock = {}) {
+                        PlayerFeedbackBannerStack(
+                            locked = false,
+                            lockNotice = null,
+                            onDismissLockNotice = {},
+                            screenshotNotice = null,
+                            onDismissScreenshotNotice = {},
+                            danmakuFeedbackNotice = null,
+                            onDismissDanmakuFeedback = {},
+                            reportingNotice = reportingNotice,
+                            onDismissReportingNotice = { reportingNotice = null },
+                        )
+                    }
+                }
+            }
+
+            onAllNodesWithTag(PlayerFeedbackBannerTag).assertCountEquals(1)
+            onNodeWithTag(
+                playerFeedbackSeverityIconTag(AppSnackbarSeverity.Warning),
+                useUnmergedTree = true,
+            ).assertExists()
+
+            onNodeWithTag(PlayerFeedbackBannerDismissTag).assertExists().performClick()
+            waitForIdle()
+            onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun lockedBodySuppressesAllPlayerFeedbackBannersLeavingOnlyUnlockButton() {
+        runComposeUiTest {
+            setContent {
+                MaterialTheme {
+                    PlayerPageLockFrame(lockState = locked(), onUnlock = {}) {
+                        PlayerPageBody(
+                            locked = true,
+                            error = null,
+                            onRetry = {},
+                            onExit = {},
+                            loadingMessage = playerLoadingMessage(),
+                            hasVideo = true,
+                        ) {
+                            Text(videoMarker)
+                        }
+                        PlayerFeedbackBannerStack(
+                            locked = true,
+                            lockNotice = PlayerFeedbackNotice(lockSuppressFailedText(), AppSnackbarSeverity.Error),
+                            onDismissLockNotice = {},
+                            screenshotNotice = PlayerFeedbackNotice(
+                                UiText.Resource(AppStrings.player_screenshot_saved),
+                                AppSnackbarSeverity.Success,
+                            ),
+                            onDismissScreenshotNotice = {},
+                            danmakuFeedbackNotice = "弹幕选集绑定保存失败。",
+                            onDismissDanmakuFeedback = {},
+                            reportingNotice = UiText.Resource(AppStrings.player_reporting_network_failed),
+                            onDismissReportingNotice = {},
+                        )
+                    }
+                }
+            }
+
+            onNodeWithText(videoMarker).assertExists()
+            onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
+            onNodeWithText("弹幕选集绑定保存失败。").assertDoesNotExist()
+            assertEquals(1, onAllNodes(hasClickAction()).fetchSemanticsNodes().size, "锁定时唯一可点击节点必须是解除按钮")
+            onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
         }
     }
 

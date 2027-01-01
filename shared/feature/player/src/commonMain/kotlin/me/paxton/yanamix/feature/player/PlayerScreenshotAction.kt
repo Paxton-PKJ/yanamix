@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -162,6 +163,14 @@ internal expect fun screenshotFileTimestamp(epochMillis: Long): String
 internal const val PlayerScreenshotLogTag = "PlayerRoute"
 
 /**
+ * 播放器局部反馈提示：携带本地化文案与显式 [AppSnackbarSeverity] 语义，供统一播放器反馈横幅渲染。
+ */
+internal data class PlayerFeedbackNotice(
+    val text: UiText,
+    val severity: AppSnackbarSeverity,
+)
+
+/**
  * 截图动作的**生产**所有者：忙态、局部提示与在途 job 都归它管，PlayerRoute 只做透明转发。
  *
  * 抽成独立类是为了让「重复点击只跑一次 / 换集与卸载取消在途 / 旧轮次的迟到结果不污染新轮次」这些
@@ -178,8 +187,8 @@ internal class PlayerScreenshotActionController(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
-    private val _notice = MutableStateFlow<UiText?>(null)
-    val notice: StateFlow<UiText?> = _notice.asStateFlow()
+    private val _notice = MutableStateFlow<PlayerFeedbackNotice?>(null)
+    val notice: StateFlow<PlayerFeedbackNotice?> = _notice.asStateFlow()
 
     private var nextRequestId: Int = 0
     private var activeJob: Job? = null
@@ -230,7 +239,7 @@ internal class PlayerScreenshotActionController(
                     PlayerScreenshotLogTag,
                     "截图动作失败: ${error.logDescription()}",
                 )
-                screenshotFailureText()
+                PlayerFeedbackNotice(screenshotFailureText(), AppSnackbarSeverity.Error)
             }
             if (nextRequestId == requestId) {
                 _notice.value = notice
@@ -250,8 +259,11 @@ internal class PlayerScreenshotActionController(
  * 失败提示**只**用 [Res.string] 给出的应用文案，不把后端/平台可能为英文的原始 message 拼进来；
  * 原始原因按类别记进日志便于排查。
  */
-private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): UiText? = when (this) {
-    PlayerScreenshotOutcome.Saved -> UiText.Resource(AppStrings.player_screenshot_saved)
+private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): PlayerFeedbackNotice? = when (this) {
+    PlayerScreenshotOutcome.Saved -> PlayerFeedbackNotice(
+        text = UiText.Resource(AppStrings.player_screenshot_saved),
+        severity = AppSnackbarSeverity.Success,
+    )
     PlayerScreenshotOutcome.Cancelled -> null
     is PlayerScreenshotOutcome.CaptureFailed -> {
         logger?.log(
@@ -259,7 +271,10 @@ private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): UiText? = when
             PlayerScreenshotLogTag,
             "截图捕获失败 (${error.code}): ${error.logDescription()}",
         )
-        captureFailureText(error)
+        PlayerFeedbackNotice(
+            text = captureFailureText(error),
+            severity = AppSnackbarSeverity.Error,
+        )
     }
     is PlayerScreenshotOutcome.SaveFailed -> {
         logger?.log(
@@ -267,7 +282,10 @@ private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): UiText? = when
             PlayerScreenshotLogTag,
             "截图保存失败: ${cause.logDescription()}",
         )
-        UiText.Resource(AppStrings.player_screenshot_save_failed)
+        PlayerFeedbackNotice(
+            text = UiText.Resource(AppStrings.player_screenshot_save_failed),
+            severity = AppSnackbarSeverity.Error,
+        )
     }
 }
 

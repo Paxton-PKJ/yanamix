@@ -130,6 +130,7 @@ class PendingOperationSynchronizer(
         blockedScopes = authBlocks.blockedScopes,
         isScopeBlocked = authBlocks::isScopeBlocked,
         sessionGenerationFor = authBlocks::currentSessionGeneration,
+        logger = logger,
     )
 
     private val executor: PendingOperationExecutor = PendingOperationExecutor(

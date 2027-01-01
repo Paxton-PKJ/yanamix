@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import kotlinx.coroutines.CancellationException
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -171,13 +173,25 @@ internal fun PlayerSpeedColumn(
 
     LaunchedEffect(expanded) {
         if (expanded) {
-            runCatching { wheelFocusRequester.requestFocus() }
+            try {
+                wheelFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
         }
     }
 
     LaunchedEffect(expanded, transitioning, pendingValueFocus) {
         if (!expanded && !transitioning && pendingValueFocus && valueButtonFocusRequester != null) {
-            runCatching { valueButtonFocusRequester.requestFocus() }
+            try {
+                valueButtonFocusRequester.requestFocus()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // 节点尚未完成附着时忽略。
+            }
             pendingValueFocus = false
         }
     }

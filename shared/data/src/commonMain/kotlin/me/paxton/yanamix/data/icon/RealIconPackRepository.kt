@@ -31,6 +31,7 @@ import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.runSuspendCatching
 import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackDeletePreview
 import me.paxton.yanamix.domain.icon.IconPackIcon
@@ -723,7 +724,9 @@ class RealIconPackRepository(
         packId: IconPackId,
         snapshot: CacheBatchSnapshot,
     ): DomainError? {
-        val records = runCatching { readRecords() }.getOrNull() ?: return null
+        val records = runSuspendCatching { readRecords() }.getOrElse { error ->
+            return localStorageError("verify_pack_lifecycle_read", error)
+        }
         val latest = records.find { it.id == packId.value }
             ?: return DomainError.NotFound(
                 message = "Icon pack not found: ${packId.value}",
@@ -1329,8 +1332,10 @@ class RealIconPackRepository(
             if (packsToBump.isNotEmpty()) {
                 // writeRecords 可能在 Dispatchers.IO 上已落盘，但在切回调用方调度器时被取消或写后抛错；
                 // 回读确认已落盘（或无法确认）时立即推进内存生命周期版本号，避免旧快照绕过校验。
-                val persisted = runCatching {
-                    withContext(NonCancellable) { readRecords() }
+                val persisted = withContext(NonCancellable) {
+                    runSuspendCatching { readRecords() }
+                }.onFailure { readError ->
+                    logFailure("persist_records_verify_read", readError)
                 }.getOrNull()
                 if (persisted == null || persisted == records) {
                     packsToBump.forEach { (id, sourceUrl) -> bumpPackLifecycleRevisionLocked(id, sourceUrl) }
@@ -1348,10 +1353,12 @@ class RealIconPackRepository(
         if (promotedFinalPaths.isEmpty() || metadataPersisted) return DomainResult.Success(Unit)
         // 回读已持久化元数据，仅隔离可确定未被任何已持久化记录引用且未被其他并发批次在途提交的最终文件；
         // 在锁内将其原子改名到本批次独有的退场路径，再在锁外删除隔离路径，避免回滚误删后续复用同一路径的批次文件；
-        // 若回读失败则保守不删最终文件。
-        val persistedRecords = runCatching {
-            withContext(NonCancellable) { readRecords() }
-        }.getOrNull() ?: return DomainResult.Success(Unit)
+        // 若回读失败则保守不删最终文件，并显式记录与返回本地存储失败而非伪装成功。
+        val persistedRecords = withContext(NonCancellable) {
+            runSuspendCatching { readRecords() }
+        }.getOrElse { error ->
+            return DomainResult.Failure(localStorageError("retire_unreferenced_promoted_paths_read", error))
+        }
         val unreferencedPaths = promotedFinalPaths - allOwnedPaths(persistedRecords) - inFlightPromotedPaths.keys
         if (unreferencedPaths.isEmpty()) return DomainResult.Success(Unit)
         return withStorageErrorMapping {
@@ -1432,15 +1439,17 @@ class RealIconPackRepository(
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
         mapStorageErrors({ error ->
-            logFailure("local_storage", error)
-            DomainResult.Failure(
-                DomainError.ExternalFailure(
-                    message = "Failed to store icon pack locally.",
-                    cause = error.toErrorCause(),
-                    code = DomainErrorCode.IconPackLocalStorageFailed,
-                ),
-            )
+            DomainResult.Failure(localStorageError("local_storage", error))
         }) { block() }
+
+    private fun localStorageError(event: String, error: Throwable): DomainError.ExternalFailure {
+        logFailure(event, error)
+        return DomainError.ExternalFailure(
+            message = "Failed to store icon pack locally.",
+            cause = error.toErrorCause(),
+            code = DomainErrorCode.IconPackLocalStorageFailed,
+        )
+    }
 
     private suspend fun <T> logResult(
         event: String,

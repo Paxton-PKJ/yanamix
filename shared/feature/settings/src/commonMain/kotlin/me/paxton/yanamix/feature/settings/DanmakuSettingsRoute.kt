@@ -19,6 +19,7 @@ fun DanmakuSettingsRoute(
         onRemoveBlocklistEntry = holder::removeBlocklistEntry,
         onToggleBlocklistEntry = holder::toggleBlocklistEntry,
         onImportFont = holder::importFont,
+        onFontPickResult = holder::handleFontPickResult,
         onDeleteFont = holder::deleteFont,
         onSelectFont = holder::selectFont,
         onDismissFontError = holder::clearFontError,

@@ -2,12 +2,14 @@ package me.paxton.yanamix.appshell
 
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.diagnostics.LogsDirectoryStats
 import me.paxton.yanamix.platform.api.network.NetworkState
 
 internal fun PlatformServices.toDiagnosticsUiState(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     networkState: NetworkState,
+    logsDirectoryStats: LogsDirectoryStats = LogsDirectoryStats(),
 ): PlatformDiagnosticsUiState {
     val directories = fileSystem.directories
     return PlatformDiagnosticsUiState(
@@ -26,6 +28,9 @@ internal fun PlatformServices.toDiagnosticsUiState(
         cacheDirectory = directories.cache.value,
         settingsDirectory = directories.settings.value,
         downloadsDirectory = directories.downloads.value,
+        logsDirectory = directories.logs.value,
+        logFileCount = logsDirectoryStats.fileCount,
+        logDiskFootprintBytes = logsDirectoryStats.totalBytes,
     )
 }
 
