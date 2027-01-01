@@ -49,6 +49,24 @@ class ReorderableDraft<T> internal constructor(
         items = items.moved(fromIndex, toIndex)
     }
 
+    /**
+     * 按步长 [delta] 移动 [fromIndex] 处的条目并立即提交新顺序（供菜单与无障碍自定义动作使用）。
+     *
+     * 正在拖拽、步长为 0 或起止索引越界时不做改动也不回调 [onCommit]，返回 `false`。
+     */
+    fun moveStep(
+        fromIndex: Int,
+        delta: Int,
+        onCommit: (List<T>) -> Unit,
+    ): Boolean {
+        if (isDragging || delta == 0 || fromIndex !in items.indices) return false
+        val toIndex = fromIndex + delta
+        if (toIndex !in items.indices) return false
+        move(fromIndex, toIndex)
+        onCommit(items)
+        return true
+    }
+
     fun onDragStarted() {
         dragStart = items
     }
