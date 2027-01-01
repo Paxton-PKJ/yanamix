@@ -60,7 +60,7 @@ internal class AndroidMediampTrackMapping(
     tracks: PlayerTracks,
 ) {
     private val sourceOrigin = parseMediampHttpOrigin(source.uri)
-    private val externalSubtitles = tracks.subtitles.filter { it.isExternal || it.url != null }
+    private val externalSubtitles = tracks.subtitles.filter { it.isMediampExternalSubtitle() }
     private val attachedSubtitles = externalSubtitles.mapNotNull { track ->
         val uri = track.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val origin = sourceOrigin ?: return@mapNotNull null
@@ -107,7 +107,7 @@ internal class AndroidMediampTrackMapping(
             if (id !in ids) return reject(AndroidMediampTrackProblem.MissingTrack)
             val nativeGroups = groups.filter { it.kind == kind }
             val external = if (kind == AndroidMediampTrackKind.Subtitle) {
-                tracks.subtitles.firstOrNull { it.id == id && (it.isExternal || it.url != null) }
+                tracks.subtitles.firstOrNull { it.id == id && it.isMediampExternalSubtitle() }
             } else null
             val group = if (external != null) {
                 val externalUrl = external.url?.takeIf { it.isNotBlank() }
@@ -131,7 +131,7 @@ internal class AndroidMediampTrackMapping(
                 }
                 if (embeddedGroups.isEmpty()) return reject(AndroidMediampTrackProblem.MissingNativeTrack)
                 val embeddedIds = if (kind == AndroidMediampTrackKind.Subtitle) {
-                    tracks.subtitles.filter { !it.isExternal && it.url == null }.map { it.id }
+                    tracks.subtitles.filterNot { it.isMediampExternalSubtitle() }.map { it.id }
                 } else ids
                 val negotiatedId = when (kind) {
                     AndroidMediampTrackKind.Video -> source.selectedTracks.videoTrackId
@@ -143,7 +143,14 @@ internal class AndroidMediampTrackMapping(
                 ) {
                     // A server-transcoded stream may expose only the negotiated original audio
                     // track. Another original ID needs renegotiation, never a local ordinal guess.
-                    if (id != negotiatedId && (embeddedIds.size != 1 || negotiatedId != null)) {
+                    if (shouldRejectTranscodedTrackSwitch(
+                            delivery = source.delivery,
+                            requestedTrackId = id,
+                            negotiatedTrackId = negotiatedId,
+                            availableTrackCount = embeddedIds.size,
+                            nativeTrackCount = embeddedGroups.size,
+                        )
+                    ) {
                         return reject(AndroidMediampTrackProblem.TranscodedTrackChange)
                     }
                     embeddedGroups.single()
