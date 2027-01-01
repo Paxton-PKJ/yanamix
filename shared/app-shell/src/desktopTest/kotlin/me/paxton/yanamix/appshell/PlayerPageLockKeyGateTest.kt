@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -238,12 +241,24 @@ class PlayerPageLockKeyGateTest {
     }
 
     @Test
-    fun autoHiddenUnlockWakesOnDirectionCenterWithoutUnlockingThenUnlocksOnSecondPress() = runComposeUiTest {
+    fun autoHiddenUnlockWakesOnDirectionCenterWithoutUnlockingThenUnlocksOnSecondPress() {
+        assertAutoHiddenLongPressWakeThenSecondPressUnlocks(Key.DirectionCenter)
+    }
+
+    @Test
+    fun autoHiddenUnlockWakesOnLongPressedEnterOrSpaceWithoutUnlockingThenUnlocksOnSecondPress() {
+        for (activationKey in listOf(Key.Enter, Key.Spacebar)) {
+            assertAutoHiddenLongPressWakeThenSecondPressUnlocks(activationKey)
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun assertAutoHiddenLongPressWakeThenSecondPressUnlocks(activationKey: Key) = runComposeUiTest {
         val lock = lockedState()
         var unlocks = 0
         var underKeys = 0
         mainClock.autoAdvance = false
-        setContent { Harness(lock, onUnlock = { unlocks++ }, onUnderlyingKey = { underKeys++ }) }
+        setContent { Harness(lock, onUnlock = { unlocks++; lock.unlock() }, onUnderlyingKey = { underKeys++ }) }
 
         mainClock.advanceTimeBy(300)
         waitForIdle()
@@ -256,28 +271,45 @@ class PlayerPageLockKeyGateTest {
         waitForIdle()
         onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
 
-        // 首次按 DirectionCenter：只唤醒并聚焦解除按钮，同一按压的 KeyUp 不得误解除。
-        onNodeWithTag(RootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        // 首次按下唤醒 → 焦点恢复 → 同键长按产生重复 KeyDown → 松开：
+        // 整个唤醒按压必须持续被消费到对应 KeyUp，不得武装解除按钮、不得解锁、也不得穿透到底层。
+        onNodeWithTag(RootTag).performKeyInput { keyDown(activationKey) }
         mainClock.advanceTimeBy(50)
         waitForIdle()
         onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
-        onNodeWithTag(RootTag).performKeyInput { keyUp(Key.DirectionCenter) }
-        mainClock.advanceTimeBy(50)
-        waitForIdle()
-        assertEquals(0, unlocks, "隐藏态首次 DirectionCenter 只能唤醒并聚焦，不得在同次松开时解除")
-        assertEquals(0, underKeys, "隐藏态唤醒按键不得穿透到底层")
 
-        // 第二次按 DirectionCenter：成对消费，KeyUp 时解除一次。
-        onNodeWithTag(RootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        // 模拟同一按压持续按住时系统补发的自动重复 KeyDown（performKeyInput 会阻止对已按下键再次 keyDown，
+        // 故通过 performKeyPress 注入真实的重复 KeyDown 事件）。
+        assertTrue(
+            onNodeWithTag(RootTag).performKeyPress(KeyEvent(key = activationKey, type = KeyEventType.KeyDown)),
+            "焦点恢复后同一次长按的重复 KeyDown ($activationKey) 必须被门控消费",
+        )
         mainClock.advanceTimeBy(50)
         waitForIdle()
-        assertEquals(0, unlocks, "第二次按下 DirectionCenter 的 KeyDown 阶段不得提前解除")
+        assertTrue(lock.isLocked, "焦点恢复后同一次长按的重复 KeyDown ($activationKey) 不得解除锁定")
+        assertEquals(0, unlocks, "焦点恢复后同一次长按的重复 KeyDown ($activationKey) 不得触发解锁")
+        assertEquals(0, underKeys, "焦点恢复后同一次长按的重复 KeyDown ($activationKey) 不得穿透到底层")
 
-        onNodeWithTag(RootTag).performKeyInput { keyUp(Key.DirectionCenter) }
+        onNodeWithTag(RootTag).performKeyInput { keyUp(activationKey) }
         mainClock.advanceTimeBy(50)
         waitForIdle()
-        assertEquals(1, unlocks, "第二次松开 DirectionCenter 应解除一次")
-        assertEquals(0, underKeys, "唤醒并解除全程底层按键计数必须为 0")
+        assertTrue(lock.isLocked, "隐藏态首次长按 $activationKey 松开后仍必须保持锁定")
+        assertEquals(0, unlocks, "隐藏态首次 $activationKey 只能唤醒并聚焦，不得在同次松开时解除")
+        assertEquals(0, underKeys, "隐藏态唤醒按键 $activationKey 不得穿透到底层")
+
+        // 第二次独立按下并松开：成对消费，KeyUp 时解除一次。
+        onNodeWithTag(RootTag).performKeyInput { keyDown(activationKey) }
+        mainClock.advanceTimeBy(50)
+        waitForIdle()
+        assertTrue(lock.isLocked, "第二次按下 $activationKey 的 KeyDown 阶段不得提前解除")
+        assertEquals(0, unlocks, "第二次按下 $activationKey 的 KeyDown 阶段不得提前解除")
+
+        onNodeWithTag(RootTag).performKeyInput { keyUp(activationKey) }
+        mainClock.advanceTimeBy(50)
+        waitForIdle()
+        assertFalse(lock.isLocked, "第二次松开 $activationKey 应解除锁定")
+        assertEquals(1, unlocks, "第二次松开 $activationKey 应解除一次")
+        assertEquals(0, underKeys, "$activationKey 唤醒并解除全程底层按键计数必须为 0")
     }
 
     @Test
