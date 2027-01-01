@@ -344,8 +344,9 @@ class CachedSnapshotSqlCostTest {
     private companion object {
         val server = ServerId("server-synthetic")
         const val user = "user-synthetic"
-        // 每个快照上游登记两个生成查询监听：快照本身，以及只为登记 PendingOperation 表依赖的队列查询
-        // （asFlow 不执行它，不增加 select；工作记录 c521d49c 第 6 项）。
-        const val listenersPerUpstream = 2
+        // 每个快照上游登记三个表依赖互不相交的生成查询监听：快照本身（CacheMetadata / CachedQueryResult /
+        // CachedMediaItem）、只登记 CachedMediaImage 的触发查询，以及只登记 CachedMediaUserState +
+        // PendingOperation 的有效用户态触发查询（后两者 asFlow 不执行，不增加 select）。
+        const val listenersPerUpstream = 3
     }
 }

@@ -3,14 +3,18 @@ package me.paxton.yanamix.feature.details
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
 import kotlin.test.assertEquals
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -131,6 +135,22 @@ class EpisodeJumpCapsuleDesktopTest {
         tag(EpisodeJumpTags.Input).performImeAction()
         composeRule.runOnIdle {
             assertEquals("e4", selected.value.id.value)
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun directionCenterKeySubmitsEnteredEpisodeNumber() {
+        val selected = mutableStateOf(episodes[3])
+        setCapsule(selected)
+
+        openInput()
+        tag(EpisodeJumpTags.Input).performTextReplacement("6")
+        tag(EpisodeJumpTags.Input).performKeyInput {
+            pressKey(Key.DirectionCenter)
+        }
+        composeRule.runOnIdle {
+            assertEquals("e6", selected.value.id.value)
         }
     }
 

@@ -34,17 +34,14 @@ private class EffectiveUserStateQuery(
     private val userId: String,
     private val mediaIds: Collection<String>,
 ) : Query<CachedMediaUserState>(mapper = { cursor -> (cursor as ListSqlCursor).current }) {
-    private val confirmedTriggerQuery = queries.selectByMediaIds(serverId, userId, emptyList())
-    private val pendingTriggerQuery = queries.hasActivePendingOperations()
+    private val triggerQuery = queries.selectEffectiveByMediaIds(serverId, userId, emptyList())
 
     override fun addListener(listener: Listener) {
-        confirmedTriggerQuery.addListener(listener)
-        pendingTriggerQuery.addListener(listener)
+        triggerQuery.addListener(listener)
     }
 
     override fun removeListener(listener: Listener) {
-        confirmedTriggerQuery.removeListener(listener)
-        pendingTriggerQuery.removeListener(listener)
+        triggerQuery.removeListener(listener)
     }
 
     override fun <R> execute(mapper: (SqlCursor) -> QueryResult<R>): QueryResult<R> {

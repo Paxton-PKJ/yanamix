@@ -102,14 +102,17 @@ fun YanamixHighlightableCard(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    // 子控件认领高亮时本卡片让位：底板不显、内容不放大（见 [LocalCardHighlightClaim]）。
+    // 子控件认领高亮时本卡片让位：底板不显、内容不放大、焦点环不显（见 [LocalCardHighlightClaim]）。
     val claim = remember(allowNestedHighlightClaim) {
         if (allowNestedHighlightClaim) CardHighlightClaim() else null
     }
-    val isHighlighted = (isHovered || isFocused || isPressed) && claim?.isClaimed != true
+    val unclaimed = claim?.isClaimed != true
+    val isHighlighted = (isHovered || isFocused || isPressed) && unclaimed
+    val showFocusRing = isFocused && unclaimed
+    val showHoverPlate = (isHovered || isPressed) && unclaimed
 
-    // 半透明阴影底板：显色随明暗主题（浅色黑影 / 深色浅影）；无 animateColorAsState，避免两色闪烁。
-    val plateColor = if (isHighlighted) {
+    // 半透明阴影底板仅用于悬停 / 按压反馈；键盘 / D-pad 焦点改由双色焦点环表达。
+    val plateColor = if (showHoverPlate) {
         MaterialTheme.colorScheme.cardHighlightShadow
     } else {
         color
@@ -140,6 +143,11 @@ fun YanamixHighlightableCard(
                 ),
             )
             .then(if (border != null) Modifier.border(border, shape) else Modifier)
+            .yanamixFocusRing(
+                focused = showFocusRing,
+                shape = shape,
+                inset = true,
+            )
             .semantics {
                 this.role = role
                 if (contentDescription != null) {

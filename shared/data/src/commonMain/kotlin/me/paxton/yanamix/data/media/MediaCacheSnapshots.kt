@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -108,6 +109,7 @@ internal class MediaCacheSnapshots(
             mapper = ::CachedLibrarySnapshotRow,
         ).asFlow()
             .mapToList(storageContext)
+            .distinctUntilChanged()
             .map { rows -> readCachedLibraries(rows, scope) }
 
     private fun readCachedLibraries(
@@ -168,11 +170,18 @@ internal class MediaCacheSnapshots(
             serverId = scope.serverId.value,
             userId = scope.userId.value,
         )
-        // readCachedItems 经有效用户态查询叠加 PendingOperation，但快照查询本身不依赖该表：离线收藏/已看
-        // 只入队时不会重发，列表停在旧状态。这里只为登记 PendingOperation 表依赖订阅一个仅依赖该表的查询
-        // （asFlow 不执行它），表变化时重发快照；不用 selectEffectiveUserStates，以免用户态写入触发两次重读。
-        val pendingQueue = cache.pendingOperationQueries.countPending()
-        return combine(snapshot.asFlow(), pendingQueue.asFlow()) { query, _ -> query }
+        // 快照查询本身只依赖 CacheMetadata / CachedQueryResult / CachedMediaItem，不再为通知去
+        // LEFT JOIN 图片与用户态表。这里用两个与快照表集互不相交、且 asFlow() 不会实际执行的触发查询
+        // 分别登记 CachedMediaImage 和 (CachedMediaUserState, PendingOperation) 的表依赖；
+        // conflate() 在多表同一事务提交时合并并发调度器上的紧邻信号，避免重复重读快照。
+        val images = cache.cachedMediaImageQueries.countAll()
+        val effectiveUserStates = cache.cachedMediaUserStateQueries.selectEffectiveUserStates(
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+            mediaIds = emptyList(),
+        )
+        return combine(snapshot.asFlow(), images.asFlow(), effectiveUserStates.asFlow()) { query, _, _ -> query }
+            .conflate()
             .mapToList(storageContext)
             .map { rows -> readCachedItems(rows, scope, cacheKey) }
     }
@@ -638,6 +647,7 @@ internal class MediaCacheSnapshots(
             .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 if (row == null) return@flatMapLatest flowOf(CacheRead.Miss)
                 combine(
@@ -734,6 +744,7 @@ internal class MediaCacheSnapshots(
             .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedDetail(row, ref)) {
                     is CacheRead.Hit -> decoded.value.mediaIds
@@ -822,6 +833,7 @@ internal class MediaCacheSnapshots(
             .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedPersonDetail(row, ref)) {
                     is CacheRead.Hit -> if (decoded.value.mediaIds.isEmpty()) {
@@ -906,6 +918,7 @@ internal class MediaCacheSnapshots(
             .selectByKey(scope.serverId.value, scope.userId.value, cacheKey)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .map { row -> readCachedPersonList(row, scope, cacheKey) }
 
     private fun readCachedPersonList(
