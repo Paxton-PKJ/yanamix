@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
@@ -35,6 +36,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.ui.foundation.theme.MinNonTextContrastRatio
+import me.paxton.yanamix.ui.foundation.theme.contrastRatio
+import me.paxton.yanamix.ui.foundation.theme.readableNonTextColorOnBackground
+import me.paxton.yanamix.ui.foundation.theme.semanticColors
 
 enum class AppSnackbarSeverity {
     Info,
@@ -174,11 +179,29 @@ private fun AppSnackbarSeverity.actionColor(): Color = when (this) {
 }
 
 @Composable
-private fun AppSnackbarSeverity.iconColor(): Color = when (this) {
-    AppSnackbarSeverity.Info -> MaterialTheme.colorScheme.inversePrimary
-    AppSnackbarSeverity.Success -> Color(0xFF8FE3A8)
-    AppSnackbarSeverity.Warning -> Color(0xFFFFD180)
-    AppSnackbarSeverity.Error -> Color(0xFFFF8A80)
+private fun AppSnackbarSeverity.iconColor(): Color =
+    resolveSnackbarIconColor(severity = this, colorScheme = MaterialTheme.colorScheme)
+
+/**
+ * Resolves a snackbar severity icon color against [ColorScheme.inverseSurface], guaranteeing
+ * >= 3:1 non-text contrast (WCAG 2.2 SC 1.4.11 G207) across Light, Dark, AMOLED, and seeded themes.
+ */
+fun resolveSnackbarIconColor(
+    severity: AppSnackbarSeverity,
+    colorScheme: ColorScheme,
+): Color {
+    val semantic = colorScheme.semanticColors
+    val candidate = when (severity) {
+        AppSnackbarSeverity.Info -> semantic.inverseInfo
+        AppSnackbarSeverity.Success -> semantic.inverseSuccess
+        AppSnackbarSeverity.Warning -> semantic.inverseWarning
+        AppSnackbarSeverity.Error -> semantic.inverseError
+    }
+    return if (contrastRatio(candidate, colorScheme.inverseSurface) >= MinNonTextContrastRatio) {
+        candidate
+    } else {
+        readableNonTextColorOnBackground(colorScheme.inverseOnSurface, colorScheme.inverseSurface)
+    }
 }
 
 private fun AppSnackbarSeverity.icon(): ImageVector = when (this) {

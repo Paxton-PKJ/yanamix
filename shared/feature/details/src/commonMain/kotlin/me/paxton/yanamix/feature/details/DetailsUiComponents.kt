@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -35,8 +36,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.component.rememberNestedControlScale
 import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
+import me.paxton.yanamix.ui.foundation.theme.CardCornerButtonScrimColor
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
+import me.paxton.yanamix.ui.foundation.theme.readableNonTextColorOnBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -80,6 +83,10 @@ internal fun DetailsCardCornerButton(
             focusReturnRequester.requestFocus()
         }
     }
+    val resolvedTint = readableNonTextColorOnBackground(
+        preferred = tint,
+        background = CardCornerButtonScrimColor.compositeOver(Color.Black),
+    )
     Box(
         modifier = modifier
             .padding(spacingXS)
@@ -95,7 +102,7 @@ internal fun DetailsCardCornerButton(
                 inset = false,
             )
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.4f))
+            .background(CardCornerButtonScrimColor)
             // hoverable + clickable 共用同一 interactionSource，保证认领与实际交互同步；
             // indication = null 沿用本项目卡片/角标一律自绘反馈、不用默认涟漪的既有约定。
             .hoverable(interactionSource, enabled = enabled && !loading)
@@ -121,13 +128,13 @@ internal fun DetailsCardCornerButton(
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp),
                 strokeWidth = 2.dp,
-                color = tint,
+                color = resolvedTint,
             )
         } else {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = tint,
+                tint = resolvedTint,
                 modifier = Modifier.size(iconSizeSmall),
             )
         }

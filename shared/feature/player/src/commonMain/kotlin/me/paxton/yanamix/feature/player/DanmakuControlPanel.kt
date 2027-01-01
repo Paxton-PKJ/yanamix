@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -103,6 +104,7 @@ import me.paxton.yanamix.videoplayer.ui.LocalOverlayViewportSize
 import me.paxton.yanamix.videoplayer.ui.LocalPanelExpandTarget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import me.paxton.yanamix.ui.foundation.theme.semanticColors
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -283,6 +285,35 @@ internal fun DanmakuControlPanel(
                 onValueChange = { onConfigChange { config -> config.copy(strokeWidth = it) } },
                 commitOnRelease = true,
             )
+            YanamixSwitchRow(
+                title = appStringResource(AppStrings.player_danmaku_high_contrast_title),
+                summary = appStringResource(AppStrings.player_danmaku_high_contrast_summary),
+                checked = state.config.highContrastBackdrop,
+                onCheckedChange = { onConfigChange { config -> config.copy(highContrastBackdrop = it) } },
+            )
+            if (state.config.isLowReadability()) {
+                val warningColor = MaterialTheme.colorScheme.semanticColors.warning
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = null,
+                        tint = warningColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = appStringResource(AppStrings.player_danmaku_low_readability_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
 
         // 字体（导入字体在设置页 D5；面板内仅切换已导入字体与粗体，即时作用于渲染）

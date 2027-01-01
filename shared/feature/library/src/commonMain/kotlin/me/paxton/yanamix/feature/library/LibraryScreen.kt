@@ -156,6 +156,8 @@ import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.HeroEdgeScrim
+import me.paxton.yanamix.ui.foundation.theme.PlayerHudScrimColor
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
@@ -1696,25 +1698,10 @@ private fun RecommendationHeroEdgeGradient(
     frostedPageBackgroundEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.drawWithCache {
-            val brush = if (frostedPageBackgroundEnabled) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.45f to Color.Transparent,
-                        0.72f to gradientColor.copy(alpha = 0.42f),
-                        1.0f to Color.Transparent,
-                    ),
-                )
-            } else {
-                Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
-                    startY = size.height * 0.35f,
-                    endY = size.height,
-                )
-            }
-            onDrawBehind { drawRect(brush) }
-        },
+    HeroEdgeScrim(
+        gradientColor = gradientColor,
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        modifier = modifier,
     )
 }
 
@@ -1939,7 +1926,7 @@ private fun RecommendationPageContent(
                         fontWeight = FontWeight.SemiBold,
                         shadow = pageOverlayTextShadow(),
                     ),
-                    color = onHeroColor.copy(alpha = 0.8f),
+                    color = onHeroColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = spacingXS),
@@ -1967,7 +1954,7 @@ private fun RecommendationPageContent(
                     fontWeight = FontWeight.Medium,
                     shadow = pageOverlayTextShadow(),
                 ),
-                color = onHeroColor.copy(alpha = 0.7f),
+                color = onHeroColor.copy(alpha = 0.92f),
                 minLines = RecommendationOverviewLines,
                 maxLines = RecommendationOverviewLines,
                 overflow = TextOverflow.Ellipsis,
@@ -2397,10 +2384,25 @@ private fun PagerIndicator(
     // 指示器落在 hero 底部渐变到页面背景的区域，与该处文本共用同一明暗结论（ADR-0050）：
     // 需要白点时用白，否则黑点并略提高未选中对比。
     val isDarkChrome = isNeutralPageForegroundLight()
-    val activeColor = neutralPageForegroundColor()
-    val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
+    val activeColor = if (isDarkChrome) Color.White else Color.Black
+    val pillBackground = if (isDarkChrome) {
+        PlayerHudScrimColor
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+    }
+    val pillBorder = if (isDarkChrome) {
+        Color.White.copy(alpha = 0.28f)
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val inactiveAlpha = 0.68f
     Row(
-        modifier = modifier.selectableGroup(),
+        modifier = modifier
+            .selectableGroup()
+            .clip(CircleShape)
+            .background(pillBackground)
+            .border(width = 1.dp, color = pillBorder, shape = CircleShape)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

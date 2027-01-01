@@ -92,6 +92,21 @@ fun resolveColorScheme(
 }
 
 /**
+ * Resolves [SemanticStatusColors] directly from theme parameters via [resolveColorScheme].
+ */
+fun resolveSemanticStatusColors(
+    mode: ThemeMode,
+    systemInDark: Boolean,
+    seed: Color?,
+    amoled: Boolean,
+): SemanticStatusColors = resolveColorScheme(
+    mode = mode,
+    systemInDark = systemInDark,
+    seed = seed,
+    amoled = amoled,
+).semanticColors
+
+/**
  * 浅色模式侧边栏调整：降至 L*≈95 的极浅灰并染色相（三层明度阶梯中最暗层）。
  * 策略：用 primary 色相的极低饱和度版本（alpha≈0.03）叠加在目标灰度上。
  * 染色强度降低以保证动态取色时侧边栏保持相对中性，与内容区形成区分。

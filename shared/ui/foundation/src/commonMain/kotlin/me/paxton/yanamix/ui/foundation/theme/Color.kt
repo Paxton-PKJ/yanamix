@@ -39,8 +39,18 @@ val ColorOnError = Color(0xFF690005)
 val ColorErrorContainer = Color(0xFF93000A)
 val ColorOnErrorContainer = Color(0xFFFFDAD6)
 
-// Success
+// Success / Warning / Info (Dark surface foregrounds, >= 4.5:1 on dark surfaces & TintedChip)
 val ColorSuccess = Color(0xFF6FCF97)
+val ColorWarning = Color(0xFFFFCA62)
+val ColorInfo = Color(0xFF8CC8FF)
+
+// Favorite brand red paired for dark/light surfaces (>= 3:1 non-text contrast)
+val ColorFavoriteDark = Color(0xFFFF6B6B)
+val ColorFavoriteLight = Color(0xFFC62828)
+
+// Shared overlay scrims (>= 0.72f dark scrim guarantees >= 4.5:1 white text and >= 3:1 icons over pure white)
+val PlayerHudScrimColor = Color.Black.copy(alpha = 0.74f)
+val CardCornerButtonScrimColor = Color.Black.copy(alpha = 0.72f)
 
 // Outline
 val ColorOutline = Color(0xFF8E9099)
@@ -79,6 +89,12 @@ val ColorErrorLight = Color(0xFFBA1A1A)
 val ColorOnErrorLight = Color(0xFFFFFFFF)
 val ColorErrorContainerLight = Color(0xFFFFDAD6)
 val ColorOnErrorContainerLight = Color(0xFF410002)
+
+// Success / Warning / Info / Error (Light surface foregrounds, >= 4.5:1 on light surfaces & TintedChip)
+val ColorSuccessLight = Color(0xFF1B5E20)
+val ColorWarningLight = Color(0xFF8A4300)
+val ColorInfoLight = Color(0xFF0B57A4)
+val ColorSemanticErrorLight = Color(0xFF9E1515)
 
 val ColorOutlineLight = Color(0xFF74777F)
 val ColorOutlineVariantLight = Color(0xFFC4C6D0)

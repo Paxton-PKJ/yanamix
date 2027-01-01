@@ -1,5 +1,8 @@
 package me.paxton.yanamix.data.cache
 
+import app.cash.sqldelight.Transacter
+import app.cash.sqldelight.coroutines.asFlow
+import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
@@ -12,6 +15,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -544,12 +550,17 @@ class CacheQueryPlanTest {
         // 5: CachedMediaImage.deleteNonMediaBySourceKeys
         recordedCache.cachedMediaImageQueries
             .deleteNonMediaBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
-        // 6: CachedMediaUserState.selectEffectiveByMediaIds
+        // 6..8: selectEffectiveUserStates executes selectByMediaIds, hasActivePendingOperations,
+        // and selectActivePendingUserStateOperationsByMediaIds
         recordedCache.cachedMediaUserStateQueries
             .selectEffectiveUserStates("server-0", "user-0", listOf("media-0-0", "media-0-1"))
             .executeAsList()
+        // 9: PendingOperation.selectActiveUserStateOperationsByMediaIds (used by RealPlaybackUseCase)
+        recordedCache.pendingOperationQueries
+            .selectActiveUserStateOperationsByMediaIds("server-0", "user-0", listOf("media-0-0", "media-0-1"))
+            .executeAsList()
 
-        assertEquals(7, statements.size)
+        assertEquals(10, statements.size)
         val plans = statements.map { (sql, paramCount) ->
             driver.queryPlan(sql, List(paramCount) { "fixture" })
         }
@@ -594,23 +605,40 @@ class CacheQueryPlanTest {
             )
         }
 
-        // 6: selectEffectiveByMediaIds seeks PendingOperation_bucket_idx, joins by rowid, zero correlated subqueries
+        // 6: CachedMediaUserState.selectByMediaIds seeks primary key index with zero TEMP B-TREE / SCAN
         assertTrue(
-            plans[6].any { it.contains("SEARCH") && it.contains("PendingOperation_bucket_idx") },
-            "selectEffectiveByMediaIds must seek PendingOperation_bucket_idx: ${plans[6]}",
-        )
-        assertTrue(
-            plans[6].count { it.contains("INTEGER PRIMARY KEY (rowid=?)") } >= 4,
-            "selectEffectiveByMediaIds must join PendingOperation aliases by integer primary key rowid: ${plans[6]}",
+            plans[6].any {
+                it.contains("SEARCH CachedMediaUserState") &&
+                    (it.contains("sqlite_autoindex_CachedMediaUserState_1") || it.contains("PRIMARY KEY"))
+            },
+            "selectByMediaIds must seek sqlite_autoindex_CachedMediaUserState_1: ${plans[6]}",
         )
         assertFalse(
-            plans[6].any { it.contains("CORRELATED SCALAR SUBQUERY") },
-            "selectEffectiveByMediaIds must not contain CORRELATED SCALAR SUBQUERY: ${plans[6]}",
+            plans[6].any { it.contains("TEMP B-TREE") || it.contains("SCAN ") },
+            "selectByMediaIds must have zero TEMP B-TREE and zero SCAN: ${plans[6]}",
+        )
+
+        // 7: hasActivePendingOperations seeks PendingOperation_state_id_idx covering index with zero TEMP B-TREE / SCAN
+        assertTrue(
+            plans[7].any { it.contains("SEARCH PendingOperation") && it.contains("PendingOperation_state_id_idx") },
+            "hasActivePendingOperations must seek PendingOperation_state_id_idx: ${plans[7]}",
         )
         assertFalse(
-            plans[6].any { it.contains("SCAN PendingOperation") },
-            "selectEffectiveByMediaIds must not SCAN PendingOperation: ${plans[6]}",
+            plans[7].any { it.contains("TEMP B-TREE") || it.contains("SCAN ") },
+            "hasActivePendingOperations must have zero TEMP B-TREE and zero SCAN: ${plans[7]}",
         )
+
+        // 8..9: active user-state PendingOperation queries seek PendingOperation_bucket_idx with zero TEMP B-TREE / SCAN
+        for (idx in 8..9) {
+            assertTrue(
+                plans[idx].any { it.contains("SEARCH PendingOperation") && it.contains("PendingOperation_bucket_idx") },
+                "PendingOperation query #$idx must seek PendingOperation_bucket_idx: ${plans[idx]}",
+            )
+            assertFalse(
+                plans[idx].any { it.contains("TEMP B-TREE") || it.contains("SCAN ") },
+                "PendingOperation query #$idx must have zero TEMP B-TREE and zero SCAN: ${plans[idx]}",
+            )
+        }
     }
 
     @Test
@@ -893,6 +921,295 @@ class CacheQueryPlanTest {
                 plan.any { it.contains("SCAN result") || it.contains("SCAN CachedQueryResult") },
                 "selectReactiveSnapshotByKey must not SCAN CachedQueryResult after ANALYZE: $plan",
             )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun selectEffectiveUserStatesSkipsPendingBatchQueryWhenNoActiveOperationsOrEmptyIds() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val statements = mutableListOf<String>()
+            val recording = object : SqlDriver by driver {
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (SqlCursor) -> QueryResult<R>,
+                    parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<R> {
+                    statements += sql
+                    return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                }
+            }
+            val cache = YanamixCache(recording)
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m1",
+                watched_status = "Unwatched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = null,
+                unplayed_item_count = 5L,
+                cached_at_epoch_ms = 1_000L,
+            )
+
+            // 1. Empty mediaIds executes zero SQL queries.
+            statements.clear()
+            assertEquals(emptyList(), cache.cachedMediaUserStateQueries.selectEffectiveUserStates("s1", "u1", emptyList()).executeAsList())
+            assertEquals(0, statements.size, "Empty mediaIds must not execute any SQL: $statements")
+
+            // 2. Empty PendingOperation executes selectByMediaIds + O(1) check, skipping batch PendingOperation query.
+            statements.clear()
+            val confirmedOnly = cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("s1", "u1", listOf("m1"))
+                .executeAsList()
+            assertEquals(1, confirmedOnly.size)
+            assertEquals(null, confirmedOnly.single().is_favorite)
+            assertEquals(5L, confirmedOnly.single().unplayed_item_count)
+            assertEquals(2, statements.size, "Empty PendingOperation must skip batch pending query: $statements")
+            assertFalse(statements.any { it.contains("entity_id IN") }, "Batch pending query must be skipped: $statements")
+
+            // 3. Failed-only PendingOperation also skips batch PendingOperation query.
+            cache.pendingOperationQueries.insert("s1", "u1", "m1", "SetFavorite", "true", "c-fail", 2_000L, 2_000L)
+            val failedId = cache.pendingOperationQueries.selectPendingByBucket("s1", "u1", "m1").executeAsOne().id
+            cache.pendingOperationQueries.markInFlight(2_010L, failedId)
+            cache.pendingOperationQueries.markFailed(2_020L, 2_020L, "Network", "timeout", failedId)
+
+            statements.clear()
+            val withFailedOnly = cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("s1", "u1", listOf("m1"))
+                .executeAsList()
+            assertEquals(null, withFailedOnly.single().is_favorite)
+            assertEquals(2, statements.size, "Failed-only PendingOperation must skip batch pending query: $statements")
+            assertFalse(statements.any { it.contains("entity_id IN") }, "Batch pending query must be skipped for Failed rows: $statements")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun selectEffectiveUserStatesExecutesConfirmedAndPendingReadsInSingleTransaction() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            var transactionStarts = 0
+            val queryTransactions = mutableListOf<Transacter.Transaction?>()
+            val recording = object : SqlDriver by driver {
+                override fun newTransaction(): QueryResult<Transacter.Transaction> {
+                    transactionStarts += 1
+                    return driver.newTransaction()
+                }
+
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (SqlCursor) -> QueryResult<R>,
+                    parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<R> {
+                    queryTransactions += driver.currentTransaction()
+                    return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                }
+            }
+            val cache = YanamixCache(recording)
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m1",
+                watched_status = "InProgress",
+                playback_position_ms = 5_000L,
+                playback_duration_ms = 60_000L,
+                last_played_epoch_ms = 1_000L,
+                is_favorite = 0L,
+                unplayed_item_count = 2L,
+                cached_at_epoch_ms = 1_000L,
+            )
+            cache.pendingOperationQueries.insert("s1", "u1", "m1", "SetFavorite", "true", "c-tx", 2_000L, 2_000L)
+
+            transactionStarts = 0
+            queryTransactions.clear()
+
+            val result = cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("s1", "u1", listOf("m1"))
+                .executeAsOne()
+
+            assertEquals(1L, result.is_favorite)
+            assertEquals(1, transactionStarts, "Effective user-state read must open exactly one transaction")
+            assertEquals(3, queryTransactions.size, "Expected selectByMediaIds + active check + batch pending query")
+            val tx = queryTransactions.first()
+            assertTrue(tx != null, "Queries must execute inside an active transaction")
+            assertTrue(queryTransactions.all { it === tx }, "All queries must share the same transaction")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun selectEffectiveUserStatesReEmitsOnBothConfirmedAndPendingTableMutations() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val cache = YanamixCache(driver)
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val emissions = mutableListOf<List<CachedMediaUserState>>()
+            val job = backgroundScope.launch(dispatcher) {
+                cache.cachedMediaUserStateQueries
+                    .selectEffectiveUserStates("s1", "u1", listOf("m1"))
+                    .asFlow()
+                    .mapToList(dispatcher)
+                    .collect { emissions += it }
+            }
+            testScheduler.runCurrent()
+            assertEquals(1, emissions.size)
+            assertEquals(emptyList(), emissions.last())
+
+            // 1. Mutation on CachedMediaUserState triggers re-emission.
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m1",
+                watched_status = "Unwatched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 0L,
+                unplayed_item_count = 4L,
+                cached_at_epoch_ms = 1_000L,
+            )
+            testScheduler.runCurrent()
+            assertEquals(2, emissions.size)
+            assertEquals(0L, emissions.last().single().is_favorite)
+
+            // 2. Mutation on PendingOperation triggers re-emission with overlay applied.
+            cache.pendingOperationQueries.insert("s1", "u1", "m1", "SetFavorite", "true", "c-rx-fav", 2_000L, 2_000L)
+            testScheduler.runCurrent()
+            assertEquals(3, emissions.size)
+            assertEquals(1L, emissions.last().single().is_favorite)
+            assertEquals(4L, emissions.last().single().unplayed_item_count)
+
+            // 3. Completing PendingOperation triggers re-emission reverting to confirmed state.
+            val opId = cache.pendingOperationQueries.selectPendingByBucket("s1", "u1", "m1").executeAsOne().id
+            cache.pendingOperationQueries.markSucceeded(opId)
+            testScheduler.runCurrent()
+            assertEquals(4, emissions.size)
+            assertEquals(0L, emissions.last().single().is_favorite)
+
+            job.cancel()
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun selectEffectiveUserStatesWithEmptyMediaIdsNotifiesOnBothUserStateSources() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val activeListeners = mutableSetOf<app.cash.sqldelight.Query.Listener>()
+            var selectCount = 0
+            val tracking = object : SqlDriver by driver {
+                override fun addListener(vararg queryKeys: String, listener: app.cash.sqldelight.Query.Listener) {
+                    assertTrue(activeListeners.add(listener), "Expected a single listener registration per query")
+                    driver.addListener(*queryKeys, listener = listener)
+                }
+
+                override fun removeListener(vararg queryKeys: String, listener: app.cash.sqldelight.Query.Listener) {
+                    driver.removeListener(*queryKeys, listener = listener)
+                    assertTrue(activeListeners.remove(listener), "Expected balanced listener removal")
+                }
+
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (SqlCursor) -> QueryResult<R>,
+                    parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<R> {
+                    if (sql.trimStart().startsWith("SELECT", ignoreCase = true) || sql.trimStart().startsWith("WITH", ignoreCase = true)) {
+                        selectCount += 1
+                    }
+                    return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                }
+            }
+            val cache = YanamixCache(tracking)
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var notifications = 0
+            val job = backgroundScope.launch(dispatcher) {
+                cache.cachedMediaUserStateQueries
+                    .selectEffectiveUserStates("s1", "u1", emptyList())
+                    .asFlow()
+                    .collect { notifications += 1 }
+            }
+            testScheduler.runCurrent()
+            assertEquals(1, notifications)
+            assertEquals(1, activeListeners.size)
+            assertEquals(0, selectCount, "Empty-mediaIds trigger flow must not execute SQL")
+
+            // 1. Mutation on CachedMediaUserState triggers notification.
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m1",
+                watched_status = "Unwatched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 0L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 1_000L,
+            )
+            testScheduler.runCurrent()
+            assertEquals(2, notifications)
+            assertEquals(0, selectCount)
+
+            // 2. Mutation on PendingOperation triggers notification.
+            cache.pendingOperationQueries.insert("s1", "u1", "m1", "SetFavorite", "true", "c-empty-rx", 2_000L, 2_000L)
+            testScheduler.runCurrent()
+            assertEquals(3, notifications)
+            assertEquals(0, selectCount)
+
+            job.cancel()
+            job.join()
+            assertEquals(0, activeListeners.size, "Cancelling empty-mediaIds trigger flow must remove its listener")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun selectEffectiveUserStatesRespectsReportStopAndSetProgressPrecedence() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val cache = YanamixCache(driver)
+            cache.pendingOperationQueries.insert(
+                "s1",
+                "u1",
+                "m-stop",
+                "SetProgress",
+                """{"positionMs":15000,"durationMs":60000,"lastPlayedEpochMs":1500}""",
+                "c-stop-1",
+                1_500L,
+                1_500L,
+            )
+            cache.pendingOperationQueries.insert(
+                "s1",
+                "u1",
+                "m-stop",
+                "ReportStop",
+                """{"positionMs":42000,"durationMs":60000,"lastPlayedEpochMs":2500}""",
+                "c-stop-2",
+                2_500L,
+                2_500L,
+            )
+            val row = cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("s1", "u1", listOf("m-stop"))
+                .executeAsOne()
+            assertEquals(42_000L, row.playback_position_ms)
+            assertEquals(60_000L, row.playback_duration_ms)
+            assertEquals(2_500L, row.last_played_epoch_ms)
+            assertEquals(2_500L, row.cached_at_epoch_ms)
+            assertEquals(null, row.is_favorite)
         } finally {
             driver.close()
         }

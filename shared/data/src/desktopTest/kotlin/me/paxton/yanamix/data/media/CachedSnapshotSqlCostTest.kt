@@ -122,7 +122,7 @@ class CachedSnapshotSqlCostTest {
                 for (reader in expectedReaders) {
                     val reads = metrics.selects.filter { it.owner == reader }
                     // Count categories and materialization, rather than merely waiting for an emission.
-                    assertEquals(mapOf("snapshot" to 1, "images" to 1, "effective-user" to 1), reads.groupingBy { it.kind }.eachCount(), "$name/$reader")
+                    assertEquals(mapOf("snapshot" to 1, "images" to 1, "effective-user" to 1, "pending-check" to 1), reads.groupingBy { it.kind }.eachCount(), "$name/$reader")
                 }
                 assertTrue(metrics.notifications.isNotEmpty(), "$name must commit a real generated-SQL notification")
                 assertEquals(metrics.opens, metrics.closes, "$name short connections must close")
@@ -132,7 +132,7 @@ class CachedSnapshotSqlCostTest {
             subscribe("A1", "A")
             drain()
             assertEquals(listOf(item("A")), emissions.getValue("A1").last().value)
-            assertEquals(mapOf("snapshot" to 1, "images" to 1, "effective-user" to 1), metrics.selects.groupingBy { it.kind }.eachCount())
+            assertEquals(mapOf("snapshot" to 1, "images" to 1, "effective-user" to 1, "pending-check" to 1), metrics.selects.groupingBy { it.kind }.eachCount())
             metrics.report("first-observer", System.nanoTime() - started, mapOf("A1" to emissions.getValue("A1").size))
 
             stage("same-image-value", setOf("A1"), emptyMap()) { writeImage(image.url) }
@@ -172,7 +172,7 @@ class CachedSnapshotSqlCostTest {
             drain()
             assertEquals(listOf(item("B")), emissions.getValue("B1").last().value)
             metrics.report("different-library-key-subscribe", System.nanoTime() - started, mapOf("B1" to emissions.getValue("B1").size))
-            assertEquals(3, metrics.selects.size, "A distinct complete query key needs its own snapshot")
+            assertEquals(4, metrics.selects.size, "A distinct complete query key needs its own snapshot")
             stage("cross-library-image-fanout", setOf("A1", "B1"), listOf("A1", "A2", "A3", "A4").associateWith { 1 }) { writeImage("changed-A-final") }
             for (name in listOf("A1", "A2", "A3", "A4")) {
                 val actual = emissions.getValue(name).last().value!!.single()
@@ -199,7 +199,7 @@ class CachedSnapshotSqlCostTest {
             started = System.nanoTime()
             subscribe("A-new", "A")
             drain()
-            assertEquals(3, metrics.selects.size, "A new lifetime must materialize a fresh snapshot")
+            assertEquals(4, metrics.selects.size, "A new lifetime must materialize a fresh snapshot")
             assertEquals("detached-A", emissions.getValue("A-new").last().value!!.single().images.single().url)
             metrics.report("new-lifetime", System.nanoTime() - started, mapOf("A-new" to emissions.getValue("A-new").size))
             tokens.write(RealServerRepository.tokenKey(server), "rotated-synthetic-token")
@@ -207,7 +207,7 @@ class CachedSnapshotSqlCostTest {
             started = System.nanoTime()
             subscribe("A-new-session", "A")
             drain()
-            assertEquals(3, metrics.selects.size, "A different session fingerprint must not consume the previous session's replay")
+            assertEquals(4, metrics.selects.size, "A different session fingerprint must not consume the previous session's replay")
             assertEquals(emissions.getValue("A-new").last().value, emissions.getValue("A-new-session").last().value)
             assertEquals(3 * listenersPerUpstream, metrics.listeners.size, "Session identities own separate upstream listeners")
             metrics.report("new-session", System.nanoTime() - started, mapOf("A-new-session" to emissions.getValue("A-new-session").size))
@@ -299,7 +299,8 @@ class CachedSnapshotSqlCostTest {
                 if (sql.trimStart().startsWith("SELECT", true) || sql.trimStart().startsWith("WITH", true)) {
                     val kind = when {
                         "CacheMetadata" in sql && "CachedQueryResult" in sql -> "snapshot"
-                        "PendingOperation" in sql && "CachedMediaUserState" in sql -> "effective-user"
+                        "FROM CachedMediaUserState" in sql -> "effective-user"
+                        "FROM PendingOperation" in sql -> "pending-check"
                         "CachedMediaImage" in sql -> "images"
                         else -> "other"
                     }

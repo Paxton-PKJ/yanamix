@@ -231,6 +231,7 @@ private data class DanmakuConfigDto(
     @SerialName("convertToSimplified") val convertToSimplified: Boolean = false,
     @SerialName("fontId") val fontId: String? = null,
     @SerialName("bold") val bold: Boolean = false,
+    @SerialName("highContrastBackdrop") val highContrastBackdrop: Boolean = false,
 )
 
 @Serializable
@@ -272,6 +273,7 @@ private fun DanmakuConfigDto.toDomain() = DanmakuConfig(
     convertToSimplified = convertToSimplified,
     fontId = fontId,
     bold = bold,
+    highContrastBackdrop = highContrastBackdrop,
 )
 
 private fun DanmakuConfig.toDto() = DanmakuConfigDto(
@@ -291,6 +293,7 @@ private fun DanmakuConfig.toDto() = DanmakuConfigDto(
     convertToSimplified = convertToSimplified,
     fontId = fontId,
     bold = bold,
+    highContrastBackdrop = highContrastBackdrop,
 )
 
 private fun DanmakuSourceDto.toDomain() = DanmakuSourceEntry(

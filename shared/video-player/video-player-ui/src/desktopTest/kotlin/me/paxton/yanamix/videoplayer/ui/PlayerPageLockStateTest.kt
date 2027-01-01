@@ -1,5 +1,6 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import androidx.compose.ui.input.key.Key
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -36,5 +37,20 @@ class PlayerPageLockStateTest {
         state.unlock()
 
         assertFalse(state.isUnlockFocused, "解锁必须清掉焦点标记，避免 App 根键门控读到过期焦点")
+    }
+
+    @Test
+    fun activationKeysIncludeDirectionCenterAndExcludeDirections() {
+        assertTrue(isPageLockActivationKey(Key.Enter))
+        assertTrue(isPageLockActivationKey(Key.NumPadEnter))
+        assertTrue(isPageLockActivationKey(Key.Spacebar))
+        assertTrue(isPageLockActivationKey(Key.DirectionCenter))
+
+        assertFalse(isPageLockActivationKey(Key.DirectionUp))
+        assertFalse(isPageLockActivationKey(Key.DirectionDown))
+        assertFalse(isPageLockActivationKey(Key.DirectionLeft))
+        assertFalse(isPageLockActivationKey(Key.DirectionRight))
+        assertFalse(isPageLockActivationKey(Key.Back))
+        assertFalse(isPageLockActivationKey(Key.Tab))
     }
 }

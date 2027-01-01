@@ -22,11 +22,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -72,6 +74,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
+import me.paxton.yanamix.ui.foundation.component.reorderableAccessibilityActions
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -460,6 +463,19 @@ private fun IconPackTabStrip(
         draft.move(from.index, to.index)
     }
     val dragGestureDetector = remember(draft) { draft.wrapDetector(DragGestureDetector.LongPress) }
+
+    fun movePack(packId: IconPackId, delta: Int) {
+        val fromIndex = draft.items.indexOfFirst { it.id == packId }
+        if (fromIndex < 0) return
+        val toIndex = fromIndex + delta
+        if (!draft.moveStep(fromIndex, delta) { committed -> onReorderPacks(committed.map { it.id }) }) {
+            return
+        }
+        // LazyRow 按视口首项 key 锚定滚动位置；触及 index 0 时在本次布局前显式请求归位，避免新首项被挤出视口。
+        if (fromIndex == 0 || toIndex == 0) {
+            lazyListState.requestScrollToItem(0)
+        }
+    }
     // 切换方向决定底部指示条从哪一端伸缩（见 iconPackIndicatorPivotX）。方向在效应里更新即可：
     // 动画起止两端（scaleX = 1 与 0）的几何与锚点无关，故方向晚一帧生效也看不出差别。
     val selectedIndex = orderedPacks.indexOfFirst { it.id == selectedPack.id }
@@ -490,8 +506,10 @@ private fun IconPackTabStrip(
             horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            items(orderedPacks, key = { it.id.value }) { pack ->
+            itemsIndexed(orderedPacks, key = { _, it -> it.id.value }) { index, pack ->
                 val selected = pack.id == selectedPack.id
+                val canMoveLeft = index > 0
+                val canMoveRight = index < orderedPacks.lastIndex
                 ReorderableItem(reorderableState, key = pack.id.value) { isDragging ->
                     IconPackTab(
                         pack = pack,
@@ -499,10 +517,14 @@ private fun IconPackTabStrip(
                         switchingLeft = switchingLeft,
                         isDragging = isDragging,
                         updating = updatingPackId == pack.id.value,
+                        canMoveLeft = canMoveLeft,
+                        canMoveRight = canMoveRight,
                         strings = strings,
                         onSelectPack = { onSelectPack(pack) },
                         onUpdatePack = { onUpdatePack(pack) },
                         onDeletePack = { onDeletePack(pack) },
+                        onMoveLeft = { movePack(pack.id, -1) },
+                        onMoveRight = { movePack(pack.id, +1) },
                         // draggableHandle 是 ReorderableItem 内容作用域的成员扩展，只能在此处构造：
                         // 长按整个标签即进入拖拽（R2），与父层手势冲突问题由库解决。传入经草稿包装的
                         // LongPress 检测器以区分取消；longPressDraggableHandle 在库内就是 draggableHandle +
@@ -537,10 +559,14 @@ private fun IconPackTab(
     switchingLeft: Boolean,
     isDragging: Boolean,
     updating: Boolean,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
     strings: IconManagementStrings,
     onSelectPack: () -> Unit,
     onUpdatePack: () -> Unit,
     onDeletePack: () -> Unit,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
     dragHandleModifier: Modifier,
 ) {
     val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -588,7 +614,15 @@ private fun IconPackTab(
             onClick = onSelectPack,
             modifier = Modifier
                 .widthIn(min = IconPackTabMinWidth, max = tabMaxWidth)
-                .heightIn(min = IconPackTabHeight),
+                .heightIn(min = IconPackTabHeight)
+                .reorderableAccessibilityActions(
+                    canMoveBackward = canMoveLeft,
+                    canMoveForward = canMoveRight,
+                    moveBackwardLabel = strings.moveLeft,
+                    moveForwardLabel = strings.moveRight,
+                    onMoveBackward = onMoveLeft,
+                    onMoveForward = onMoveRight,
+                ),
             role = Role.Tab,
             selected = selected,
             stateDescription = updatingStateDescription,
@@ -632,6 +666,10 @@ private fun IconPackTab(
                     } else {
                         PackActionsMenu(
                             strings = strings,
+                            canMoveLeft = canMoveLeft,
+                            canMoveRight = canMoveRight,
+                            onMoveLeft = onMoveLeft,
+                            onMoveRight = onMoveRight,
                             onUpdate = onUpdatePack,
                             onDelete = onDeletePack,
                             contentColor = contentColor,
@@ -669,6 +707,10 @@ private fun IconPackTab(
 @Composable
 private fun PackActionsMenu(
     strings: IconManagementStrings,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
     onUpdate: () -> Unit,
     onDelete: () -> Unit,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -687,6 +729,30 @@ private fun PackActionsMenu(
             )
         }
         YanamixDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            YanamixDropdownMenuItem(
+                text = strings.moveLeft,
+                onClick = onMoveLeft,
+                enabled = canMoveLeft,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.moveRight,
+                onClick = onMoveRight,
+                enabled = canMoveRight,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+            )
             YanamixDropdownMenuItem(
                 text = strings.update,
                 onClick = {
@@ -749,6 +815,8 @@ private fun iconManagementStrings(): IconManagementStrings {
         delete = appStringResource(AppStrings.common_delete),
         cancel = appStringResource(AppStrings.common_cancel),
         packOptions = appStringResource(AppStrings.icon_management_pack_options),
+        moveLeft = appStringResource(AppStrings.common_move_left),
+        moveRight = appStringResource(AppStrings.common_move_right),
         update = appStringResource(AppStrings.icon_management_update),
         importAction = appStringResource(AppStrings.icon_management_import_action),
         importing = appStringResource(AppStrings.icon_management_importing),
@@ -783,6 +851,8 @@ private data class IconManagementStrings(
     val delete: String,
     val cancel: String,
     val packOptions: String,
+    val moveLeft: String,
+    val moveRight: String,
     val update: String,
     val importAction: String,
     val packUrl: String,

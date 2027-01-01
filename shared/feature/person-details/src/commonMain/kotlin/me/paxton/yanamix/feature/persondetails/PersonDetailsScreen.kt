@@ -66,6 +66,9 @@ import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.HeroEdgeScrim
+import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
+import me.paxton.yanamix.ui.foundation.theme.pageOverlayTextShadow
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -265,20 +268,19 @@ private fun PersonHero(
         }
 
         val gradientColor = MaterialTheme.colorScheme.background
-        Box(
-            modifier = Modifier.fillMaxSize().drawWithCache {
-                val brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
-                    startY = size.height * 0.65f,
-                    endY = size.height,
-                )
-                onDrawBehind { drawRect(brush) }
-            },
+        HeroEdgeScrim(
+            gradientColor = gradientColor,
+            frostedPageBackgroundEnabled = false,
+            startFraction = 0.40f,
+            modifier = Modifier.fillMaxSize(),
         )
 
         Text(
             text = detail.name,
-            style = MaterialTheme.typography.headlineMedium,
+            style = MaterialTheme.typography.headlineMedium.copy(
+                shadow = pageOverlayTextShadow(),
+            ),
+            color = neutralPageForegroundColor(),
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .align(Alignment.BottomStart)

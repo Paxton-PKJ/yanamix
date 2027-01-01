@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +36,7 @@ import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.accessibility.BufferingStatusDebounceMillis
 import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.component.ScrimPillSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
@@ -159,32 +162,43 @@ internal fun PlayerOverlayInfoCluster(
         null
     }
     val batteryLabel = if (showBattery && batteryPercent != null) "$batteryPercent%" else null
+    val hasAnyItem = speedLabel != null || batteryLabel != null || timeLabel != null
 
-    Row(
+    if (!hasAnyItem) {
+        Row(modifier = modifier) {}
+        return
+    }
+
+    ScrimPillSurface(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacingM),
+        shape = RoundedCornerShape(999.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        if (speedLabel != null) {
-            Text(
-                text = speedLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = contentColor,
-            )
-        }
-        if (batteryLabel != null) {
-            Text(
-                text = batteryLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = contentColor,
-            )
-        }
-        if (timeLabel != null) {
-            Text(
-                text = timeLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = contentColor,
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+        ) {
+            if (speedLabel != null) {
+                Text(
+                    text = speedLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                )
+            }
+            if (batteryLabel != null) {
+                Text(
+                    text = batteryLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                )
+            }
+            if (timeLabel != null) {
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                )
+            }
         }
     }
 }
@@ -287,10 +301,26 @@ internal data class PlayerOverlayStrings(
     // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
     val brightness: String,
     val volume: String,
-    // 常驻倍速控件的无障碍标签：整列语义名 / 加速按钮 / 减速按钮。倍率数字本身语言中立（formatPlaybackSpeedPercent）。
+    // 单点步进与弹出调节控件的无障碍标签（快退/快进、音量/亮度增减与静音/重置、倍速加速与选中状态）。
+    val skipBackward: String,
+    val skipForward: String,
+    val increaseVolume: String,
+    val decreaseVolume: String,
+    val muteVolume: String,
+    val unmuteVolume: String,
+    val increaseBrightness: String,
+    val decreaseBrightness: String,
+    val resetBrightness: String,
+    // 常驻倍速控件的无障碍标签：整列语义名 / 加速按钮 / 减速按钮 / 倍速加速切换与选中状态。
+    // 倍率数字本身语言中立（formatPlaybackSpeedPercent）。
     val playbackSpeed: String,
     val increaseSpeed: String,
     val decreaseSpeed: String,
+    val speedBoost: String,
+    val speedBoostOn: String,
+    val speedBoostOff: String,
+    val speedSelected: String,
+    val speedUnselected: String,
     // 季分隔标题在无季名时的退化格式化：传入季号得到「第 N 季」/「Season N」。
     val seasonFallback: (Int) -> String,
 )
@@ -321,9 +351,23 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings {
         watchedBadge = appStringResource(AppStrings.player_watched_badge),
         brightness = appStringResource(AppStrings.player_brightness),
         volume = appStringResource(AppStrings.player_volume),
+        skipBackward = appStringResource(AppStrings.player_skip_backward),
+        skipForward = appStringResource(AppStrings.player_skip_forward),
+        increaseVolume = appStringResource(AppStrings.player_increase_volume),
+        decreaseVolume = appStringResource(AppStrings.player_decrease_volume),
+        muteVolume = appStringResource(AppStrings.player_mute_volume),
+        unmuteVolume = appStringResource(AppStrings.player_unmute_volume),
+        increaseBrightness = appStringResource(AppStrings.player_increase_brightness),
+        decreaseBrightness = appStringResource(AppStrings.player_decrease_brightness),
+        resetBrightness = appStringResource(AppStrings.player_reset_brightness),
         playbackSpeed = appStringResource(AppStrings.player_playback_speed),
         increaseSpeed = appStringResource(AppStrings.player_increase_speed),
         decreaseSpeed = appStringResource(AppStrings.player_decrease_speed),
+        speedBoost = appStringResource(AppStrings.player_speed_boost),
+        speedBoostOn = appStringResource(AppStrings.player_speed_boost_on),
+        speedBoostOff = appStringResource(AppStrings.player_speed_boost_off),
+        speedSelected = appStringResource(AppStrings.player_speed_selected),
+        speedUnselected = appStringResource(AppStrings.player_speed_unselected),
         seasonFallback = { number -> seasonPattern.replace("%s", number.toString()) },
     )
 }
