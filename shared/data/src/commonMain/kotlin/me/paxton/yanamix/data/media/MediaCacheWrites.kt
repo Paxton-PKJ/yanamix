@@ -1250,9 +1250,9 @@ internal class MediaCacheWrites(
             context = LogContext(
                 domain = LogDomain.Library,
                 extras = mapOf(
-                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                    LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                         scope.serverId.value, scope.userId.value, "gc", "reference-safe",
-                    ).stableLogId(),
+                    ),
                     LogContext.EXTRA_CACHE_GC_ACTION to "reference_safe_scope_gc",
                 ),
             ),
