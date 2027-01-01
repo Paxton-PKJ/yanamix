@@ -6,6 +6,9 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+import zipfile
+import hashlib
+import windows_sources
 from unittest.mock import Mock, patch
 
 import nightly
@@ -13,6 +16,7 @@ import nightly_release as publish
 import package_artifacts as packages
 import release_tools as release
 from test_nightly import CERT, COMMIT, ENV, TREE, REPOSITORY
+from test_windows_nightly import image
 
 
 class NightlyReleaseTests(unittest.TestCase):
@@ -50,7 +54,7 @@ class NightlyReleaseTests(unittest.TestCase):
                 "debuggable": False,
             })
         for mock in (patch.object(release, "git", side_effect=lambda *a: TREE if a[-1] == "HEAD^{tree}" else COMMIT),
-                     patch.object(packages, "read_versions", return_value={"yanamix-app": "1.0.0"}),
+                     patch.object(packages, "read_versions", return_value={"yanamix-app": "1.0.0", "mediamp": "0.5.1"}),
                      patch.object(packages, "inspect_android", return_value={})):
             mock.start()
             self.addCleanup(mock.stop)
@@ -58,7 +62,7 @@ class NightlyReleaseTests(unittest.TestCase):
     def prepare(self):
         publish.prepare(self.plan, self.artifacts, self.work)
 
-    def signed(self, cert=CERT):
+    def signed(self, cert=CERT, windows=None):
         self.prepare()
         for target in nightly.TARGETS:
             folder = self.work / target
@@ -67,7 +71,84 @@ class NightlyReleaseTests(unittest.TestCase):
             (folder / "signature-verified.json").write_text(json.dumps({
                 "target": target, "sha256": release.digest(payload), "verification": "fixture verified",
                 "certificate_sha256": [cert]}), encoding="utf-8")
-        publish.finalize(self.plan, self.work, self.output)
+        publish.finalize(self.plan, self.work, self.output, windows=windows,
+                         sources=self.work.parent / "sources.zip" if windows else None)
+
+    def windows_input(self):
+        import windows_distribution as windows
+        directory = self.work.parent / "windows"
+        directory.mkdir()
+        archive = directory / "portable.zip"
+        entries = image()
+        entries["Yanamix/runtime/release"] = b'JAVA_VERSION="21"\nMODULES="java.base"\n'
+        entries["Yanamix/runtime/legal/java.base/LICENSE"] = b"test"
+        with zipfile.ZipFile(archive, "w") as z:
+            for name, data in entries.items():
+                z.writestr(name, data)
+            windows.add_materials(z)
+        packages.write_sidecars(directory, archive, {
+            "target":"windows-portable", "artifact_name":"package-windows-portable-1",
+            "version":"1.0.0-nightly.aaaaaaaaaaaa", "channel":"nightly", "variant":"nightly", "official":False,
+            "schema_version":1, "git_sha":COMMIT, "run_id":"30", "run_attempt":"1",
+            "application_id":"me.paxton.yanamix", "abis":["windows-x64"],
+            "signature":{"status":"unsigned","scope":"application-launcher"}})
+        digest = windows.review(archive, packages.read_versions(Path.cwd()))["inventory_sha256"]
+        os.environ["NIGHTLY_WINDOWS_X64_APPROVED_SHA256"] = digest
+        self.plan.update(targets=[*nightly.TARGETS, "windows-portable"], windowsInventorySha256=digest)
+        source = self.work.parent / "mpv.tar.gz"
+        source.write_bytes(b"source fixture")
+        fixture = patch.object(windows_sources, "entries", return_value={
+            source.name: {"url": "https://codeload.github.com/mpv-player/mpv/tar.gz/main",
+                          "size": source.stat().st_size, "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}})
+        fixture.start()
+        self.addCleanup(fixture.stop)
+        windows_sources.assemble(self.work.parent / "sources.zip", self.work.parent)
+        return directory
+
+    def test_missing_windows_sources_cannot_produce_a_release(self):
+        directory = self.windows_input()
+        (self.work.parent / "sources.zip").unlink()
+        with self.assertRaises((OSError, ValueError)):
+            self.signed(windows=directory)
+        self.assertFalse(self.output.exists())
+
+    def test_windows_requires_approved_inventory_and_exact_artifact_set(self):
+        self.windows_input()
+        with patch.dict(os.environ, NIGHTLY_WINDOWS_X64_APPROVED_SHA256=""), self.assertRaises(ValueError):
+            self.prepare()
+        with patch.dict(os.environ, NIGHTLY_WINDOWS_X64_APPROVED_SHA256="a"*64), self.assertRaises(ValueError):
+            self.prepare()
+        with self.assertRaisesRegex(ValueError, "Windows"):
+            self.signed()
+        self.assertFalse(self.output.exists())
+
+    def test_windows_cannot_substitute_a_different_package(self):
+        directory = self.windows_input()
+        self.plan["windowsInventorySha256"] = "e"*64
+        os.environ["NIGHTLY_WINDOWS_X64_APPROVED_SHA256"] = "e"*64
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            self.signed(windows=directory)
+
+    def test_windows_unsigned_zip_is_bound_to_approval_and_android_stays_signed(self):
+        directory = self.windows_input()
+        self.signed(windows=directory)
+        info = publish.validate_final(self.plan, self.output)
+        by_target = {item["target"]:item for item in info["packages"]}
+        self.assertEqual(set(by_target), set(self.plan["targets"]))
+        portable = by_target["windows-portable"]
+        self.assertEqual(portable["file"], "Yanamix-nightly-20261231-aaaaaaaaaaaa-windows-x64-portable.zip")
+        self.assertEqual(portable["signature"], {"status":"unsigned","scope":"application-launcher"})
+        self.assertEqual(info["windowsSources"]["file"], "Yanamix-nightly-20261231-aaaaaaaaaaaa-windows-sources.zip")
+        self.assertEqual(release.digest(self.output / info["windowsSources"]["file"]), info["windowsSources"]["sha256"])
+        self.assertEqual((self.output / portable["file"]).read_bytes(), (directory / "portable.zip").read_bytes())
+        for target in nightly.TARGETS:
+            self.assertEqual(by_target[target]["signature"]["certificate_sha256"], [CERT])
+        self.assertTrue(nightly.same_configuration(self.plan, info))
+        with patch.dict(os.environ, NIGHTLY_WINDOWS_X64_APPROVED_SHA256=""), self.assertRaises(ValueError):
+            publish.validate_final(self.plan, self.output)
+        (self.output / portable["file"]).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            publish.validate_final(self.plan, self.output)
 
     def test_source_integrity_is_required_before_signing(self):
         for key, value in [("sha", "b" * 40), ("tree", "c" * 40), ("runId", "31"), ("runAttempt", "2"),
@@ -221,7 +302,13 @@ class NightlyReleaseTests(unittest.TestCase):
             publish.validate_final(self.plan, self.output)
 
     def test_final_manifest_can_be_verified_as_the_next_public_history(self):
-        self.signed()
+        self.history_fixture()
+
+    def test_unsigned_windows_and_signed_apks_can_be_verified_as_history(self):
+        self.history_fixture(self.windows_input())
+
+    def history_fixture(self, windows=None):
+        self.signed(windows=windows)
         client = Mock(spec=release.GitHub)
         client.repository = REPOSITORY
         client.tag_commit.return_value = COMMIT

@@ -300,10 +300,13 @@ class PackageInspectionTest(unittest.TestCase):
                 info = json.loads((output / "build-info.json").read_text(encoding="utf-8"))
                 self.assertEqual(info["channel"], channel)
                 self.assertEqual(info["version"], "1.0.0-nightly.aaaaaaaaaaaa" if channel == "nightly" else "1.0.0")
+                if channel == "nightly":
+                    self.assertIn("windows-x64-portable-unsigned.zip", info["payload"]["filename"])
                 with zipfile.ZipFile(output / info["payload"]["filename"]) as archive:
                     data = archive.read("Yanamix/portable.json")
                     self.assertEqual(json.loads(data.decode("utf-8")), {"schema_version": 1, "channel": marker})
                     self.assertIn("Yanamix/me.paxton.yanamix.exe", archive.namelist())
+                    self.assertEqual("Yanamix/THIRD-PARTY.txt" in archive.namelist(), channel == "nightly")
                     self.assertFalse(any(name.startswith("Yanamix/data/") for name in archive.namelist()))
                 self.assertFalse((image / "portable.json").exists())
 

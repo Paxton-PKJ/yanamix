@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,8 @@ def validate_channel(target: str, variant: str, official: bool, channel: str, ni
     require((variant == "nightly") == (channel == "nightly"), "Nightly channel requires the nightly variant")
     if channel == "nightly":
         require(not official and target != "windows-msi", "Nightly must be non-official and cannot produce MSI")
-        nightly_version_code(nightly_code)
+        if target != "windows-portable" or nightly_code:
+            nightly_version_code(nightly_code)
     else:
         require(not nightly_code, "Nightly versionCode is only valid in the nightly channel")
         require(channel not in ("preview", "stable") or official, "Preview and Stable require official release packaging")
@@ -144,8 +146,8 @@ def inspect_windows_payload(image: Path, versions: dict) -> dict:
         require(any(name.startswith("avcodec") for name in basenames), "MediaMP FFmpeg runtime is missing")
         require(not any(name.endswith((".so", ".dylib")) for name in names), "Non-Windows MediaMP runtime included")
         for name in dlls:
-            with archive.open(name) as source:
-                require(pe_machine(source) == 0x8664, f"MediaMP DLL is not x64: {name}")
+            # ZipExtFile.seek can lose buffered bytes on Python 3.12.0.
+            require(pe_machine(io.BytesIO(archive.read(name))) == 0x8664, f"MediaMP DLL is not x64: {name}")
     return {"application_id": "me.paxton.yanamix", "abis": ["windows-x64"],
             "player_backend": "mediamp-mpv", "mediamp_version": versions["mediamp"],
             "runtime_jar": runtime.relative_to(image).as_posix(), "runtime_jar_sha256": sha256(runtime),
@@ -300,7 +302,8 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
             facts["signature"]["scope"] = "msi-and-application-launcher"
             facts["msi_product_code"] = properties["ProductCode"]
     signature = facts["signature"]["status"]
-    name = (f"Yanamix-{version}-{target}-{signature}{extension}" if variant == "nightly" else
+    label = "windows-x64-portable" if target == "windows-portable" else target
+    name = (f"Yanamix-{version}-{label}-{signature}{extension}" if variant == "nightly" else
             f"Yanamix-{version}-{target}-{variant}-{commit[:12]}-{signature}{extension}")
     output = root / "build/ci-packages" / target
     require(not output.exists(), f"Preserve previous staged package: {output}")
@@ -314,6 +317,9 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
             marker_channel = "stable" if channel == "development" else channel
             archive.writestr("Yanamix/portable.json", json.dumps(
                 {"schema_version": 1, "channel": marker_channel}, separators=(",", ":")).encode("utf-8"))
+            if channel == "nightly":
+                from windows_distribution import add_materials
+                add_materials(archive)
     else:
         shutil.copyfile(source, payload)
     metadata = {"schema_version": 1, "target": target, "variant": variant, "official": official, "channel": channel,
@@ -323,7 +329,8 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
                 **facts}
     if target.startswith("windows-"):
         metadata["desktop_build_type"] = "standard-compose-distribution"
-        metadata["distribution_approval"] = "repository-variable-gated-upload; not a license determination"
+        metadata["distribution_approval"] = ("nightly-x64-reviewed-inventory-required" if channel == "nightly"
+                                               else "repository-variable-gated-upload; not a license determination")
     write_sidecars(output, payload, metadata)
     return output
 

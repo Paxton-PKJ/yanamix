@@ -53,7 +53,8 @@ class WorkflowSelectionTest(unittest.TestCase):
             file.write_text(script, encoding="utf-8")
             env = dict(os.environ, TARGET="android-all", VARIANT="nightly", OFFICIAL="false", CHANNEL="nightly",
                        NIGHTLY_CODE="42", EVENT_NAME="workflow_dispatch", SOURCE_REF="refs/heads/dev",
-                       WINDOWS_DISTRIBUTION_APPROVED="false", GITHUB_OUTPUT=str(output))
+                       WINDOWS_DISTRIBUTION_APPROVED="false", NIGHTLY_WINDOWS_X64_APPROVED_SHA256="",
+                       UPLOAD_PACKAGES="true", GITHUB_OUTPUT=str(output))
             env.update(overrides)
             result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(file)], env=env,
                                     capture_output=True)
@@ -96,8 +97,17 @@ class WorkflowSelectionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(fields["targets"]), ["android-mobile"])
         result, fields = self.select(TARGET="windows-portable", WINDOWS_DISTRIBUTION_APPROVED="true")
+        self.assertNotEqual(result.returncode, 0)
+        result, fields = self.select(TARGET="windows-portable", UPLOAD_PACKAGES="false", NIGHTLY_CODE="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(fields["targets"]), ["windows-portable"])
+        result, fields = self.select(TARGET="nightly-all", NIGHTLY_WINDOWS_X64_APPROVED_SHA256="f"*64)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(fields["targets"]), ["android-mobile", "android-tv", "windows-portable"])
+        for opts in (dict(TARGET="nightly-all"), dict(TARGET="nightly-all", NIGHTLY_WINDOWS_X64_APPROVED_SHA256="bad"),
+                     dict(TARGET="nightly-all", VARIANT="release", CHANNEL="development", NIGHTLY_CODE=""),
+                     dict(TARGET="windows-msi", NIGHTLY_WINDOWS_X64_APPROVED_SHA256="f"*64)):
+            self.assertNotEqual(self.select(**opts)[0].returncode, 0)
         result, fields = self.select(TARGET="all", VARIANT="debug", CHANNEL="development", NIGHTLY_CODE="",
                                      EVENT_NAME="pull_request", SOURCE_REF="refs/pull/123/merge")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -140,7 +150,19 @@ class ReleaseSmokeTest(unittest.TestCase):
         jobs = config["jobs"]
         self.assertIn("NIGHTLY_SCHEDULE_ENABLED", jobs["plan"]["if"])
         self.assertIn("needs.plan.outputs.mode != 'plan'", jobs["package"]["if"])
-        self.assertEqual(jobs["package"]["with"]["target"], "android-all")
+        self.assertIn("needs.plan.outputs.windows", jobs["package"]["with"]["target"])
+        self.assertIn("'nightly-all' || 'android-all'", jobs["package"]["with"]["target"])
+        self.assertIn("windows-check", config["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
+        dry = jobs["windows-check"]
+        self.assertEqual(dry["with"]["target"], "windows-portable")
+        self.assertEqual(dry["with"]["upload_packages"], "false")
+        self.assertNotIn("environment", dry)
+        self.assertIn("inputs.mode != 'windows-check'", jobs["plan"]["if"])
+        steps = jobs["sign"]["steps"]
+        keys = next(i for i,s in enumerate(steps) if "secrets.NIGHTLY_ANDROID" in str(s))
+        win = next(i for i,s in enumerate(steps) if "package-windows-portable-" in str(s))
+        self.assertGreater(win, keys)
+        self.assertIn("needs.plan.outputs.windows", steps[win]["if"])
         self.assertEqual(jobs["package"]["with"]["upload_packages"],
                          "${{ needs.plan.outputs.mode == 'draft' || needs.plan.outputs.mode == 'publish' }}")
         base = dict(MODE="plan", GITHUB_REF="refs/heads/dev", ENABLED="", AUTO_PUBLISH="",
@@ -167,7 +189,27 @@ class ReleaseSmokeTest(unittest.TestCase):
                 self.assertEqual(bool(secrets), key == "sign")
                 for value in secrets:
                     self.assertEqual("secrets.NIGHTLY_ANDROID_" in value, environment == "nightly")
-        self.assertIn("inputs.upload_packages", workflow("_package.yml")["jobs"]["package"]["steps"][-2]["if"])
+        steps = workflow("_package.yml")["jobs"]["package"]["steps"]
+        upload = next(s for s in steps if s.get("name") == "Upload validated unsigned package")
+        self.assertIn("inputs.upload_packages", upload["if"])
+        self.assertIn("steps.windows_review.outputs.approved", upload["if"])
+
+    def test_windows_probe_and_sources_are_isolated_from_android_and_msi(self):
+        steps = workflow("_package.yml")["jobs"]["package"]["steps"]
+        probe, = [s for s in steps if "verify_portable_startup.ps1" in s.get("run", "")]
+        self.assertIn("verify_windows_mediamp_loader.py", probe["run"])
+        self.assertIn("inputs.channel == 'nightly'", probe["if"])
+        self.assertIn("matrix.target == 'windows-portable'", probe["if"])
+        source, = [s for s in steps if "tools/ci/windows_sources.py" in s.get("run", "")]
+        upload, = [s for s in steps if s.get("with", {}).get("name", "").startswith("windows-sources-")]
+        self.assertLess(steps.index(probe), steps.index(source))
+        self.assertLess(steps.index(source), steps.index(upload))
+        self.assertEqual(source["if"], "steps.windows_review.outputs.approved == 'true'")
+        self.assertEqual(upload["if"], source["if"])
+        sign_steps = workflow("nightly.yml")["jobs"]["sign"]["steps"]
+        download, = [s for s in sign_steps if s.get("with", {}).get("name") == upload["with"]["name"]]
+        self.assertEqual(download["if"], "needs.plan.outputs.windows == 'true'")
+        self.assertTrue(any("--windows-sources" in s.get("run", "") for s in sign_steps))
 
 
 class VerificationSmokeTest(unittest.TestCase):

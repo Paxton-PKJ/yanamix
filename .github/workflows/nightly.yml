@@ -1,5 +1,5 @@
-name: Android Nightly
-run-name: Android Nightly · ${{ github.event_name }} · ${{ inputs.mode || 'scheduled' }}
+name: Yanamix Nightly
+run-name: Yanamix Nightly · ${{ github.event_name }} · ${{ inputs.mode || 'scheduled' }}
 
 on:
   schedule:
@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Plan only, inspect unsigned packages locally, or use the approved Nightly environment
+        description: Plan, inspect packages, review only Windows x64, or use the approved Nightly environment
         type: choice
-        options: [plan, build, draft, publish]
+        options: [plan, build, windows-check, draft, publish]
         default: plan
         required: true
 
@@ -19,18 +19,32 @@ permissions:
   actions: read
 
 concurrency:
-  group: yanamix-nightly
+  group: ${{ inputs.mode == 'windows-check' && 'yanamix-nightly-windows-check' || 'yanamix-nightly' }}
   cancel-in-progress: false
 
 jobs:
+  # No signing, Android builds, release permission or distributable uploads.
+  windows-check:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'windows-check'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_package.yml
+    with:
+      target: windows-portable
+      channel: nightly
+      variant: nightly
+      official: false
+      upload_packages: false
+
   plan:
-    if: github.event_name == 'workflow_dispatch' || vars.NIGHTLY_SCHEDULE_ENABLED == 'true'
+    if: inputs.mode != 'windows-check' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_SCHEDULE_ENABLED == 'true')
     runs-on: windows-2025
     outputs:
       mode: ${{ steps.mode.outputs.value }}
       decision: ${{ steps.plan.outputs.decision }}
       code: ${{ steps.plan.outputs.code }}
       sha: ${{ steps.plan.outputs.sha }}
+      windows: ${{ steps.plan.outputs.windows }}
     steps:
       - id: mode
         shell: pwsh
@@ -67,6 +81,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_REQUESTED_MODE: ${{ steps.mode.outputs.value }}
+          NIGHTLY_WINDOWS_X64_APPROVED_SHA256: ${{ vars.NIGHTLY_WINDOWS_X64_APPROVED_SHA256 }}
           NIGHTLY_ANDROID_CERT_SHA256: ${{ vars.NIGHTLY_ANDROID_CERT_SHA256 }}
         run: python tools/ci/nightly.py plan --output nightly-plan.json
       - name: Preserve the source and decision only
@@ -90,7 +105,7 @@ jobs:
       (needs.plan.outputs.decision == 'verify' && needs.verify.result == 'success'))
     uses: ./.github/workflows/_package.yml
     with:
-      target: android-all
+      target: ${{ needs.plan.outputs.windows == 'true' && 'nightly-all' || 'android-all' }}
       channel: nightly
       variant: nightly
       nightly_code: ${{ needs.plan.outputs.code }}
@@ -108,6 +123,7 @@ jobs:
       contents: read
     env:
       NIGHTLY_MODE: ${{ needs.plan.outputs.mode }}
+      NIGHTLY_WINDOWS_X64_APPROVED_SHA256: ${{ vars.NIGHTLY_WINDOWS_X64_APPROVED_SHA256 }}
       NIGHTLY_SCHEDULE_ENABLED: ${{ vars.NIGHTLY_SCHEDULE_ENABLED }}
       NIGHTLY_VERIFY_RESULT: ${{ needs.verify.result }}
       NIGHTLY_RELEASE_ENABLED: ${{ vars.NIGHTLY_RELEASE_ENABLED }}
@@ -143,11 +159,33 @@ jobs:
           NIGHTLY_ANDROID_KEY_ALIAS: ${{ secrets.NIGHTLY_ANDROID_KEY_ALIAS }}
           NIGHTLY_ANDROID_KEY_PASSWORD: ${{ secrets.NIGHTLY_ANDROID_KEY_PASSWORD }}
         run: ./tools/ci/release_sign.ps1 -Platform android -Channel nightly -Staging nightly-staging
-      - run: python tools/ci/nightly_release.py finalize --plan nightly-input/nightly-plan.json
+      - name: Fetch the unsigned x64 ZIP after Android signing
+        if: needs.plan.outputs.windows == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package-windows-portable-${{ github.run_attempt }}
+          path: nightly-input/windows
+      - name: Fetch the companion sources for the same attempt
+        if: needs.plan.outputs.windows == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-sources-${{ github.run_attempt }}
+          path: nightly-input/sources
+      - name: Verify all planned packages and generate checksums
+        shell: pwsh
+        env:
+          INCLUDE_WINDOWS: ${{ needs.plan.outputs.windows }}
+        run: |
+          $arguments = @('tools/ci/nightly_release.py', 'finalize', '--plan', 'nightly-input/nightly-plan.json')
+          if ($env:INCLUDE_WINDOWS -ceq 'true') {
+            $arguments += @('--windows', 'nightly-input/windows', '--windows-sources', 'nightly-input/sources/sources.zip')
+          }
+          python @arguments
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: signed-nightly-${{ github.run_attempt }}
+          name: nightly-candidates-${{ github.run_attempt }}
           path: nightly-final/*
+          compression-level: 0
           if-no-files-found: error
 
   publish:
@@ -175,12 +213,13 @@ jobs:
           path: nightly-input
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: signed-nightly-${{ github.run_attempt }}
+          name: nightly-candidates-${{ github.run_attempt }}
           path: nightly-final
       - name: Recheck source, reserve version and verify uploaded assets
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_MODE: ${{ needs.plan.outputs.mode }}
+          NIGHTLY_WINDOWS_X64_APPROVED_SHA256: ${{ vars.NIGHTLY_WINDOWS_X64_APPROVED_SHA256 }}
           NIGHTLY_SCHEDULE_ENABLED: ${{ vars.NIGHTLY_SCHEDULE_ENABLED }}
           NIGHTLY_VERIFY_RESULT: ${{ needs.verify.result }}
           NIGHTLY_RELEASE_ENABLED: ${{ vars.NIGHTLY_RELEASE_ENABLED }}

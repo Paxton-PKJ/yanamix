@@ -224,6 +224,36 @@ def require_dev_source(source: str) -> None:
         raise ValueError(f"source commit is not verifiably in dev history: {source}") from None
 
 
+def nightly_filename(tag: str, target: str) -> str:
+    if target == "windows-portable":
+        return f"Yanamix-{tag}-windows-x64-portable.zip"
+    require(target in ("android-mobile", "android-tv"), "Unsupported Nightly target")
+    return f"Yanamix-{tag}-{target}.apk"
+
+
+def windows_sources_name(tag: str) -> str:
+    return f"Yanamix-{tag}-windows-sources.zip"
+
+
+def validate_nightly_windows_entry(manifest: dict, item: dict, size: int) -> None:
+    """Only the Nightly portable launcher may lack a publisher signature."""
+    inventory = manifest.get("windowsInventorySha256")
+    require(manifest["channel"] == "nightly" and manifest["official"] is False and
+            item["target"] == "windows-portable" and item["file"] == nightly_filename(manifest["tag"], item["target"])
+            and isinstance(inventory, str) and re.fullmatch(r"[0-9a-f]{64}", inventory)
+            and item.get("inventorySha256") == inventory, "Windows Nightly inventory mismatch")
+    info = item["unsignedBuildInfo"]
+    expected = {"target": "windows-portable", "schema_version": 1, "variant": "nightly", "channel": "nightly",
+                "official": False, "version": manifest["version"], "application_id": "me.paxton.yanamix",
+                "abis": ["windows-x64"], "git_sha": manifest["sourceSha"], "run_id": manifest["runId"],
+                "run_attempt": manifest["runAttempt"], "artifact_name": f"package-windows-portable-{manifest['runAttempt']}",
+                "signature": {"status": "unsigned", "scope": "application-launcher"}}
+    for key, value in expected.items():
+        require(type(info.get(key)) is type(value) and info[key] == value, f"Windows Nightly input mismatch: {key}")
+    require(item["signature"] == expected["signature"] and info["payload"]["sha256"] == item["sha256"]
+            and info["payload"]["size_bytes"] == size, "Windows Nightly payload or signature mismatch")
+
+
 def validate_nightly_release(client: GitHub, release: dict) -> dict:
     """Verify the release assets, peeled tag, and successful exact dev run.
 
@@ -284,38 +314,54 @@ def validate_nightly_release(client: GitHub, release: dict) -> dict:
         require(all(isinstance(target, str) for target in targets) and len(targets) == len(set(targets)) and
                 {"android-mobile", "android-tv"} <= set(targets) <= {"android-mobile", "android-tv", "windows-portable"},
                 f"incomplete or unsupported Nightly target set: {tag}")
+        require(("windows-portable" in targets) == bool(manifest.get("windowsInventorySha256")),
+                "Nightly Windows configuration differs from historical target set")
         expected_names = {"build-info.json", "SHA256SUMS.txt"}
         for package in packages:
             target = package["target"]
-            name = f"Yanamix-{tag}-{target}{TARGETS[target]}"
+            name = nightly_filename(tag, target)
             require(package.get("file") == name and name in by_name and
                     isinstance(package.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", package["sha256"]) is not None,
                     f"invalid or missing Nightly package asset: {tag} {target}")
-            receipt = package.get("signature")
-            require(isinstance(receipt, dict) and receipt.get("target") == target and
-                    receipt.get("sha256") == package["sha256"] and bool(receipt.get("verification")) and
-                    isinstance(receipt.get("certificate_sha256"), list) and bool(receipt["certificate_sha256"]) and
-                    all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in receipt["certificate_sha256"]),
-                    f"Nightly package is missing matching signature evidence: {tag} {target}")
-            if target.startswith("android-"):
-                require(receipt["certificate_sha256"] == [manifest.get("androidCertificateSha256")],
-                        f"Nightly Android signer differs from the recorded channel identity: {tag}")
             asset = by_name[name]
+            if target == "windows-portable":
+                validate_nightly_windows_entry(manifest, package, asset["size"])
+            else:
+                receipt = package.get("signature")
+                cert = manifest.get("androidCertificateSha256")
+                require(isinstance(receipt, dict) and receipt.get("target") == target and
+                        receipt.get("sha256") == package["sha256"] and bool(receipt.get("verification")) and
+                        isinstance(cert, str) and re.fullmatch(r"[0-9a-f]{64}", cert) and
+                        receipt.get("certificate_sha256") == [cert],
+                        f"Nightly package is missing matching signature evidence: {tag} {target}")
             # GitHub supplies a SHA-256 digest for current release assets. Do not
             # redownload every historical APK during each version check.
             if asset.get("digest") is not None:
                 require(asset["digest"] == "sha256:" + package["sha256"],
                         f"Nightly package checksum mismatch: {tag} {target}")
-            if not asset.get("digest") or target == "windows-portable":
+            else:
                 client.download_asset(asset, directory / name)
                 require(digest(directory / name) == package["sha256"], f"Nightly package checksum mismatch: {tag} {target}")
-            if target == "windows-portable":
-                extract_portable(directory / name, directory / "portable")
-                validate_portable_tree(directory / "portable", "nightly")
+                if target == "windows-portable":
+                    extract_portable(directory / name, directory / "portable")
+                    validate_portable_tree(directory / "portable", "nightly")
             expected_names.add(name)
+        sums = {item["file"]: item["sha256"] for item in packages}
+        require(("windowsSources" in manifest) == ("windows-portable" in targets), "Windows source set mismatch")
+        if "windowsSources" in manifest:
+            name = windows_sources_name(tag)
+            sources = manifest["windowsSources"]
+            require(name in by_name and sources["file"] == name and sources["size_bytes"] == by_name[name]["size"]
+                    and re.fullmatch(r"[0-9a-f]{64}", sources["sha256"]), "Invalid Windows sources")
+            if by_name[name].get("digest"):
+                require(by_name[name]["digest"] == "sha256:" + sources["sha256"], "Windows source checksum mismatch")
+            else:
+                client.download_asset(by_name[name], directory / name)
+                require(digest(directory / name) == sources["sha256"], "Windows source checksum mismatch")
+            expected_names.add(name)
+            sums[name] = sources["sha256"]
         require(set(by_name) == expected_names, f"Nightly assets do not match trusted manifest: {tag}")
         client.download_asset(by_name["SHA256SUMS.txt"], directory / "SHA256SUMS.txt")
-        sums = {item["file"]: item["sha256"] for item in packages}
         sums["build-info.json"] = digest(directory / "build-info.json")
         expected_sums = "".join(f"{sums[name]}  {name}\n" for name in sorted(sums))
         require((directory / "SHA256SUMS.txt").read_text(encoding="utf-8") == expected_sums,
@@ -562,6 +608,11 @@ def finalize(staging: Path, output: Path) -> None:
 
 
 def collect_signed(staging: Path, output: Path, manifest: dict, targets: dict[str, str]) -> None:
+    packages = collect_signed_packages(staging, output, manifest, targets)
+    write_final_manifest(output, manifest, packages)
+
+
+def collect_signed_packages(staging: Path, output: Path, manifest: dict, targets: dict[str, str]) -> list[dict]:
     require(not output.exists(), "final output directory already exists")
     output.mkdir(parents=True)
     packages = []
@@ -587,6 +638,10 @@ def collect_signed(staging: Path, output: Path, manifest: dict, targets: dict[st
         packages.append({"target": target, "file": name, "sha256": digest(output / name),
                          "signature": receipt,
                          "unsignedBuildInfo": json.loads((directory / "input-build-info.json").read_text(encoding="utf-8"))})
+    return packages
+
+
+def write_final_manifest(output: Path, manifest: dict, packages: list[dict]) -> None:
     manifest.update({"schema_version": 1, "official": manifest["channel"] != "nightly",
                      "releaseState": "draft", "packages": packages})
     (output / "build-info.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

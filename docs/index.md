@@ -9,6 +9,7 @@
 | Agent协作、记录与旧注释查询 | [协作协议](development/agents.md) |
 | 终端、Windows Java/Gradle、并行构建 | [构建](development/build.md) |
 | Nightly、Preview、Stable 与 Windows 便携版 | [发行操作说明](../tools/ci/README.md#android-nightly) · [渠道与安装身份](adr/374295e9-306e-45ae-a173-e4c5404c6a1f-release-channels-and-android-nightly.md) · [便携版存储](adr/429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md) |
+| Windows x64 Nightly 再分发审查 | [架构与分发条件](adr/4a7af3fe-0a11-4d29-97e7-abca3fed6be0-windows-nightly-portable.md) · [清点结论与未决项](work/fe4e281a-de2c-40cd-af3f-d8e7bebc07f4-windows-nightly-review/record.md) |
 | 错误处理、限制依据和验证等级 | [质量](development/quality.md) |
 | 提交说明 | [提交规范](development/commits.md) |
 | 公开基线、旧仓库及提交体积 | [基线决定](adr/3137bda2-693e-43c4-9336-b0b0d529a990-public-development-baseline.md)、[检查工具](../tools/README.md) |
