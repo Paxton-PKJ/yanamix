@@ -341,13 +341,6 @@ internal class MediaCacheMembership(
         return DomainResult.Success(MembershipHydration(normalized, detailWrites))
     }
 
-    private fun MediaDetail.coversMembershipEpisodes(requiredIds: Set<MediaId>): Boolean =
-        type == MediaType.Series && episodes.map { it.id }.toSet().containsAll(requiredIds) &&
-            episodes.map { it.id }.distinct().size == episodes.size && seasons.all { season ->
-                season.episodeCount == null || season.seasonNumber == null ||
-                    episodes.count { it.seasonNumber == season.seasonNumber } == season.episodeCount
-            }
-
     private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure =
         DomainResult.Failure(
             DomainError.ResponseFailure(
@@ -592,6 +585,27 @@ internal class MediaCacheMembership(
         internal const val DEFAULT_SERIES_HYDRATION_CONCURRENCY: Int = 4
     }
 
+}
+
+internal fun MediaDetail.coversMembershipEpisodes(requiredIds: Set<MediaId>): Boolean {
+    if (type != MediaType.Series || episodes.size < requiredIds.size) return false
+    val needsSeasonCounts = seasons.any { it.episodeCount != null && it.seasonNumber != null }
+    val seenIds = HashSet<MediaId>(episodes.size)
+    val countsBySeasonNumber = if (needsSeasonCounts) HashMap<Int, Int>() else null
+    for (episode in episodes) {
+        if (!seenIds.add(episode.id)) return false
+        val seasonNumber = episode.seasonNumber
+        if (countsBySeasonNumber != null && seasonNumber != null) {
+            countsBySeasonNumber[seasonNumber] = (countsBySeasonNumber[seasonNumber] ?: 0) + 1
+        }
+    }
+    if (!seenIds.containsAll(requiredIds)) return false
+    if (countsBySeasonNumber == null) return true
+    return seasons.all { season ->
+        val expectedCount = season.episodeCount ?: return@all true
+        val seasonNumber = season.seasonNumber ?: return@all true
+        (countsBySeasonNumber[seasonNumber] ?: 0) == expectedCount
+    }
 }
 
 private fun Instant.toSyncWatermark(): MembershipSyncWatermark {

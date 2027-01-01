@@ -1,24 +1,32 @@
 package me.paxton.yanamix.window
 
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.WindowState
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.platform.win32.WinUser.MONITORINFO
 import java.awt.EventQueue
+import java.awt.Frame
+import java.awt.Rectangle
 import java.awt.Window
 
 /**
- * MediaMP Compose-canvas 路径的 Windows 无边框全屏控制器。
+ * MediaMP Compose-canvas 路径的桌面全屏控制器。
  *
- * 与 mpv 的 child Canvas reparent 全屏完全独立。本控制器只调整主 AWT 窗口的 Win32 style / rect，
- * 不使用 Compose Desktop 的独占式 [androidx.compose.ui.window.WindowPlacement.Fullscreen]：独占式全屏在
- * 失焦、多显示器点击与恢复 WindowPlacement 时会重建主 Skiko 窗口状态，正是 MediaMP 主画布路径的
- * 尺寸错乱和退出卡顿来源。退出时恢复进入前的完整 WINDOWPLACEMENT，因此 Maximized 不会退成 Floating。
+ * - Windows：调整主 AWT 窗口的 Win32 style / rect，不使用 Compose Desktop 的独占式
+ *   [WindowPlacement.Fullscreen]（避免失焦、多显示器点击与恢复 WindowPlacement 时重建主 Skiko
+ *   窗口状态）；退出时恢复进入前的完整 WINDOWPLACEMENT，因此 Maximized 不会退成 Floating。
+ * - Linux：通过 Compose [WindowState] / AWT 全屏宿主进入并恢复进入前的窗口位置、尺寸与最大化状态。
  */
 internal class WindowsComposeFullscreenController(
     private val host: ComposeFullscreenWindowHost,
 ) {
-    constructor(window: Window) : this(composeFullscreenWindowHost(window))
+    constructor(window: Window, windowState: WindowState? = null) : this(
+        composeFullscreenWindowHost(window = window, windowState = windowState),
+    )
 
     private var restoreState: ComposeFullscreenRestoreState? = null
 
@@ -43,16 +51,22 @@ internal class WindowsComposeFullscreenController(
     }
 }
 
-private fun composeFullscreenWindowHost(window: Window): ComposeFullscreenWindowHost =
-    if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
-        Win32ComposeFullscreenWindowHost(window)
-    } else {
-        UnsupportedComposeFullscreenWindowHost
+internal fun composeFullscreenWindowHost(
+    window: Window,
+    windowState: WindowState? = null,
+    osName: String = System.getProperty("os.name").orEmpty(),
+): ComposeFullscreenWindowHost {
+    val normalized = osName.lowercase()
+    return when {
+        "win" in normalized -> Win32ComposeFullscreenWindowHost(window)
+        "linux" in normalized -> LinuxComposeFullscreenWindowHost(window, windowState)
+        else -> UnsupportedComposeFullscreenWindowHost
     }
+}
 
 private object UnsupportedComposeFullscreenWindowHost : ComposeFullscreenWindowHost {
     override fun enterFullscreen(): ComposeFullscreenRestoreState =
-        error("MediaMP Compose-canvas fullscreen is only available on Windows.")
+        error("MediaMP Compose-canvas fullscreen is only available on Windows and Linux.")
 
     override fun restore(state: ComposeFullscreenRestoreState) = Unit
 }
@@ -63,10 +77,19 @@ internal interface ComposeFullscreenWindowHost {
     fun restore(state: ComposeFullscreenRestoreState)
 }
 
-/** 进入前的完整 Win32 placement + style；字段保持纯值，便于无原生窗口的 JVM 回归测试。 */
+/** 进入前的完整 placement + style；字段保持纯值，便于无原生窗口的 JVM 回归测试。 */
 internal data class ComposeFullscreenRestoreState(
     val style: Long,
     val placement: ComposeWindowPlacementSnapshot,
+    val linuxState: LinuxFullscreenRestoreSnapshot? = null,
+)
+
+internal data class LinuxFullscreenRestoreSnapshot(
+    val placement: WindowPlacement?,
+    val position: WindowPosition?,
+    val size: DpSize?,
+    val awtBounds: ComposeWindowRect,
+    val extendedState: Int,
 )
 
 internal data class ComposeWindowPlacementSnapshot(
@@ -80,6 +103,91 @@ internal data class ComposeWindowPlacementSnapshot(
 internal data class ComposeWindowPoint(val x: Int, val y: Int)
 
 internal data class ComposeWindowRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+internal class LinuxComposeFullscreenWindowHost(
+    private val window: Window,
+    private val windowState: WindowState? = null,
+) : ComposeFullscreenWindowHost {
+    override fun enterFullscreen(): ComposeFullscreenRestoreState {
+        val currentBounds = window.bounds
+        val awtRect = ComposeWindowRect(
+            left = currentBounds.x,
+            top = currentBounds.y,
+            right = currentBounds.x + currentBounds.width,
+            bottom = currentBounds.y + currentBounds.height,
+        )
+        val extendedState = (window as? Frame)?.extendedState ?: Frame.NORMAL
+        val snapshot = LinuxFullscreenRestoreSnapshot(
+            placement = windowState?.placement,
+            position = windowState?.position,
+            size = windowState?.size,
+            awtBounds = awtRect,
+            extendedState = extendedState,
+        )
+
+        if (windowState != null) {
+            windowState.placement = WindowPlacement.Fullscreen
+        } else {
+            val graphicsConfig = window.graphicsConfiguration
+            val device = graphicsConfig?.device
+            if (device != null && device.isFullScreenSupported) {
+                device.fullScreenWindow = window
+            } else if (graphicsConfig != null) {
+                val screenBounds = graphicsConfig.bounds
+                if (window is Frame) {
+                    window.extendedState = Frame.NORMAL
+                }
+                window.bounds = Rectangle(screenBounds)
+            }
+        }
+
+        return ComposeFullscreenRestoreState(
+            style = 0L,
+            placement = ComposeWindowPlacementSnapshot(
+                flags = 0,
+                showCommand = extendedState,
+                minimumPosition = ComposeWindowPoint(0, 0),
+                maximumPosition = ComposeWindowPoint(0, 0),
+                normalBounds = awtRect,
+            ),
+            linuxState = snapshot,
+        )
+    }
+
+    override fun restore(state: ComposeFullscreenRestoreState) {
+        val linux = state.linuxState
+        if (windowState != null && linux?.placement != null) {
+            val targetPlacement = if (linux.placement == WindowPlacement.Fullscreen) {
+                WindowPlacement.Floating
+            } else {
+                linux.placement
+            }
+            windowState.placement = targetPlacement
+            if (targetPlacement == WindowPlacement.Floating) {
+                linux.position?.let { windowState.position = it }
+                linux.size?.let { windowState.size = it }
+                val rect = linux.awtBounds
+                if (rect.right > rect.left && rect.bottom > rect.top) {
+                    window.setBounds(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+                }
+            }
+            return
+        }
+
+        val device = window.graphicsConfiguration?.device
+        if (device != null && device.fullScreenWindow === window) {
+            device.fullScreenWindow = null
+        }
+        val rect = linux?.awtBounds ?: state.placement.normalBounds
+        if (window is Frame) {
+            window.extendedState = linux?.extendedState ?: Frame.NORMAL
+        }
+        val isMaximized = ((linux?.extendedState ?: Frame.NORMAL) and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH
+        if (!isMaximized && rect.right > rect.left && rect.bottom > rect.top) {
+            window.setBounds(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+        }
+    }
+}
 
 private class Win32ComposeFullscreenWindowHost(window: Window) : ComposeFullscreenWindowHost {
     private val user32 = ExtendedUser32.INSTANCE

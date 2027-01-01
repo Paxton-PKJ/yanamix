@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import kotlin.time.Duration
 
@@ -51,7 +53,15 @@ fun LoadingState(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .then(
+                            if (message == null) {
+                                Modifier.statusLiveRegion(StatusLiveRegionRole.Progress)
+                            } else {
+                                Modifier
+                            },
+                        ),
                     color = MaterialTheme.colorScheme.primary,
                 )
                 if (message != null) {
@@ -60,6 +70,7 @@ fun LoadingState(
                         text = message,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Progress),
                     )
                 }
             }

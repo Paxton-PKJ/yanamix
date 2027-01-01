@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
@@ -71,6 +72,10 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
+import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -138,7 +143,7 @@ fun SearchRoute(
 }
 
 @Composable
-private fun SearchScreen(
+internal fun SearchScreen(
     state: SearchUiState,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
@@ -303,6 +308,7 @@ private fun SearchIdle(
                         text = strings.idle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                     )
                 }
             } else {
@@ -517,6 +523,7 @@ private fun SearchEmpty(query: String, strings: SearchStrings) {
             text = strings.empty(query),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
         )
     }
 }
@@ -554,6 +561,7 @@ private fun SearchResults(
                     text = strings.filteredEmpty,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                 )
             }
         } else {
@@ -623,6 +631,8 @@ private fun SearchResults(
     }
 }
 
+internal const val SearchResultCountLiveRegionTag = "search-result-count-live-region"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchResultToolbar(
@@ -632,17 +642,25 @@ private fun SearchResultToolbar(
     onSortClick: () -> Unit,
     onDisplayClick: () -> Unit,
 ) {
+    val resultCountText = strings.resultCount(resultCount)
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = strings.resultCount(resultCount),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
+        Box(modifier = Modifier.weight(1f)) {
+            Text(
+                text = resultCountText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            DebouncedStatusRegion(
+                message = resultCountText,
+                role = StatusLiveRegionRole.Status,
+                debounceMillis = DefaultStatusDebounceMillis,
+                modifier = Modifier.testTag(SearchResultCountLiveRegionTag),
+            )
+        }
         YanamixIconButton(onClick = onFilterClick, contentDescription = strings.filter) {
             Icon(Icons.Filled.FilterList, contentDescription = null)
         }

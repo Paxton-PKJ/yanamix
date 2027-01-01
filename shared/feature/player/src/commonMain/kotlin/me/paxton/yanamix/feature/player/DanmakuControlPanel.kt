@@ -86,6 +86,8 @@ import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
@@ -177,7 +179,9 @@ internal fun DanmakuControlPanel(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusLiveRegion(StatusLiveRegionRole.Status),
                 )
                 YanamixTextButton(
                     text = appStringResource(AppStrings.danmaku_reload),
@@ -1113,6 +1117,7 @@ internal fun ManualSelectionSection(
                 text = appStringResource(AppStrings.player_danmaku_loading),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Progress),
             )
         }
     }
@@ -1202,7 +1207,9 @@ private fun ManualSelectionHint(text: String, isError: Boolean) {
         text = text,
         style = MaterialTheme.typography.bodySmall,
         color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 8.dp),
+        modifier = Modifier
+            .padding(vertical = 8.dp)
+            .statusLiveRegion(StatusLiveRegionRole.Status),
     )
 }
 
@@ -1230,6 +1237,7 @@ private fun ManualSelectionEmptyState(loading: Boolean) {
                     text = appStringResource(AppStrings.player_danmaku_searching),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Progress),
                 )
             } else {
                 Icon(
@@ -1406,12 +1414,14 @@ private fun AddFilterDialog(
                             text = appStringResource(AppStrings.player_danmaku_filter_regex_invalid),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                         )
                     } else if (duplicate) {
                         Text(
                             text = appStringResource(AppStrings.player_danmaku_filter_duplicate),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                         )
                     }
                     Row(

@@ -39,6 +39,8 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
 import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -168,12 +170,13 @@ fun DanmakuSettingsScreen(
         )
     }
 
+    val isTv = LocalUiFormFactor.current == UiFormFactor.Tv
     if (showFontManager) {
         DanmakuFontManagerPanel(
             fonts = state.fonts,
             selectedFontId = state.fontId,
             fontError = state.fontError,
-            onAdd = pickFont,
+            onAdd = if (isTv) null else pickFont,
             onSelect = onSelectFont,
             onDelete = onDeleteFont,
             onDismissFontError = onDismissFontError,
@@ -361,7 +364,7 @@ private fun DanmakuFontManagerPanel(
     fonts: List<DanmakuFontEntry>,
     selectedFontId: String?,
     fontError: UiText?,
-    onAdd: () -> Unit,
+    onAdd: (() -> Unit)?,
     onSelect: (String?) -> Unit,
     onDelete: (String) -> Unit,
     onDismissFontError: () -> Unit,
