@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import kotlin.time.Duration
+
 /**
  * overlay 层的交互 / 显示配置投影。
  *
@@ -15,6 +17,7 @@ package me.paxton.yanamix.videoplayer.ui
  *   只控制缩略图；**悬停时间提示恒显示**，与该开关无关。
  * - 长按加速（触摸独占）：[longPressSpeedEnabled] 总开关、[longPressSpeedMultiplier] 倍率、
  *   [longPressSlideAdjustEnabled] 长按滑动调速。
+ * - 控件自动隐藏：[autoHideTimeout] 播放时无操作后的自动隐藏时长；`null` 表示关闭自动隐藏。
  *
  * 默认值与 PlayerInteractionConfig 一致：未接线（宿主未下发配置）时 overlay 行为与历史保持不变。
  */
@@ -30,4 +33,5 @@ data class PlayerOverlayInteractionOptions(
     val longPressSpeedEnabled: Boolean = true,
     val longPressSpeedMultiplier: Float = 2.0f,
     val longPressSlideAdjustEnabled: Boolean = false,
+    val autoHideTimeout: Duration? = OverlayAutoHideDelay,
 )

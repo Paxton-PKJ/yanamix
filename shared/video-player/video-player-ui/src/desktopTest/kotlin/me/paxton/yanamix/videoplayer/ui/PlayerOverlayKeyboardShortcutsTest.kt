@@ -473,7 +473,11 @@ class PlayerOverlayKeyboardShortcutsTest {
         onNodeWithContentDescription("暂停").assertExists()
         assertEquals(0, playPauseCount)
 
-        // Let controls auto-hide again, then press MediaPlayPause once: unconsumed by window registry, wakes overlay and triggers once.
+        // Keyboard wake focused Play/Pause (pausing auto-hide per #133). Return focus to root so auto-hide resumes,
+        // then press MediaPlayPause once: unconsumed by window registry, wakes overlay and triggers once.
+        onNodeWithTag(PlayerOverlayRootTestTag).requestFocus()
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
         mainClock.advanceTimeBy((OverlayAutoHideDelay + OverlayFadeDuration + 1.seconds).inWholeMilliseconds)
         waitForIdle()
         onNodeWithContentDescription("暂停").assertDoesNotExist()
