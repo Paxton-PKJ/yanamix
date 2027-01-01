@@ -31,6 +31,16 @@ package me.paxton.yanamix.data.player
  * （移动端主流播放器常见默认）；长按滑动调速默认关（进阶功能，避免误触改速）；
  * 进度条悬停缩略图默认开（拖动定位的主流预期；服务端未生成时天然无图，不产生多余请求）。
  */
+/**
+ * 播放时控件自动隐藏等待时长档位（WCAG 2.2 SC 2.2.1）：支持关闭或延长至默认值的 10 倍。
+ */
+enum class PlayerAutoHideTimeout(val durationMillis: Long?) {
+    Off(null),
+    Seconds3(3_000L),
+    Seconds10(10_000L),
+    Seconds30(30_000L),
+}
+
 data class PlayerInteractionConfig(
     val brightnessGestureEnabled: Boolean = true,
     val volumeGestureEnabled: Boolean = true,
@@ -43,4 +53,5 @@ data class PlayerInteractionConfig(
     val longPressSpeedEnabled: Boolean = true,
     val longPressSpeedMultiplier: Float = 2.0f,
     val longPressSlideAdjustEnabled: Boolean = false,
+    val autoHideTimeout: PlayerAutoHideTimeout = PlayerAutoHideTimeout.Seconds3,
 )
