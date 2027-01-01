@@ -56,6 +56,7 @@ import me.paxton.yanamix.diagnostics.StallTraceKind
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.player.settingsDrivenMediaPlayerModule
 import me.paxton.yanamix.ui.adaptive.InputMode
@@ -195,7 +196,7 @@ private fun launchDesktopApp(
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
     val processScope = createDesktopProcessScope(logger = desktopLogger)
-    val mpvLogStore = MpvLogStore(scope = processScope)
+    val mpvLogStore = MpvLogStore(scope = processScope, redactor = LogRedactor::redact)
     val container = try {
         createYanamixApplication(
             platformModule = desktopPlatformModule(),

@@ -10,6 +10,7 @@ import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
@@ -124,6 +125,7 @@ internal fun settingsDrivenMediaPlayerModule(
                     logSink = sink,
                     initialVolumeState = volume,
                     diagnosticLogger = diagnosticLogger,
+                    logRedactor = LogRedactor::redact,
                 )
             }
         SettingsDrivenMediaPlayerFactory(

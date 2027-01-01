@@ -1,6 +1,6 @@
 # Windows 便携版数据、凭据和播放临时文件
 
-<!-- agent-docs {"kind":"decision","status":"accepted","id":"429a9415-cd95-4031-8493-b58cb5da51f0","scope":["release/portable","platform/windows","playback/cache"],"sources":["shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/desktop/DesktopPlatformModule.kt","app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt","shared/data-api/src/commonMain/kotlin/me/paxton/yanamix/data/player/PlayerCacheSettingsRepository.kt","shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/mpv/DiskCacheCutoff.kt","tools/ci/package_artifacts.py"]} -->
+<!-- agent-docs {"kind":"decision","status":"accepted","id":"429a9415-cd95-4031-8493-b58cb5da51f0","scope":["release/portable","platform/windows","playback/cache"],"sources":["shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/desktop/DesktopPlatformModule.kt","app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt","shared/data-playback-api/src/commonMain/kotlin/me/paxton/yanamix/data/player/PlayerCacheSettingsRepository.kt","shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/mpv/DiskCacheCutoff.kt","tools/ci/package_artifacts.py"]} -->
 
 2026-12-31，维护者同意 Windows 便携版的数据与凭据隔离方案，并明确当前只需要运行时视频缓存，磁盘模式使用系统临时目录。[便携身份实现](../../shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/desktop/DesktopPortableProfile.kt)和[离线维护入口](../../app/desktop/src/main/kotlin/me/paxton/yanamix/PortableStartup.kt)已在实施分支完成，现状及待验项见[专项记录](../work/f9855e1d-c284-4e50-8671-cc56715ce157-build-release-automation/record.md)。
 
@@ -25,4 +25,4 @@
 
 [桌面入口](../../app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt)已将 `java.io.tmpdir` 下的 `yanamix-player-cache` 传给播放器，Windows 上通常为 `%TEMP%\yanamix-player-cache`。便携版不将它重定向至便携盘，不增加视频缓存路径设置，不建设长期离线视频库。
 
-[桌面配置](../../shared/data-api/src/commonMain/kotlin/me/paxton/yanamix/data/player/PlayerCacheSettingsRepository.kt)默认用内存。用户选择临时文件后，按单次播放计量，原有档位为 1、2、4、8 GiB，默认档位 4 GiB。媒体关闭时由 mpv 管理临时文件回收。播放期间文件可能持续增长，达到所选档位或测得所在卷可用空间不超过 5 GiB 时，[既有保护](../../shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/mpv/DiskCacheCutoff.kt)请求停止新增落盘。采样和后端执行存在延迟或失败可能，不能将阈值当作绝对容量保证。无需由应用扫描并删除其他播放会话的文件。
+[桌面配置](../../shared/data-playback-api/src/commonMain/kotlin/me/paxton/yanamix/data/player/PlayerCacheSettingsRepository.kt)默认用内存。用户选择临时文件后，按单次播放计量，原有档位为 1、2、4、8 GiB，默认档位 4 GiB。媒体关闭时由 mpv 管理临时文件回收。播放期间文件可能持续增长，达到所选档位或测得所在卷可用空间不超过 5 GiB 时，[既有保护](../../shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/mpv/DiskCacheCutoff.kt)请求停止新增落盘。采样和后端执行存在延迟或失败可能，不能将阈值当作绝对容量保证。无需由应用扫描并删除其他播放会话的文件。

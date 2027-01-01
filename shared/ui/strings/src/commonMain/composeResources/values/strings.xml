@@ -886,6 +886,7 @@
     <string name="settings_cache_clearable">Clearable: %1$s</string>
     <string name="settings_cache_cleared_by_action">Cleared by this action: %1$s</string>
     <string name="settings_cache_excluded_note">Player temporary cache and server card cache are not cleared by this action yet</string>
+    <string name="settings_cache_measure_failed">Failed to measure cache size: %1$s</string>
     <string name="settings_cache_user_content">User content: %1$s</string>
     <string name="settings_cache_user_content_note">User content is not deleted when clearing cache</string>
     <string name="settings_clear_cache_confirm">Clear cache</string>

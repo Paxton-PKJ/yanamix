@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.cache
 import app.cash.sqldelight.Query
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.decodePendingProgressPayload
 import me.paxton.yanamix.data.sync.decodePendingStopPayload
@@ -147,7 +148,7 @@ private fun applyPendingOverlay(
     val watchedId = watchedOp?.id
     val progressOp = pending.progressOp
     val progress = if (progressOp != null && (watchedId == null || progressOp.id > watchedId)) {
-        decodeEffectivePlaybackOverlay(progressOp.op_kind, progressOp.payload)
+        decodeEffectivePlaybackOverlayOrNull(progressOp.op_kind, progressOp.payload)
     } else {
         null
     }
@@ -175,31 +176,76 @@ private fun applyPendingOverlay(
     )
 }
 
-private fun decodeEffectivePlaybackOverlay(
+internal fun decodeEffectivePlaybackOverlayOrNull(
     progressKind: String?,
-    rawPayload: String,
-): EffectivePlaybackOverlay = when (progressKind) {
-    PendingOperationKind.ReportStop.name -> {
-        val stop = decodePendingStopPayload(rawPayload)
-        require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
-            "ReportStop payload must contain at least one playback value."
+    rawPayload: String?,
+): EffectivePlaybackOverlay? = decodePlaybackOverlayOrNull(
+    progressKind = progressKind,
+    rawPayload = rawPayload,
+    requirePlaybackValue = true,
+)
+
+internal fun decodeResumePlaybackOverlayOrNull(
+    progressKind: String?,
+    rawPayload: String?,
+): EffectivePlaybackOverlay? = decodePlaybackOverlayOrNull(
+    progressKind = progressKind,
+    rawPayload = rawPayload,
+    requirePlaybackValue = false,
+)
+
+private fun decodePlaybackOverlayOrNull(
+    progressKind: String?,
+    rawPayload: String?,
+    requirePlaybackValue: Boolean,
+): EffectivePlaybackOverlay? {
+    if (rawPayload == null) return null
+    return when (progressKind) {
+        PendingOperationKind.ReportStop.name -> {
+            val stop = try {
+                decodePendingStopPayload(rawPayload)
+            } catch (_: SerializationException) {
+                return null
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (stop.positionMs == null && stop.durationMs == null && stop.lastPlayedEpochMs == null) {
+                if (requirePlaybackValue) {
+                    throw IllegalArgumentException(
+                        "ReportStop payload must contain at least one playback value.",
+                    )
+                }
+                return null
+            }
+            EffectivePlaybackOverlay(
+                positionMs = stop.positionMs,
+                durationMs = stop.durationMs,
+                lastPlayedEpochMs = stop.lastPlayedEpochMs,
+            )
         }
-        EffectivePlaybackOverlay(
-            positionMs = stop.positionMs,
-            durationMs = stop.durationMs,
-            lastPlayedEpochMs = stop.lastPlayedEpochMs,
-        )
-    }
-    else -> {
-        val prog = decodePendingProgressPayload(rawPayload)
-        require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
-            "SetProgress payload must contain at least one playback value."
+        PendingOperationKind.SetProgress.name -> {
+            val prog = try {
+                decodePendingProgressPayload(rawPayload)
+            } catch (_: SerializationException) {
+                return null
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (prog.positionMs == null && prog.durationMs == null && prog.lastPlayedEpochMs == null) {
+                if (requirePlaybackValue) {
+                    throw IllegalArgumentException(
+                        "SetProgress payload must contain at least one playback value.",
+                    )
+                }
+                return null
+            }
+            EffectivePlaybackOverlay(
+                positionMs = prog.positionMs,
+                durationMs = prog.durationMs,
+                lastPlayedEpochMs = prog.lastPlayedEpochMs,
+            )
         }
-        EffectivePlaybackOverlay(
-            positionMs = prog.positionMs,
-            durationMs = prog.durationMs,
-            lastPlayedEpochMs = prog.lastPlayedEpochMs,
-        )
+        else -> null
     }
 }
 
@@ -269,11 +315,10 @@ private fun decodePlaybackOverlay(
     if (progressId == null || (watchedId != null && progressId <= watchedId)) {
         return null
     }
-    val rawPayload = requireNotNull(progressPayload) { "Playback progress/stop payload is missing." }
-    return decodeEffectivePlaybackOverlay(progressKind, rawPayload)
+    return decodeEffectivePlaybackOverlayOrNull(progressKind, progressPayload)
 }
 
-private data class EffectivePlaybackOverlay(
+internal data class EffectivePlaybackOverlay(
     val positionMs: Long?,
     val durationMs: Long?,
     val lastPlayedEpochMs: Long?,
