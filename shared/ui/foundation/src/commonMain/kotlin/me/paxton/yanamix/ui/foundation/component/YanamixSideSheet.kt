@@ -3,7 +3,6 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -99,7 +98,7 @@ fun YanamixSideSheet(
             Column(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .statusBarsPadding(),
+                    .yanamixSafeDrawingPadding(),
                 content = content,
             )
         }

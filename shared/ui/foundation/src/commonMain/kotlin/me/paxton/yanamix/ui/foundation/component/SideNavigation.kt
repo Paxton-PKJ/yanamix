@@ -20,9 +20,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 internal val SideNavigationExpandedWidth = 220.dp
 internal val SideNavigationExpandedMaxWidth = 280.dp
@@ -147,7 +148,7 @@ internal fun SideNavigation(
     onBackgroundTap: () -> Unit = {},
     onItemSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
-    applyStatusBarPadding: Boolean = false,
+    applySafeDrawingPadding: Boolean = false,
     animateWidth: Boolean = false,
     contentOverlap: Dp = 0.dp,
     maxExpandedWidth: Dp = SideNavigationExpandedMaxWidth,
@@ -287,7 +288,7 @@ internal fun SideNavigation(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .then(if (applySafeDrawingPadding) Modifier.yanamixSafeDrawingPadding() else Modifier)
                 .padding(vertical = animatedColumnVerticalPadding.value),
         ) {
             if (backLabel != null && onBack != null) {
@@ -520,7 +521,7 @@ internal fun SideNavigationActionSurface(
         modifier = modifier
             .padding(horizontal = spacingS)
             .fillMaxWidth()
-            .height(itemHeight)
+            .heightIn(min = itemHeight)
             .semantics {
                 this.contentDescription = contentDescription
             },
@@ -533,13 +534,17 @@ internal fun SideNavigationActionSurface(
         },
     ) {
         Box(
-            modifier = Modifier.fillMaxSize().then(selectedContainerBackground),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = itemHeight)
+                .then(selectedContainerBackground),
+            contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
+                    .align(Alignment.CenterStart)
                     .offset(x = iconCenter - SideNavigationIconBoxSize / 2f)
-                    .width(SideNavigationIconBoxSize)
-                    .fillMaxHeight(),
+                    .width(SideNavigationIconBoxSize),
                 contentAlignment = Alignment.Center,
             ) {
                 icon()
@@ -549,8 +554,7 @@ internal fun SideNavigationActionSurface(
                     modifier = Modifier
                         .offset(x = labelStart)
                         .width(labelWidth)
-                        .fillMaxHeight()
-                        .clipToBounds()
+                        .padding(vertical = spacingXS)
                         .alpha(labelAlpha),
                     contentAlignment = Alignment.CenterStart,
                 ) {

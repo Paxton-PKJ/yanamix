@@ -2,15 +2,17 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.Color
 import me.paxton.yanamix.appshell.theme.rememberResolvedColorScheme
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.foundation.theme.resolveIsDarkTheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import org.koin.compose.koinInject
 
@@ -21,12 +23,18 @@ internal data class AppGlobalTheme(
     val amoledBlack: Boolean,
     val systemAccentArgb: Long?,
     val colorScheme: ColorScheme,
-)
+) {
+    val isDark: Boolean
+        get() = resolveIsDarkTheme(mode = themeMode, systemInDark = systemInDark)
+}
 
 // 全局主题解析：收集 SettingsRepository 主题偏好流与 SystemAppearanceProvider 系统深浅 / 强调色，
 // 经 resolveColorScheme 纯函数派生全局 ColorScheme 传入薄壳 YanamixTheme。见 ADR-0031 §2.4。
 @Composable
-internal fun ResolvedYanamixTheme(content: @Composable (AppGlobalTheme) -> Unit) {
+internal fun ResolvedYanamixTheme(
+    onDarkThemeChanged: (Boolean) -> Unit = {},
+    content: @Composable (AppGlobalTheme) -> Unit,
+) {
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
     val appearance = platformServices.systemAppearanceProvider
@@ -53,5 +61,9 @@ internal fun ResolvedYanamixTheme(content: @Composable (AppGlobalTheme) -> Unit)
     )
 
     val globalTheme = AppGlobalTheme(themeMode, systemInDark, seed, amoledBlack, systemAccentArgb, colorScheme)
+    val latestOnDarkThemeChanged = rememberUpdatedState(onDarkThemeChanged)
+    LaunchedEffect(globalTheme.isDark) {
+        latestOnDarkThemeChanged.value(globalTheme.isDark)
+    }
     YanamixTheme(colorScheme = colorScheme) { content(globalTheme) }
 }

@@ -3488,9 +3488,10 @@ class CachingMediaRepositoryTest {
         assertTrue("CacheMetadata" in snapshotSql)
         assertTrue("CachedQueryResult" in snapshotSql)
         assertTrue("CachedMediaItem" in snapshotSql)
-        assertTrue("CachedMediaUserState" in snapshotSql)
-        assertTrue("CachedMediaImage" in snapshotSql)
-        assertTrue(selects.any { "PendingOperation" in it.sql && "LEFT JOIN" in it.sql })
+        assertFalse("CachedMediaUserState" in snapshotSql)
+        assertFalse("CachedMediaImage" in snapshotSql)
+        assertTrue(selects.any { "CachedMediaImage" in it.sql })
+        assertTrue(selects.any { "CachedMediaUserState" in it.sql && "PendingOperation" in it.sql && "LEFT JOIN" in it.sql })
         assertEquals(1, selects.count { "CacheMetadata" in it.sql })
         assertFalse(selects.any { "SELECT * FROM CachedMediaItem WHERE" in it.sql })
     }
@@ -6407,6 +6408,362 @@ class CachingMediaRepositoryTest {
             MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
         ))
         assertEquals(listOf("episode-2"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryAdvancesAcrossSeasonRollover() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-rollover"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-rollover", "Rollover Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Rollover Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s1-e12"),
+                        title = "S1E12",
+                        seasonNumber = 1,
+                        episodeNumber = 12,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e12"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1"),
+                        title = "S2E1",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e2"),
+                        title = "S2E2",
+                        seasonNumber = 2,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s2-e1"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryPrefersLaterSeasonOverHigherEarlierSeasonEpisode() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-later-season"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-later-season", "Later Season Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Later Season Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s1-e10"),
+                        title = "S1E10",
+                        seasonNumber = 1,
+                        episodeNumber = 10,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e10"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e11"),
+                        title = "S1E11",
+                        seasonNumber = 1,
+                        episodeNumber = 11,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1"),
+                        title = "S2E1",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s2-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e2"),
+                        title = "S2E2",
+                        seasonNumber = 2,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s2-e2"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryExcludesSeasonZeroWatchedAndUnwatchedSpecials() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-specials"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-specials", "Specials Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Specials Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s0-e50"),
+                        title = "OVA 50",
+                        seasonNumber = 0,
+                        episodeNumber = 50,
+                        watchedState = WatchedState(serverId, userId, MediaId("s0-e50"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s0-e2"),
+                        title = "OVA 2",
+                        seasonNumber = 0,
+                        episodeNumber = 2,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e3"),
+                        title = "S1E3",
+                        seasonNumber = 1,
+                        episodeNumber = 3,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s1-e3"), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryKeepsInProgressSeasonZeroSpecialViaResumeActivity() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-inprogress-special"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-inprogress-special", "InProgress Special Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "InProgress Special Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s0-e1"),
+                        title = "OVA 1",
+                        seasonNumber = 0,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(
+                            serverId = serverId,
+                            userId = userId,
+                            mediaId = MediaId("s0-e1"),
+                            status = WatchStatus.InProgress,
+                            position = PlaybackPosition(120.seconds, 1800.seconds),
+                        ),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e2"),
+                        title = "S1E2",
+                        seasonNumber = 1,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(setOf("s0-e1", "s1-e2"), history.map { it.ref.mediaId.value }.toSet())
+    }
+
+    @Test
+    fun derivedWatchHistoryEmitsNoNextEpisodeForCompletedSeriesEvenWithUnwatchedSpecial() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-completed"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-completed", "Completed Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = seriesRef,
+                title = "Completed Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s0-e1"),
+                        title = "OVA 1",
+                        seasonNumber = 0,
+                        episodeNumber = 1,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s1-e2"),
+                        title = "S1E2",
+                        seasonNumber = 1,
+                        episodeNumber = 2,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e2"), WatchStatus.Watched),
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(emptyList(), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryIgnoresNullSeriesRefMoviesWhenSelectingNextEpisodes() = runTest {
+        val watchedMovie = mediaItem("movie-1", "Movie 1").copy(
+            type = MediaType.Movie,
+            seriesRef = null,
+            episodeNumber = 1,
+            watchedState = WatchedState(serverId, userId, MediaId("movie-1"), WatchStatus.Watched),
+        )
+        val unwatchedMovie = mediaItem("movie-2", "Movie 2").copy(
+            type = MediaType.Movie,
+            seriesRef = null,
+            episodeNumber = 2,
+            watchedState = WatchedState(serverId, userId, MediaId("movie-2"), WatchStatus.Unwatched),
+        )
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(watchedMovie, unwatchedMovie),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(emptyList(), history.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun derivedWatchHistoryBreaksNextEpisodeTiesByMediaIdAndSupportsNullSeasonFallback() = runTest {
+        val tieSeriesRef = MediaRef(serverId, MediaId("series-tie"))
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-tie", "Tie Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = tieSeriesRef,
+                title = "Tie Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("s1-e1"),
+                        title = "S1E1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("s1-e1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1-b"),
+                        title = "S2E1 B",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("s2-e1-a"),
+                        title = "S2E1 A",
+                        seasonNumber = 2,
+                        episodeNumber = 1,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(tieSeriesRef))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val tieHistory = assertSuccess(fixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("s2-e1-a"), tieHistory.map { it.ref.mediaId.value })
+
+        val nullSeasonRef = MediaRef(serverId, MediaId("series-null-season"))
+        val nullSeasonDatasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("series-null-season", "Null Season Series").copy(type = MediaType.Series, isFavorite = false)),
+            detailResult = fullDetail().copy(
+                ref = nullSeasonRef,
+                title = "Null Season Series",
+                watchedState = null,
+                isFavorite = false,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = MediaId("ep-1"),
+                        title = "Episode 1",
+                        seasonNumber = null,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userId, MediaId("ep-1"), WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(
+                        id = MediaId("ep-2"),
+                        title = "Episode 2",
+                        seasonNumber = null,
+                        episodeNumber = 2,
+                    ),
+                ),
+            ),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val nullSeasonFixture = fixture(datasource = nullSeasonDatasource, withSession = true)
+        assertSuccess(nullSeasonFixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(nullSeasonFixture.repository.details(nullSeasonRef))
+        assertSuccess(nullSeasonFixture.repository.synchronizeLibraryMembership(serverId))
+
+        val nullSeasonHistory = assertSuccess(nullSeasonFixture.repository.watchHistoryOnce(
+            MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode), cachePolicy = CachePolicy.CacheOnly),
+        ))
+        assertEquals(listOf("ep-2"), nullSeasonHistory.map { it.ref.mediaId.value })
     }
 
     @Test
