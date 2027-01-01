@@ -33,6 +33,20 @@ internal data class LibraryWarmLedger(
         copy(failedRequestKeys = failedRequestKeys + requestKey)
     }
 
+    fun markBatch(
+        succeededRequestKeys: Set<String> = emptySet(),
+        failedRequestKeys: Set<String> = emptySet(),
+    ): LibraryWarmLedger {
+        if (succeededRequestKeys.isEmpty() && failedRequestKeys.isEmpty()) return this
+        val nextSucceeded = this.successfulRequestKeys + succeededRequestKeys
+        val nextFailed = (this.failedRequestKeys - succeededRequestKeys) + (failedRequestKeys - nextSucceeded)
+        if (nextSucceeded == this.successfulRequestKeys && nextFailed == this.failedRequestKeys) return this
+        return copy(
+            successfulRequestKeys = nextSucceeded,
+            failedRequestKeys = nextFailed,
+        )
+    }
+
     fun reconcile(
         currentRequestKeys: Set<String>,
         reopenFailures: Boolean,

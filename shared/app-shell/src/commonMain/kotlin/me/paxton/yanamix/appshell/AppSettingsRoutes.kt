@@ -30,7 +30,16 @@ import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
+import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import androidx.compose.runtime.MutableState
+
+internal fun isDesktopMediampBackendAvailable(capabilities: PlayerCapabilities): Boolean =
+    capabilities.supportsSurfaceBinding &&
+        (
+            capabilities.surfaceCapabilities.supportedHosts.isEmpty() ||
+                PlayerSurfaceHost.DesktopComposeCanvas in capabilities.surfaceCapabilities.supportedHosts
+            )
 
 @Composable
 internal fun SettingsEntryContent(
@@ -40,6 +49,7 @@ internal fun SettingsEntryContent(
     padding: PaddingValues,
     settingsHolder: SettingsStateHolder,
     uiFormFactor: UiFormFactor,
+    desktopMediampAvailable: Boolean = uiFormFactor == UiFormFactor.Desktop,
 ) {
     var logViewerDetached by logViewerDetachedState
     var logViewerFocusRequest by logViewerFocusRequestState
@@ -52,9 +62,9 @@ internal fun SettingsEntryContent(
             onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
             onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
             onNavigateToMediaLibrary = { nav.navigateTo(AppRoute.MediaLibrarySettings) },
-            // 缓冲、增强与 mpv 参数仅由桌面 MediaMP 消费；Android/TV 使用 ExoPlayer。
+            // 缓冲、增强与 mpv 参数仅在桌面 MediaMP 后端实际可用时展示（如 Linux 缺少系统 libmpv 时隐藏）。
             onNavigateToPlayerSettings = { nav.navigateTo(AppRoute.PlayerSettings) }
-                .takeIf { uiFormFactor == UiFormFactor.Desktop },
+                .takeIf { uiFormFactor == UiFormFactor.Desktop && desktopMediampAvailable },
             onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
             // 日志已弹出为独立窗口时不再开页面，改为把那个窗口提到前台（ADR-0049）。
             // 用户「没有把日志窗口收回」时的期望是回到它，而不是在主窗口再开一个副本。

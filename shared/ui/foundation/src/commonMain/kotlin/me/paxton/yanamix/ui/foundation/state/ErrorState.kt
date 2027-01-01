@@ -13,8 +13,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainErrorCode
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainErrorCode
@@ -115,12 +118,14 @@ fun ErrorState(
                 text = "!",
                 style = MaterialTheme.typography.displayLarge,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.clearAndSetSemantics {},
             )
             Spacer(modifier = Modifier.height(spacingS))
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
             )
             val secondary = if (secondaryActionText != null && onSecondaryAction != null) {
                 secondaryActionText to onSecondaryAction

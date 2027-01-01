@@ -9,6 +9,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +55,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -76,7 +81,11 @@ import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.moved
+import me.paxton.yanamix.ui.foundation.component.reorderableAccessibilityActions
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
@@ -325,6 +334,9 @@ private data class ServerTagEditorStrings(
     val duplicateTag: (String) -> String,
     val close: String,
     val removeTag: (String) -> String,
+    val moveLeft: String,
+    val moveRight: String,
+    val remove: String,
 )
 
 internal const val ServerTagEditorDialogTestTag = "server-tag-editor-dialog"
@@ -340,6 +352,9 @@ private fun serverTagEditorStrings(): ServerTagEditorStrings {
         duplicateTag = { duplicateTagTemplate.replace("__TAG__", it) },
         close = appStringResource(AppStrings.common_close),
         removeTag = { removeTagTemplate.replace("__TAG__", it) },
+        moveLeft = appStringResource(AppStrings.common_move_left),
+        moveRight = appStringResource(AppStrings.common_move_right),
+        remove = appStringResource(AppStrings.common_remove),
     )
 }
 
@@ -497,6 +512,9 @@ internal fun ServerTagEditorPanel(
                 duplicateIndex = duplicateIndex,
                 duplicatePulse = duplicatePulse.value,
                 removeContentDescription = strings.removeTag,
+                moveLeftLabel = strings.moveLeft,
+                moveRightLabel = strings.moveRight,
+                removeLabel = strings.remove,
                 onRemove = { index ->
                     duplicateIndex = null
                     duplicateTag = null
@@ -513,45 +531,115 @@ private fun ServerTagEditorUserChip(
     tag: String,
     pulse: Float,
     enabled: Boolean,
+    menuExpanded: Boolean,
+    onMenuExpandedChange: (Boolean) -> Unit,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    moveLeftLabel: String,
+    moveRightLabel: String,
+    removeLabel: String,
     removeContentDescription: String,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = Color.Transparent,
-        border = BorderStroke(
-            width = (1f + pulse * 2f).dp,
-            color = if (pulse > 0f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        shape = RoundedCornerShape(999.dp),
-        modifier = modifier,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = tag,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(
-                        start = TagEditorHorizontalPadding,
-                        top = TagEditorVerticalPadding,
-                        bottom = TagEditorVerticalPadding,
-                    ),
-            )
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-                YanamixIconButton(
-                    onClick = onRemove,
-                    enabled = enabled,
-                    contentDescription = removeContentDescription,
-                    modifier = Modifier.size(TagEditorRemoveButtonSize),
+    val border = BorderStroke(
+        width = (1f + pulse * 2f).dp,
+        color = if (pulse > 0f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
+    )
+    Box(modifier = modifier) {
+        Surface(
+            color = Color.Transparent,
+            border = border,
+            shape = RoundedCornerShape(999.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp))
+                        .clickable(enabled = enabled) { onMenuExpandedChange(true) }
+                        .reorderableAccessibilityActions(
+                            canMoveBackward = enabled && canMoveLeft,
+                            canMoveForward = enabled && canMoveRight,
+                            moveBackwardLabel = moveLeftLabel,
+                            moveForwardLabel = moveRightLabel,
+                            onMoveBackward = onMoveLeft,
+                            onMoveForward = onMoveRight,
+                        )
+                        .padding(
+                            start = TagEditorHorizontalPadding,
+                            top = TagEditorVerticalPadding,
+                            bottom = TagEditorVerticalPadding,
+                        ),
                 ) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(TagEditorRemoveIconSize),
+                    Text(
+                        text = tag,
+                        style = MaterialTheme.typography.labelMedium,
                     )
                 }
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                    YanamixIconButton(
+                        onClick = onRemove,
+                        enabled = enabled,
+                        contentDescription = removeContentDescription,
+                        modifier = Modifier.size(TagEditorRemoveButtonSize),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(TagEditorRemoveIconSize),
+                        )
+                    }
+                }
             }
+        }
+        YanamixDropdownMenu(
+            expanded = menuExpanded && enabled,
+            onDismissRequest = { onMenuExpandedChange(false) },
+        ) {
+            YanamixDropdownMenuItem(
+                text = moveLeftLabel,
+                onClick = onMoveLeft,
+                enabled = enabled && canMoveLeft,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = moveRightLabel,
+                onClick = onMoveRight,
+                enabled = enabled && canMoveRight,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = removeLabel,
+                onClick = {
+                    onMenuExpandedChange(false)
+                    onRemove()
+                },
+                enabled = enabled,
+                textColor = MaterialTheme.colorScheme.error,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
+            )
         }
     }
 }
@@ -566,10 +654,14 @@ private fun ReorderableTagFlowRow(
     duplicateIndex: Int?,
     duplicatePulse: Float,
     removeContentDescription: (String) -> String,
+    moveLeftLabel: String,
+    moveRightLabel: String,
+    removeLabel: String,
     onRemove: (Int) -> Unit,
     onReorder: (List<String>) -> Unit,
 ) {
     var working by remember { mutableStateOf<List<String>>(emptyList()) }
+    var expandedMenuTag by remember { mutableStateOf<String?>(null) }
     val bounds = remember { mutableStateMapOf<String, Rect>() }
     var draggingTag by remember { mutableStateOf<String?>(null) }
     var dragVisualCenter by remember { mutableStateOf<Offset?>(null) }
@@ -589,6 +681,27 @@ private fun ReorderableTagFlowRow(
         if (draggingTag == null && working != tags) {
             working = tags.toList()
         }
+        if (expandedMenuTag != null && expandedMenuTag !in tags) {
+            expandedMenuTag = null
+        }
+    }
+
+    LaunchedEffect(enabled, draggingTag) {
+        if (!enabled || draggingTag != null) {
+            expandedMenuTag = null
+        }
+    }
+
+    fun moveUserTag(tag: String, delta: Int) {
+        if (!enabled || draggingTag != null) return
+        val current = working
+        val fromIndex = current.indexOf(tag)
+        if (fromIndex < 0) return
+        val toIndex = fromIndex + delta
+        if (toIndex !in current.indices) return
+        val reordered = current.moved(fromIndex, toIndex)
+        working = reordered
+        onReorder(reordered)
     }
 
     val density = LocalDensity.current
@@ -699,8 +812,29 @@ private fun ReorderableTagFlowRow(
                                 tag = tag,
                                 pulse = pulse,
                                 enabled = enabled,
+                                menuExpanded = expandedMenuTag == tag,
+                                onMenuExpandedChange = { expanded ->
+                                    expandedMenuTag = if (expanded) {
+                                        tag
+                                    } else if (expandedMenuTag == tag) {
+                                        null
+                                    } else {
+                                        expandedMenuTag
+                                    }
+                                },
+                                canMoveLeft = index > 0,
+                                canMoveRight = index in 0 until working.lastIndex,
+                                moveLeftLabel = moveLeftLabel,
+                                moveRightLabel = moveRightLabel,
+                                removeLabel = removeLabel,
                                 removeContentDescription = removeContentDescription(tag),
-                                onRemove = { onRemove(index) },
+                                onMoveLeft = { moveUserTag(tag, -1) },
+                                onMoveRight = { moveUserTag(tag, +1) },
+                                onRemove = {
+                                    if (expandedMenuTag == tag) expandedMenuTag = null
+                                    val currentIndex = working.indexOf(tag)
+                                    if (currentIndex >= 0) onRemove(currentIndex)
+                                },
                             )
                         }
                     }
@@ -781,7 +915,16 @@ private fun ReorderableTagFlowRow(
                 tag = tag,
                 pulse = 0f,
                 enabled = false,
+                menuExpanded = false,
+                onMenuExpandedChange = {},
+                canMoveLeft = false,
+                canMoveRight = false,
+                moveLeftLabel = moveLeftLabel,
+                moveRightLabel = moveRightLabel,
+                removeLabel = removeLabel,
                 removeContentDescription = removeContentDescription(tag),
+                onMoveLeft = {},
+                onMoveRight = {},
                 onRemove = {},
                 modifier = Modifier
                     .offset {
