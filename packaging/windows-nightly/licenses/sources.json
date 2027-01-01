@@ -1,0 +1,57 @@
+{
+  "corretto-21.tar.gz": {
+    "sha256": "c8b87763e5680bf007dd7395110ca5bf3afeffb94112451b939fdea4c663d5aa",
+    "size": 114500240,
+    "url": "https://codeload.github.com/corretto/corretto-21/tar.gz/refs/tags/21.0.13.1.2"
+  },
+  "dav1d.tar.gz": {
+    "sha256": "9edb11a2108b375cc58370354e705feebc93430bb780130363815c1e1ac0c250",
+    "size": 1751896,
+    "url": "https://codeload.github.com/videolan/dav1d/tar.gz/54706fc6bc0cdecab7e9593974a4039cc038fca7"
+  },
+  "ffmpeg.tar.gz": {
+    "sha256": "269e43f5560fb647ee8df47b5b09fabaf3de2ad24dd0ee14c9f690b85b873ccc",
+    "size": 16431855,
+    "url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/449453a9713aa1af31a12e148fb0caba80ed02d7"
+  },
+  "mediamp.tar.gz": {
+    "sha256": "a363b2d60239d5e31c18cb899faba9f654f6e3cecc7734199d0a9077af3dd092",
+    "size": 634483,
+    "url": "https://codeload.github.com/open-ani/mediamp/tar.gz/aef79a3d1a736cf40ecad68250a2e2f8ed92918b"
+  },
+  "mingw-w64-fribidi-1.0.17-1.src.tar.zst": {
+    "sha256": "0f192cf5009fe18e2ac752273de509094cf161106fbedd69f112186e75253850",
+    "size": 1204778,
+    "url": "https://repo.msys2.org/mingw/sources/mingw-w64-fribidi-1.0.17-1.src.tar.zst"
+  },
+  "mingw-w64-gettext-1.0-1.src.tar.zst": {
+    "sha256": "cca0d0c8f60353faccc5ad40405240014e4a7ccc8b1c6ca9f4626aef3097d26e",
+    "size": 10267655,
+    "url": "https://repo.msys2.org/mingw/sources/mingw-w64-gettext-1.0-1.src.tar.zst"
+  },
+  "mingw-w64-glib2-2.90.0-1.src.tar.zst": {
+    "sha256": "580246fb9db6083e0191ac7fd0e44af71df6ec0dc52cfd384b5ae07f8665cc9e",
+    "size": 5835342,
+    "url": "https://repo.msys2.org/mingw/sources/mingw-w64-glib2-2.90.0-1.src.tar.zst"
+  },
+  "mingw-w64-graphite2-1.3.15-1.src.tar.zst": {
+    "sha256": "eb76ce274c68ea6bad0883144c21e44a803ec94fed9dc0f6584feb0a8415a1d6",
+    "size": 13317053,
+    "url": "https://repo.msys2.org/mingw/sources/mingw-w64-graphite2-1.3.15-1.src.tar.zst"
+  },
+  "mingw-w64-libiconv-1.19-1.src.tar.zst": {
+    "sha256": "74428280c17094da5b702c29b2e1a0abae59556ea5dfdd65705cc8ccc1e000fb",
+    "size": 5131029,
+    "url": "https://repo.msys2.org/mingw/sources/mingw-w64-libiconv-1.19-1.src.tar.zst"
+  },
+  "mingw-w64-libplacebo-7.360.1-2.src.tar.zst": {
+    "sha256": "2abe10f1d16981407e8108c5ccb2e13cbeb28ce62f702a4caf1165b732e85bf0",
+    "size": 864193,
+    "url": "https://repo.msys2.org/mingw/sources/mingw-w64-libplacebo-7.360.1-2.src.tar.zst"
+  },
+  "mpv.tar.gz": {
+    "sha256": "068960e89211f2adc80af03f637fa393fb5e407d3dd23592c8fe8c5490bb7ae4",
+    "size": 7264274,
+    "url": "https://codeload.github.com/mpv-player/mpv/tar.gz/41f6a645068483470267271e1d09966ca3b9f413"
+  }
+}
