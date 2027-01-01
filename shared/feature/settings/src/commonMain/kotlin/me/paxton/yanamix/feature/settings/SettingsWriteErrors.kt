@@ -35,6 +35,12 @@ class SettingsWriteErrors(
         val errorType = error?.let { it::class.simpleName ?: "Throwable" } ?: "None"
         logger?.log(LogLevel.Warning, tag, "Settings warning: $operation (type=$errorType)", cause = null)
     }
+
+    /** 持久化设置/缓存写入失败的脱敏日志出口：不透传原始异常消息或 cause，仅记录操作名与异常类型。 */
+    fun logSanitizedWrite(tag: String, operation: String, error: Throwable) {
+        val errorType = error::class.simpleName ?: "Throwable"
+        logger?.log(LogLevel.Error, tag, "设置写入失败: $operation (type=$errorType)", cause = null)
+    }
 }
 
 /** 启动一次设置写入；失败经 [errors] 上报，取消原样传播。 */

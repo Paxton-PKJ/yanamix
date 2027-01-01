@@ -127,7 +127,7 @@ class AndroidMediampAudioAndExternalPauseTest {
 
     @Test
     fun externalPauseEmitsPositionBeforePausedWhenEventArrivesBeforeStateUpdate() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = 1L
         dispatcher.beginSession(epoch)
         val collected = mutableListOf<PlayerEvent>()
@@ -167,7 +167,7 @@ class AndroidMediampAudioAndExternalPauseTest {
 
     @Test
     fun externalPauseEmitsPositionBeforePausedWhenStateUpdateArrivesBeforeEvent() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = 2L
         dispatcher.beginSession(epoch)
         val collected = mutableListOf<PlayerEvent>()

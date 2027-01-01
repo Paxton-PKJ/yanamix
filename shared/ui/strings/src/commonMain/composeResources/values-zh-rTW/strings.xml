@@ -742,6 +742,9 @@
     <string name="player_play">播放</string>
     <string name="player_playback_speed">播放倍速</string>
     <string name="player_previous_episode">上一集</string>
+    <string name="player_reporting_auth_failed">播放進度同步失敗：登入狀態已失效</string>
+    <string name="player_reporting_failed">播放進度同步失敗</string>
+    <string name="player_reporting_network_failed">網路異常，播放進度同步失敗</string>
     <string name="player_reset_brightness">重設亮度</string>
     <string name="player_screenshot">截圖</string>
     <string name="player_screenshot_failed">截圖失敗</string>

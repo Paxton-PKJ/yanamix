@@ -742,6 +742,9 @@
     <string name="player_play">Play</string>
     <string name="player_playback_speed">Playback speed</string>
     <string name="player_previous_episode">Previous episode</string>
+    <string name="player_reporting_auth_failed">Playback reporting failed: sign-in expired</string>
+    <string name="player_reporting_failed">Failed to report playback progress</string>
+    <string name="player_reporting_network_failed">Playback reporting failed due to a network error</string>
     <string name="player_reset_brightness">Reset brightness</string>
     <string name="player_screenshot">Screenshot</string>
     <string name="player_screenshot_failed">Screenshot failed</string>

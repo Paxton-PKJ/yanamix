@@ -100,6 +100,30 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun loginPassesEmptyPasswordVerbatimToDatasourceAndPersistsSession() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource(resolvedServerVersion = "4.8.11.0")
+        val repository = newRepository(datasource, settingsStore, tokenStore)
+
+        val login = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://empty-pw.example.test",
+                username = "demo",
+                password = "",
+                serverName = "无密码服务器",
+            ),
+        )
+
+        val authenticated = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(login)
+        assertEquals("Demo", authenticated.value.profile.displayName)
+        val authRequest = datasource.authRequests.single()
+        assertEquals("demo", authRequest.username)
+        assertEquals("", authRequest.password)
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(authenticated.value.server.id)))
+    }
+
+    @Test
     fun successfulLoginNotifiesSessionUpdatedAfterLocalPersistence() = runTest {
         val settingsStore = MemorySettingsStore()
         val tokenStore = MemoryTokenStore()
@@ -2654,16 +2678,21 @@ class RealServerRepositoryTest {
                 ),
             )
 
-        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(
-            DatasourceAuthSession(
-                sessionId = "session-1",
-                serverId = request.serverId,
-                serverUrl = request.serverUrl,
-                user = DatasourceUser(UserId("user-1"), "Demo"),
-                authState = DatasourceAuthState.Authenticated,
-                accessToken = "token-1",
-            ),
-        )
+        val authRequests = mutableListOf<DatasourceAuthRequest>()
+
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+            authRequests += request
+            return DatasourceResult.Success(
+                DatasourceAuthSession(
+                    sessionId = "session-1",
+                    serverId = request.serverId,
+                    serverUrl = request.serverUrl,
+                    user = DatasourceUser(UserId("user-1"), "Demo"),
+                    authState = DatasourceAuthState.Authenticated,
+                    accessToken = "token-1",
+                ),
+            )
+        }
 
         override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
             restoreStarted?.complete(Unit)
