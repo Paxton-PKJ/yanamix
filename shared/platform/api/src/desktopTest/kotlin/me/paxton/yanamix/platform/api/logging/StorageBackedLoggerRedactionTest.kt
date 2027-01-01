@@ -113,4 +113,96 @@ class StorageBackedLoggerRedactionTest {
         val decoded = LogEntryLineCodec.decode(encoded)
         assertEquals(entry, decoded)
     }
+
+    @Test
+    fun storageBackedLoggerRedactsAuthTokenPwdExtrasAndSharedCauseSuppressedAcrossDelegateAndSink() = runTest {
+        val delegated = mutableListOf<DelegatedCall>()
+        val delegate = object : AppLogger {
+            override fun log(
+                level: LogLevel,
+                tag: String,
+                message: String,
+                cause: Throwable?,
+                context: LogContext?,
+            ) {
+                delegated += DelegatedCall(level, tag, message, cause, context)
+            }
+        }
+        val stored = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                stored += entry
+            }
+        }
+        val logger = StorageBackedLogger(delegate, sink, this)
+
+        val shared = RuntimeException("shared https://host/play?auth_token=causeSampleA&pwd=causeSampleB&ItemId=42")
+        val outer = IllegalStateException("outer failure", shared).apply {
+            addSuppressed(shared)
+        }
+        val context = LogContext(
+            domain = LogDomain.Playback,
+            operation = "播放启动",
+            extras = mapOf(
+                "auth_token" to "extraSampleA",
+                "pwd" to "extraSampleB",
+                "ItemId" to "42",
+            ),
+        )
+
+        logger.log(
+            level = LogLevel.Error,
+            tag = "PlaybackTest",
+            message = "open https://host/play?auth_token=sampleA&pwd=sampleB&ItemId=42",
+            cause = outer,
+            context = context,
+        )
+        logger.close()
+
+        val delegateCall = delegated.single()
+        val entry = stored.single()
+        val encoded = LogEntryLineCodec.encode(entry)
+
+        val delegateOuter = delegateCall.cause
+        val delegateCause = delegateOuter?.cause
+        val delegateSuppressed = delegateOuter?.suppressed?.singleOrNull()
+        assertNotNull(delegateCause)
+        assertNotNull(delegateSuppressed)
+        assertTrue(delegateCause === delegateSuppressed, "Expected shared redacted throwable instance")
+
+        val secrets = listOf(
+            "sampleA",
+            "sampleB",
+            "extraSampleA",
+            "extraSampleB",
+            "causeSampleA",
+            "causeSampleB",
+        )
+        for (secret in secrets) {
+            assertFalse(secret in delegateCall.message, "Delegate message leaked $secret: ${delegateCall.message}")
+            assertFalse(secret in delegateCause.message.orEmpty(), "Delegate cause leaked $secret")
+            assertFalse(secret in delegateSuppressed.message.orEmpty(), "Delegate suppressed leaked $secret")
+            assertFalse(
+                secret in delegateCall.context?.extras?.values?.joinToString().orEmpty(),
+                "Delegate extras leaked $secret",
+            )
+            assertFalse(secret in entry.message, "Stored message leaked $secret: ${entry.message}")
+            assertFalse(secret in entry.throwableMessage.orEmpty(), "Stored throwableMessage leaked $secret")
+            assertFalse(
+                secret in entry.context?.extras?.values?.joinToString().orEmpty(),
+                "Stored extras leaked $secret",
+            )
+            assertFalse(secret in encoded, "Encoded persisted log line leaked $secret: $encoded")
+        }
+
+        assertTrue("ItemId=42" in delegateCall.message, "ItemId must be preserved in delegate message")
+        assertTrue("ItemId=42" in entry.message, "ItemId must be preserved in stored message")
+        assertTrue("ItemId=42" in encoded, "ItemId must be preserved in persisted log line")
+        assertEquals("42", delegateCall.context?.extras?.get("ItemId"))
+        assertEquals("42", entry.context?.extras?.get("ItemId"))
+        assertEquals(LogRedactor.REDACTED, delegateCall.context?.extras?.get("auth_token"))
+        assertEquals(LogRedactor.REDACTED, delegateCall.context?.extras?.get("pwd"))
+        assertEquals(LogRedactor.REDACTED, entry.context?.extras?.get("auth_token"))
+        assertEquals(LogRedactor.REDACTED, entry.context?.extras?.get("pwd"))
+    }
 }

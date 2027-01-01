@@ -18,7 +18,7 @@ object LogRedactor {
 
     // Sensitive or signed URL query parameters (preserves benign params such as ItemId, maxWidth, quality, tag).
     private val SENSITIVE_QUERY_PARAM_REGEX = Regex(
-        """(?i)([?&](?:api[_-]?key|x[-_]emby[-_]token|access[_-]?token|refresh[_-]?token|token|auth|x[-_]amz[-_]signature|x[-_]amz[-_]credential|x[-_]amz[-_]security[-_]token|x[-_]goog[-_]signature|x[-_]goog[-_]credential|signature|sig|sign|policy|key[-_]pair[-_]id|secret|password|passwd|pw|client[_-]?secret|x[-_]signature|x[-_]appid|x[-_]api[-_]key|session[_-]?token)=)([^&\s"'<>#]+)""",
+        """(?i)([?&](?:api[_-]?key|x[-_]emby[-_]token|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|auth|x[-_]amz[-_]signature|x[-_]amz[-_]credential|x[-_]amz[-_]security[-_]token|x[-_]goog[-_]signature|x[-_]goog[-_]credential|signature|sig|sign|policy|key[-_]pair[-_]id|secret|password|passwd|pwd|pw|client[_-]?secret|x[-_]signature|x[-_]appid|x[-_]api[-_]key|session[_-]?token)=)([^&\s"'<>#]+)""",
     )
 
     // Multi-token HTTP headers (may contain spaces, commas, semicolons, or quoted parameters).
@@ -33,7 +33,7 @@ object LogRedactor {
 
     // Credential and token key-value pairs in plain text, headers, query fragments, or JSON-like output.
     private val CREDENTIAL_PAIR_REGEX = Regex(
-        """(?i)(\b(?:x[-_]emby[-_]token|x[-_]signature|x[-_]appid|x[-_]api[-_]key|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|app[-_]?secret|app[-_]?id|session[-_]?token|token|password|passwd|pw|secret|signature|sign)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;'"<>}\])]+)""",
+        """(?i)(\b(?:x[-_]emby[-_]token|x[-_]signature|x[-_]appid|x[-_]api[-_]key|access[-_]?token|refresh[-_]?token|auth[-_]?token|api[-_]?key|client[-_]?secret|app[-_]?secret|app[-_]?id|session[-_]?token|token|password|passwd|pwd|pw|secret|signature|sign)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;'"<>}\])]+)""",
     )
 
     // Windows home directory prefix: C:\Users\<user> or C:/Users/<user>
@@ -60,9 +60,11 @@ object LogRedactor {
         "apikey",
         "accesstoken",
         "refreshtoken",
+        "authtoken",
         "token",
         "password",
         "passwd",
+        "pwd",
         "pw",
         "secret",
         "clientsecret",
@@ -146,44 +148,75 @@ object LogRedactor {
     }
 
     fun redactThrowable(throwable: Throwable): Throwable =
-        redactThrowableInternal(throwable, visited = mutableListOf())
+        redactThrowableInternal(
+            throwable = throwable,
+            inProgress = mutableListOf(),
+            memo = mutableListOf(),
+        )
 
     private fun redactThrowableInternal(
         throwable: Throwable,
-        visited: MutableList<Throwable>,
+        inProgress: MutableList<Throwable>,
+        memo: MutableList<Pair<Throwable, Throwable>>,
     ): Throwable {
-        if (visited.any { it === throwable }) return throwable
-        visited.add(throwable)
-
-        val originalMessage = throwable.message
-        val redactedMessage = originalMessage?.let(::redact)
-        val originalCause = throwable.cause
-        val redactedCause = originalCause?.let { redactThrowableInternal(it, visited) }
-        val originalSuppressed = throwable.suppressed
-        val redactedSuppressed = if (originalSuppressed.isEmpty()) {
-            emptyArray()
-        } else {
-            Array(originalSuppressed.size) { index ->
-                redactThrowableInternal(originalSuppressed[index], visited)
-            }
+        memo.firstOrNull { it.first === throwable }?.let { return it.second }
+        if (inProgress.any { it === throwable }) {
+            return createRedactedThrowable(
+                original = throwable,
+                redactedMessage = throwable.message?.let(::redact),
+                redactedCause = null,
+            )
         }
+        inProgress.add(throwable)
+        try {
+            val originalMessage = throwable.message
+            val redactedMessage = originalMessage?.let(::redact)
+            val originalCause = throwable.cause
+            val redactedCause = originalCause?.let { redactThrowableInternal(it, inProgress, memo) }
+            val originalSuppressed = throwable.suppressed
+            val redactedSuppressed = if (originalSuppressed.isEmpty()) {
+                emptyArray()
+            } else {
+                Array(originalSuppressed.size) { index ->
+                    redactThrowableInternal(originalSuppressed[index], inProgress, memo)
+                }
+            }
 
-        val unchanged = redactedMessage == originalMessage &&
-            redactedCause === originalCause &&
-            redactedSuppressed.indices.all { redactedSuppressed[it] === originalSuppressed[it] }
-        if (unchanged) return throwable
+            val unchanged = redactedMessage == originalMessage &&
+                redactedCause === originalCause &&
+                redactedSuppressed.indices.all { redactedSuppressed[it] === originalSuppressed[it] }
+            val result = if (unchanged) {
+                throwable
+            } else {
+                createRedactedThrowable(
+                    original = throwable,
+                    redactedMessage = redactedMessage,
+                    redactedCause = redactedCause,
+                ).also { wrapped ->
+                    redactedSuppressed.forEach(wrapped::addSuppressed)
+                }
+            }
+            memo.add(throwable to result)
+            return result
+        } finally {
+            inProgress.removeAt(inProgress.lastIndex)
+        }
+    }
 
-        val originalClassName = throwable::class.qualifiedName
-            ?: throwable::class.simpleName
+    private fun createRedactedThrowable(
+        original: Throwable,
+        redactedMessage: String?,
+        redactedCause: Throwable?,
+    ): RedactedThrowable {
+        val originalClassName = original::class.qualifiedName
+            ?: original::class.simpleName
             ?: "Throwable"
         return RedactedThrowable(
             originalClassName = originalClassName,
             redactedMessage = redactedMessage,
             redactedCause = redactedCause,
-            originalStackTrace = throwable.stackTrace,
-        ).also { wrapped ->
-            redactedSuppressed.forEach(wrapped::addSuppressed)
-        }
+            originalStackTrace = original.stackTrace,
+        )
     }
 
     private fun isSensitiveExtraKey(key: String): Boolean {

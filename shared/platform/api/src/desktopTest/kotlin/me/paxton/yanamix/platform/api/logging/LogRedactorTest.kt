@@ -158,6 +158,68 @@ class LogRedactorTest {
     }
 
     @Test
+    fun redactsAuthTokenAndPwdInUrlsCredentialPairsAndStructuredExtrasWhilePreservingItemId() {
+        val url = "https://host/play?auth_token=sampleA&pwd=sampleB&ItemId=42"
+        val redactedUrl = LogRedactor.redactUrl(url)
+        assertFalse("sampleA" in redactedUrl, "auth_token leaked in URL: $redactedUrl")
+        assertFalse("sampleB" in redactedUrl, "pwd leaked in URL: $redactedUrl")
+        assertTrue("auth_token=${LogRedactor.REDACTED}" in redactedUrl, "Expected redacted auth_token: $redactedUrl")
+        assertTrue("pwd=${LogRedactor.REDACTED}" in redactedUrl, "Expected redacted pwd: $redactedUrl")
+        assertTrue("ItemId=42" in redactedUrl, "ItemId must be preserved: $redactedUrl")
+
+        val pairs = """auth_token=sampleA pwd=sampleB {"auth_token":"sampleC","authToken":"sampleD","pwd":"sampleE","ItemId":"42"}"""
+        val redactedPairs = LogRedactor.redact(pairs)
+        for (secret in listOf("sampleA", "sampleB", "sampleC", "sampleD", "sampleE")) {
+            assertFalse(secret in redactedPairs, "Credential pair secret leaked ($secret): $redactedPairs")
+        }
+        assertTrue(""""ItemId":"42"""" in redactedPairs, "ItemId must be preserved: $redactedPairs")
+
+        val extras = LogRedactor.redactExtras(
+            mapOf(
+                "auth_token" to "sampleA",
+                "authToken" to "sampleC",
+                "pwd" to "sampleB",
+                "ItemId" to "42",
+            ),
+        )!!
+        assertEquals(LogRedactor.REDACTED, extras["auth_token"])
+        assertEquals(LogRedactor.REDACTED, extras["authToken"])
+        assertEquals(LogRedactor.REDACTED, extras["pwd"])
+        assertEquals("42", extras["ItemId"])
+    }
+
+    @Test
+    fun redactThrowableRedactsSharedCauseAndSuppressedInstanceAndPreservesCycleProtection() {
+        val shared = RuntimeException("shared failure https://host/play?auth_token=sampleA&pwd=sampleB&ItemId=42")
+        val outer = IllegalStateException("outer failure", shared).apply {
+            addSuppressed(shared)
+        }
+
+        val sanitized = LogRedactor.redactThrowable(outer)
+        val sanitizedCause = sanitized.cause
+        val sanitizedSuppressed = sanitized.suppressed.single()
+
+        assertSame(sanitizedCause, sanitizedSuppressed)
+        for (secret in listOf("sampleA", "sampleB")) {
+            assertFalse(secret in sanitizedCause?.message.orEmpty(), "Cause leaked $secret: ${sanitizedCause?.message}")
+            assertFalse(secret in sanitizedSuppressed.message.orEmpty(), "Suppressed leaked $secret: ${sanitizedSuppressed.message}")
+        }
+        assertTrue("ItemId=42" in sanitizedCause?.message.orEmpty())
+        assertTrue("ItemId=42" in sanitizedSuppressed.message.orEmpty())
+
+        // Cycle protection: cycleB -> cause cycleA -> suppressed cycleB
+        val cycleA = IllegalStateException("cycleA auth_token=cycleSecretA")
+        val cycleB = RuntimeException("cycleB pwd=cycleSecretB", cycleA)
+        cycleA.addSuppressed(cycleB)
+
+        val sanitizedCycle = LogRedactor.redactThrowable(cycleB)
+        assertFalse("cycleSecretB" in sanitizedCycle.message.orEmpty())
+        assertFalse("cycleSecretA" in sanitizedCycle.cause?.message.orEmpty())
+        val backEdge = sanitizedCycle.cause?.suppressed?.singleOrNull()
+        assertFalse("cycleSecretB" in backEdge?.message.orEmpty())
+    }
+
+    @Test
     fun maskIdentifierHidesFullUserIdWhileHandlingShortAndNullValues() {
         assertEquals("a1b2***", LogRedactor.maskIdentifier("a1b2c3d4e5f67890"))
         assertEquals("***", LogRedactor.maskIdentifier("u1"))
