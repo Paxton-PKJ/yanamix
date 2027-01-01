@@ -90,6 +90,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
 import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -179,17 +180,13 @@ internal fun DanmakuControlPanel(
 
         state.settingsLoadError?.let { errorMessage ->
             GroupCard(index = 1) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusLiveRegion(StatusLiveRegionRole.Status),
-                )
-                YanamixTextButton(
-                    text = appStringResource(AppStrings.danmaku_reload),
-                    onClick = state::requestSettingsReload,
+                AppBanner(
+                    message = errorMessage,
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    actionLabel = appStringResource(AppStrings.danmaku_reload),
+                    onAction = state::requestSettingsReload,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -301,27 +298,14 @@ internal fun DanmakuControlPanel(
                 onCheckedChange = { onConfigChange { config -> config.copy(highContrastBackdrop = it) } },
             )
             if (state.config.isLowReadability()) {
-                val warningColor = MaterialTheme.colorScheme.semanticColors.warning
-                Row(
+                AppBanner(
+                    message = appStringResource(AppStrings.player_danmaku_low_readability_warning),
+                    severity = AppBannerSeverity.Warning,
+                    density = AppBannerDensity.Compact,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = warningColor,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = appStringResource(AppStrings.player_danmaku_low_readability_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = warningColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                )
             }
         }
 
@@ -1240,17 +1224,28 @@ private fun DanmakuCountBadge(countState: DanmakuCountState?) {
     }
 }
 
-/** 结果区提示行（错误/空结果）：统一样式，错误用 error 色、空态用中性色。 */
+/** 结果区提示行（错误/空结果）：错误走共享 AppBanner，空态用中性色文本。 */
 @Composable
 private fun ManualSelectionHint(text: String, isError: Boolean) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .padding(vertical = 8.dp)
-            .statusLiveRegion(StatusLiveRegionRole.Status),
-    )
+    if (isError) {
+        AppBanner(
+            message = text,
+            severity = AppBannerSeverity.Error,
+            density = AppBannerDensity.Compact,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+        )
+    } else {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(vertical = 8.dp)
+                .statusLiveRegion(StatusLiveRegionRole.Status),
+        )
+    }
 }
 
 /** 空态（未搜索 / 首次搜索加载中）：居中图标或转圈 + 提示。保持与结果区可比的稳定 min 高度，
@@ -1422,10 +1417,17 @@ private fun AddFilterDialog(
                         )
                     }
 
+                    val validationError = when {
+                        regexInvalid -> appStringResource(AppStrings.player_danmaku_filter_regex_invalid)
+                        duplicate -> appStringResource(AppStrings.player_danmaku_filter_duplicate)
+                        else -> null
+                    }
                     YanamixTextField(
                         value = pattern,
                         onValueChange = { pattern = it },
                         label = appStringResource(AppStrings.player_danmaku_filter_pattern_label),
+                        isError = validationError != null,
+                        supportingText = validationError,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
@@ -1446,22 +1448,6 @@ private fun AddFilterDialog(
                         androidx.compose.material3.Switch(
                             checked = isRegex,
                             onCheckedChange = null,
-                        )
-                    }
-                    // 校验提示：正则非法 / 重复。二者互斥优先提示正则非法（重复只在合法模式下才有意义）。
-                    if (regexInvalid) {
-                        Text(
-                            text = appStringResource(AppStrings.player_danmaku_filter_regex_invalid),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
-                        )
-                    } else if (duplicate) {
-                        Text(
-                            text = appStringResource(AppStrings.player_danmaku_filter_duplicate),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
                         )
                     }
                     Row(

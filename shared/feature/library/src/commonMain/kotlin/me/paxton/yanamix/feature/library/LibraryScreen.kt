@@ -38,6 +38,9 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
@@ -85,6 +88,23 @@ fun LibraryScreen(
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     var showCategorySheet by remember { mutableStateOf(false) }
+    val snackbarManager = LocalAppSnackbarManager.current
+    val partialFailureNotice = libraryPartialFailureNotice()
+    val retryLabel = appStringResource(AppStrings.common_retry)
+    val hasPartialFailure = state is LibraryUiState.Partial
+    LaunchedEffect(snackbarManager, hasPartialFailure, server.id) {
+        if (hasPartialFailure && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = partialFailureNotice,
+                    severity = AppSnackbarSeverity.Warning,
+                    actionLabel = retryLabel,
+                    dedupeKey = "library-partial-refresh:${server.id.value}",
+                    onAction = onRefresh,
+                ),
+            )
+        }
+    }
 
     // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
     // Content 态由 LibraryContent 依主导页上报当前背景图 URL。

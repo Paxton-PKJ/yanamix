@@ -83,7 +83,7 @@ fun MpvLogViewerScreen(
     onMinLevelSelected: (MpvLogLevel?) -> Unit,
     onToggleModule: (String) -> Unit,
     onClearModuleSelection: () -> Unit,
-    onRetry: () -> Unit = {},
+    onRetry: (() -> Unit)? = null,
 ) {
     // 搜索框文本同步保存在 UI 层：筛选结果要经后台建树才回到 state，若输入框直接显示 state.filter.query，
     // 两次按键之间旧值会把输入框打回去，快速输入时丢字。放在 when 之外，使 Loading/Error 往返也不丢输入。

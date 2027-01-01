@@ -42,6 +42,9 @@ jobs:
       - name: Check localized UI strings and resource catalogs
         shell: pwsh
         run: python tools/ci/check_ui_i18n.py
+      - name: Check UI feedback primitives (no bare inline error/warning Text)
+        shell: pwsh
+        run: python tools/ci/check_feedback_ui.py
       - name: Review incoming Git objects
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
         shell: pwsh

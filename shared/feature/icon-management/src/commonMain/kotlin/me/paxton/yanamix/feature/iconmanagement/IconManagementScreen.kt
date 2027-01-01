@@ -65,6 +65,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -232,11 +235,15 @@ private fun IconManagementContent(
         }
 
         state.message?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
+            AppBanner(
+                message = it,
+                severity = when (state.messageSeverity) {
+                    IconManagementMessageSeverity.Info -> AppBannerSeverity.Info
+                    IconManagementMessageSeverity.Success -> AppBannerSeverity.Success
+                    IconManagementMessageSeverity.Error -> AppBannerSeverity.Error
+                },
+                density = AppBannerDensity.Compact,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
         }
 

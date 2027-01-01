@@ -135,6 +135,7 @@ fun DetailsRoute(
         onSelectAudioTrack = { holder.selectAudioTrack(it) },
         onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
         onSelectSource = { holder.selectSource(it) },
+        onRetryTracks = { holder.retryTracks() },
         onToggleFavorite = { stateRef?.let(onToggleFavorite) },
         onClearFavoriteError = { holder.clearFavoriteError() },
         onToggleWatched = { stateRef?.let(onToggleWatched) },
