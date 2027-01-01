@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -282,20 +283,26 @@ class SharedCacheReadSourceTest {
         val releaseClose = CompletableDeferred<Unit>()
         val received = mutableListOf<CacheRead<Int>>()
 
+        val observerCancellations = mutableListOf<CancellationException>()
         val observer = backgroundScope.launch {
-            reads.observe("key") {
-                flow {
-                    try {
-                        emit(CacheRead.Hit(42, 100L))
-                        CompletableDeferred<Unit>().await()
-                    } finally {
-                        withContext(NonCancellable) {
-                            closing.complete(Unit)
-                            releaseClose.await()
+            try {
+                reads.observe("key") {
+                    flow {
+                        try {
+                            emit(CacheRead.Hit(42, 100L))
+                            CompletableDeferred<Unit>().await()
+                        } finally {
+                            withContext(NonCancellable) {
+                                closing.complete(Unit)
+                                releaseClose.await()
+                            }
                         }
                     }
-                }
-            }.collect { received += it }
+                }.collect { received += it }
+            } catch (cancellation: CancellationException) {
+                observerCancellations += cancellation
+                throw cancellation
+            }
         }
         testScheduler.runCurrent()
         assertEquals<List<CacheRead<Int>>>(
@@ -308,10 +315,131 @@ class SharedCacheReadSourceTest {
         testScheduler.runCurrent()
         closing.await()
         assertTrue(!shutdown.isCompleted, "parentScope cancelAndJoin must wait for upstream cleanup to finish")
+        assertTrue(!observer.isCompleted, "observer must not complete before upstream cleanup finishes")
 
         releaseClose.complete(Unit)
         shutdown.join()
-        observer.cancelAndJoin()
+        observer.join()
+        assertTrue(observer.isCancelled, "observer must terminate with cancellation on its own when parentScope closes")
+        assertEquals(1, observerCancellations.size, "observer must observe CancellationException when parentScope closes")
+        assertTrue(parentJob.children.toList().isEmpty(), "entry must be retired without leaving child jobs on parentScope")
         assertTrue(uncaught.isEmpty(), "parentScope shutdown must not trigger CoroutineExceptionHandler")
+    }
+
+    @Test
+    fun alreadyCancelledParentScope_cancelsObserverPromptlyAndReleasesEntry() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val parentScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+        parentJob.cancelAndJoin()
+
+        val reads = SharedCacheReadSource<String, Int>(parentScope = parentScope)
+        var starts = 0
+        val observerCancellations = mutableListOf<CancellationException>()
+
+        val observer = backgroundScope.launch {
+            try {
+                reads.observe("key") {
+                    flow {
+                        starts++
+                        emit(CacheRead.Hit(1, 100L))
+                    }
+                }.collect()
+            } catch (cancellation: CancellationException) {
+                observerCancellations += cancellation
+                throw cancellation
+            }
+        }
+        testScheduler.runCurrent()
+        observer.join()
+
+        assertTrue(observer.isCancelled, "observer must terminate with cancellation when parentScope is already cancelled")
+        assertEquals(1, observerCancellations.size)
+        assertEquals(0, starts, "upstream must not start when parentScope is already cancelled")
+        assertTrue(parentJob.children.toList().isEmpty(), "entry must be retired without leaving child jobs on parentScope")
+        assertTrue(uncaught.isEmpty(), "already-cancelled parentScope must not trigger CoroutineExceptionHandler")
+
+        val retryCancellations = mutableListOf<CancellationException>()
+        val retryObserver = backgroundScope.launch {
+            try {
+                reads.observe("key") {
+                    flow {
+                        starts++
+                        emit(CacheRead.Hit(2, 100L))
+                    }
+                }.collect()
+            } catch (cancellation: CancellationException) {
+                retryCancellations += cancellation
+                throw cancellation
+            }
+        }
+        testScheduler.runCurrent()
+        retryObserver.join()
+
+        assertTrue(retryObserver.isCancelled, "subsequent observer on released key must also terminate promptly")
+        assertEquals(1, retryCancellations.size)
+        assertEquals(0, starts)
+        assertTrue(uncaught.isEmpty())
+    }
+
+    @Test
+    fun upstreamCancellationWhileActive_cancelsObserversAndRetiresEntry() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val parentScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+        val reads = SharedCacheReadSource<String, Int>(parentScope = parentScope)
+        val release = CompletableDeferred<Unit>()
+        val cleanupFinished = CompletableDeferred<Unit>()
+        val cancelledDeferred = CompletableDeferred<Unit>().apply {
+            cancel(CancellationException("upstream deferred cancelled"))
+        }
+        var starts = 0
+        val received = List(2) { mutableListOf<CacheRead<Int>>() }
+        val cancellations = mutableListOf<CancellationException>()
+
+        val observers = List(2) { index ->
+            backgroundScope.launch {
+                try {
+                    reads.observe("key") {
+                        flow {
+                            starts++
+                            try {
+                                emit(CacheRead.Hit(1, 100L))
+                                release.await()
+                                cancelledDeferred.await()
+                            } finally {
+                                withContext(NonCancellable) {
+                                    cleanupFinished.complete(Unit)
+                                }
+                            }
+                        }
+                    }.collect { received[index] += it }
+                } catch (cancellation: CancellationException) {
+                    cancellations += cancellation
+                    throw cancellation
+                }
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(1, starts)
+        received.forEach { assertEquals<List<CacheRead<Int>>>(listOf(CacheRead.Hit(1, 100L)), it) }
+
+        release.complete(Unit)
+        observers.forEach { it.join() }
+
+        assertTrue(cleanupFinished.isCompleted, "upstream finally cleanup must run before retirement")
+        assertEquals(2, cancellations.size, "every active observer must receive CancellationException without manual cancel")
+        observers.forEach { assertTrue(it.isCancelled, "observer must finish as cancelled") }
+        assertTrue(uncaught.isEmpty(), "upstream CancellationException must not trigger CoroutineExceptionHandler")
+        assertTrue(parentJob.children.toList().isEmpty(), "last departing participant must cancel/join owner and retire entry")
+
+        val nextValues = mutableListOf<CacheRead<Int>>()
+        reads.observe("key") { flow { emit(CacheRead.Hit(2, 100L)) } }.collect { nextValues += it }
+        assertEquals<List<CacheRead<Int>>>(listOf(CacheRead.Hit(2, 100L)), nextValues)
+
+        parentJob.cancelAndJoin()
+        assertTrue(uncaught.isEmpty())
     }
 }

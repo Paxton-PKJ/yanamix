@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,14 +38,33 @@ internal class SharedCacheReadSource<K, T>(
     fun observe(key: K, source: suspend () -> Flow<CacheRead<T>>): Flow<CacheRead<T>> = flow {
         val entry = acquire(key, source, currentCoroutineContext())
         try {
-            entry.updates.onSubscription { entry.upstream.start() }
-                .takeWhile { it !== Update.Completed }.collect { update ->
-                when (update) {
-                    is Update.Value -> emit(update.read)
-                    is Update.Failed -> throw update.error
-                    Update.Completed -> error("Completed updates are consumed by takeWhile")
+            var failure: Throwable? = null
+            coroutineScope {
+                val collectorJob = coroutineContext[Job]!!
+                val cancellationHandle = entry.upstream.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) {
+                        collectorJob.cancel(cause)
+                    }
+                }
+                try {
+                    entry.updates.onSubscription { entry.upstream.start() }
+                        .takeWhile { update ->
+                            when (update) {
+                                is Update.Value -> true
+                                is Update.Failed -> {
+                                    failure = update.error
+                                    false
+                                }
+                                Update.Completed -> false
+                            }
+                        }.collect { update ->
+                            emit((update as Update.Value).read)
+                        }
+                } finally {
+                    cancellationHandle.dispose()
                 }
             }
+            failure?.let { throw it }
         } finally {
             withContext(NonCancellable) {
                 val closing = mutex.withLock {
