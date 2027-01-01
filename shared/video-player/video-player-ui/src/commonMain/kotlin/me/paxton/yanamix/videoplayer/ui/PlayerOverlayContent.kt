@@ -46,6 +46,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
@@ -98,6 +99,8 @@ val LocalOverlayViewportSize = staticCompositionLocalOf { IntSize.Zero }
 // 徒增 resize 期开销）。
 internal val LocalOverlayWindowOrigin = compositionLocalOf { IntOffset.Zero }
 
+internal const val PlayerOverlayRootTestTag = "player_overlay_root"
+
 /**
  * 控件叠加层可见性状态
  */
@@ -142,9 +145,7 @@ fun PlayerOverlayContent(
     commandError: PlayerError?,
     onPlayPause: () -> Unit,
     onSeek: (Duration) -> Unit,
-    // Stop button removed from the overlay; the command chain is kept so callers (and a future
-    // keyboard/remote Stop binding) still reach MediaPlayer.stop without re-threading every layer.
-    @Suppress("UNUSED_PARAMETER") onStop: () -> Unit,
+    onStop: () -> Unit,
     onExit: () -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
@@ -220,9 +221,11 @@ fun PlayerOverlayContent(
     val visibilityController = rememberOverlayVisibilityController()
     val visibilityState = visibilityController.visibilityState
     val rootFocusRequester = remember { FocusRequester() }
-    val primaryControlFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
     val speedValueFocusRequester = remember { FocusRequester() }
     var restoreSpeedValueFocusVersion by remember { mutableIntStateOf(0) }
+    var pendingPlayPauseFocus by remember { mutableStateOf(false) }
+    var menuDismissSignal by remember { mutableIntStateOf(0) }
     var consumedKeyUpKey by remember { mutableStateOf<Key?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -251,7 +254,12 @@ fun PlayerOverlayContent(
     val positionProviderState = rememberUpdatedState(positionProvider)
     val brightnessState = rememberUpdatedState(brightnessFraction)
     val volumeState = rememberUpdatedState(volumeFraction)
+    val stateState = rememberUpdatedState(state)
+    val onPlayPauseState = rememberUpdatedState(onPlayPause)
     val onSeekState = rememberUpdatedState(onSeek)
+    val onStopState = rememberUpdatedState(onStop)
+    val onPlayNextState = rememberUpdatedState(onPlayNext)
+    val onPlayPreviousState = rememberUpdatedState(onPlayPrevious)
     val onBrightnessState = rememberUpdatedState(onBrightnessChange)
     val onVolumeState = rememberUpdatedState(onVolumeChange)
     val optionsState = rememberUpdatedState(interactionOptions)
@@ -275,24 +283,37 @@ fun PlayerOverlayContent(
         forceVisible = forceVisible,
     )
 
-    // 键盘唤醒后等待控件条重新组合，再将焦点落到主播放/暂停按钮（复用 PlayerPageLockOverlay 的 pendingFocus 模式）。
+    // 键盘/遥控唤醒后等待控件条重新组合，再将焦点落到主播放/暂停按钮（复用 PlayerPageLockOverlay 的 pendingFocus 模式）。
     LaunchedEffect(visibilityState, visibilityController.pendingFocus) {
         if (visibilityController.consumePendingFocus()) {
-            runCatching { primaryControlFocusRequester.requestFocus() }
+            runCatching { playPauseFocusRequester.requestFocus() }
         }
     }
 
-    // 首次进入组合时将焦点落在可聚焦的根唤醒目标上（isFocused=true，hasDescendantFocus=false，不影响初始自动隐藏），
+    // 首次进入组合时：Remote 档位将初始焦点落到 Play/Pause，确保方向键立即可用；
+    // 其余档位将焦点落在可聚焦的根唤醒目标上（isFocused=true，hasDescendantFocus=false，不影响初始自动隐藏），
     // 确保用户无需先点按即可直接响应键盘导航或 Escape/Back。
-    LaunchedEffect(Unit) {
-        runCatching { rootFocusRequester.requestFocus() }
+    LaunchedEffect(inputProfile) {
+        if (inputProfile == InputProfile.Remote) {
+            pendingPlayPauseFocus = true
+        } else {
+            runCatching { rootFocusRequester.requestFocus() }
+        }
     }
 
-    // 控件进入 Hidden 后将焦点保持在可聚焦的根唤醒目标上，确保后续首次 Tab / 方向键 / Enter / Space / Menu
+    // 控件进入 Hidden 后将焦点保持在可聚焦的根唤醒目标上，确保后续首次 Tab / 方向键 / Enter / Space / Menu / 媒体键
     // 即可直接命中 onPreviewKeyEvent 唤醒控件，而不影响 PlayerPositionReadScope 零重组语义。
     LaunchedEffect(visibilityState) {
         if (visibilityState == OverlayVisibilityState.Hidden) {
             runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
+
+    // Remote 档位初始进入或关闭弹层/倍速轮盘后将焦点移交到 Play/Pause 按钮（不改变 isKeyboardFocusActive）。
+    LaunchedEffect(pendingPlayPauseFocus, visibilityState) {
+        if (pendingPlayPauseFocus && visibilityState != OverlayVisibilityState.Hidden) {
+            runCatching { playPauseFocusRequester.requestFocus() }
+            pendingPlayPauseFocus = false
         }
     }
 
@@ -316,6 +337,7 @@ fun PlayerOverlayContent(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .testTag(PlayerOverlayRootTestTag)
             .focusRequester(rootFocusRequester)
             .onFocusChanged { focusState ->
                 visibilityController.onFocusChanged(
@@ -328,34 +350,147 @@ fun PlayerOverlayContent(
                     consumedKeyUpKey = null
                     return@onPreviewKeyEvent true
                 }
+                if (event.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
+
                 val hasSystemModifier = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed
-                if (!hasSystemModifier && visibilityState != OverlayVisibilityState.Visible && isOverlayWakeKey(key)) {
-                    if (event.type == KeyEventType.KeyDown) {
-                        consumedKeyUpKey = key
-                        visibilityController.wakeAndRequestFocus()
+                if (hasSystemModifier) {
+                    return@onPreviewKeyEvent false
+                }
+
+                val isVisible = visibilityState == OverlayVisibilityState.Visible
+                val hasOpenModal = speedWheelExpanded || menuExpanded
+                val action = mapPlayerKeyEventToAction(
+                    event = event,
+                    overlayVisible = isVisible,
+                    hasOpenModal = hasOpenModal,
+                )
+
+                if (action != null) {
+                    when (action) {
+                        PlayerKeyAction.WakeOverlay -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                        }
+
+                        PlayerKeyAction.TogglePlayPause -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            if (stateState.value != PlayerState.Released) {
+                                onPlayPauseState.value()
+                            }
+                        }
+
+                        PlayerKeyAction.Play -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            val currentState = stateState.value
+                            if (currentState != PlayerState.Released && !playerShowsPauseAction(currentState)) {
+                                onPlayPauseState.value()
+                            }
+                        }
+
+                        PlayerKeyAction.Pause -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            val currentState = stateState.value
+                            if (currentState != PlayerState.Released && playerShowsPauseAction(currentState)) {
+                                onPlayPauseState.value()
+                            }
+                        }
+
+                        PlayerKeyAction.Stop -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            if (stateState.value != PlayerState.Released) {
+                                onStopState.value()
+                            }
+                        }
+
+                        is PlayerKeyAction.StepSeek -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            if (stateState.value != PlayerState.Released) {
+                                val target = computeStepSeekTarget(
+                                    position = positionProviderState.value(),
+                                    delta = action.delta,
+                                )
+                                onSeekState.value(target)
+                            }
+                        }
+
+                        PlayerKeyAction.NextEpisode -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            onPlayNextState.value?.invoke()
+                        }
+
+                        PlayerKeyAction.PreviousEpisode -> {
+                            if (!isVisible) {
+                                visibilityController.wakeAndRequestFocus()
+                            } else {
+                                visibilityController.onKeyboardInteraction()
+                            }
+                            onPlayPreviousState.value?.invoke()
+                        }
+
+                        PlayerKeyAction.DismissModal -> {
+                            if (speedWheelExpanded) {
+                                speedWheelExpanded = false
+                                visibilityController.onKeyboardInteraction()
+                                if (inputProfile == InputProfile.Remote) {
+                                    pendingPlayPauseFocus = true
+                                } else {
+                                    restoreSpeedValueFocusVersion += 1
+                                }
+                            } else if (menuExpanded) {
+                                menuDismissSignal += 1
+                                menuExpanded = false
+                                visibilityController.onKeyboardInteraction()
+                                pendingPlayPauseFocus = true
+                            }
+                        }
                     }
+                    consumedKeyUpKey = key
                     return@onPreviewKeyEvent true
                 }
-                if (!hasSystemModifier && visibilityState == OverlayVisibilityState.Visible && isOverlayDismissKey(key)) {
-                    if (speedWheelExpanded) {
-                        if (event.type == KeyEventType.KeyDown) {
-                            consumedKeyUpKey = key
-                            speedWheelExpanded = false
-                            restoreSpeedValueFocusVersion += 1
-                            visibilityController.onKeyboardInteraction()
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (!menuExpanded) {
-                        if (event.type == KeyEventType.KeyDown) {
-                            consumedKeyUpKey = key
-                            visibilityController.hideNow()
-                            runCatching { rootFocusRequester.requestFocus() }
-                        }
-                        return@onPreviewKeyEvent true
-                    }
+
+                if (!isVisible && isOverlayWakeKey(key)) {
+                    consumedKeyUpKey = key
+                    visibilityController.wakeAndRequestFocus()
+                    return@onPreviewKeyEvent true
                 }
-                if (event.type == KeyEventType.KeyDown && visibilityState == OverlayVisibilityState.Visible) {
+
+                if (isVisible && isOverlayDismissKey(key) && !hasOpenModal) {
+                    consumedKeyUpKey = key
+                    visibilityController.hideNow()
+                    runCatching { rootFocusRequester.requestFocus() }
+                    return@onPreviewKeyEvent true
+                }
+
+                if (isVisible) {
                     visibilityController.onKeyboardInteraction()
                 }
                 false
@@ -524,7 +659,6 @@ fun PlayerOverlayContent(
                     commandError = commandError,
                     seekPreviewImageUrl = seekPreviewImageUrl,
                     showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
-                    primaryControlFocusRequester = primaryControlFocusRequester,
                     onPlayPause = {
                         onUserInteraction()
                         onPlayPause()
@@ -563,8 +697,12 @@ fun PlayerOverlayContent(
                         }
                     },
                     onMenuExpandedChange = { expanded ->
+                        val wasExpanded = menuExpanded
                         menuExpanded = expanded
                         onUserInteraction()
+                        if (wasExpanded && !expanded && inputProfile == InputProfile.Remote) {
+                            pendingPlayPauseFocus = true
+                        }
                     },
                     episodeLabel = episodeLabel,
                     showEpisodeNavigation = showEpisodeNavigation,
@@ -595,6 +733,13 @@ fun PlayerOverlayContent(
                         { mode ->
                             onUserInteraction()
                             select(mode)
+                        }
+                    },
+                    playPauseFocusRequester = playPauseFocusRequester,
+                    menuDismissSignal = menuDismissSignal,
+                    onFocusActivity = {
+                        if (visibilityState != OverlayVisibilityState.Hidden) {
+                            onUserInteraction()
                         }
                     },
                     strings = strings,
