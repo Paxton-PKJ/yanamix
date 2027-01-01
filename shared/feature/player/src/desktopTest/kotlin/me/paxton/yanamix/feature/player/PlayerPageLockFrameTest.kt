@@ -6,9 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocusable
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -302,6 +304,43 @@ class PlayerPageLockFrameTest {
     }
 
     @Test
+    fun feedbackBannerStackRendersReportingNoticeWithWarningSeverityAndDismissesCleanly() {
+        runComposeUiTest {
+            var reportingNotice by mutableStateOf<UiText?>(
+                UiText.Resource(AppStrings.player_reporting_network_failed),
+            )
+
+            setContent {
+                MaterialTheme {
+                    PlayerPageLockFrame(lockState = PlayerPageLockState(), onUnlock = {}) {
+                        PlayerFeedbackBannerStack(
+                            locked = false,
+                            lockNotice = null,
+                            onDismissLockNotice = {},
+                            screenshotNotice = null,
+                            onDismissScreenshotNotice = {},
+                            danmakuFeedbackNotice = null,
+                            onDismissDanmakuFeedback = {},
+                            reportingNotice = reportingNotice,
+                            onDismissReportingNotice = { reportingNotice = null },
+                        )
+                    }
+                }
+            }
+
+            onAllNodesWithTag(PlayerFeedbackBannerTag).assertCountEquals(1)
+            onNodeWithTag(
+                playerFeedbackSeverityIconTag(AppSnackbarSeverity.Warning),
+                useUnmergedTree = true,
+            ).assertExists()
+
+            onNodeWithTag(PlayerFeedbackBannerDismissTag).assertExists().performClick()
+            waitForIdle()
+            onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun lockedBodySuppressesAllPlayerFeedbackBannersLeavingOnlyUnlockButton() {
         runComposeUiTest {
             setContent {
@@ -328,6 +367,8 @@ class PlayerPageLockFrameTest {
                             onDismissScreenshotNotice = {},
                             danmakuFeedbackNotice = "弹幕选集绑定保存失败。",
                             onDismissDanmakuFeedback = {},
+                            reportingNotice = UiText.Resource(AppStrings.player_reporting_network_failed),
+                            onDismissReportingNotice = {},
                         )
                     }
                 }

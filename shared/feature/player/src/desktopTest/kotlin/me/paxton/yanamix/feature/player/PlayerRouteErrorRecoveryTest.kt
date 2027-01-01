@@ -5,7 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -76,6 +80,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerDismissTag
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerTag
+import me.paxton.yanamix.ui.foundation.component.playerFeedbackSeverityIconTag
 import me.paxton.yanamix.ui.foundation.i18n.presentPlayerErrorCode
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppString
@@ -1334,7 +1342,12 @@ class PlayerRouteErrorRecoveryTest {
             assertEquals(PlayerState.Playing, f.player.state.value)
             onNodeWithText(retryLabel).assertDoesNotExist()
             onNodeWithText("SocketTimeoutException: raw host 10.0.0.1").assertDoesNotExist()
-            onNodeWithText(reportingNetworkFailedLabel).assertExists()
+            onAllNodesWithText(reportingNetworkFailedLabel).assertCountEquals(1)
+            onAllNodesWithTag(PlayerFeedbackBannerTag).assertCountEquals(1)
+            onNodeWithTag(
+                playerFeedbackSeverityIconTag(AppSnackbarSeverity.Warning),
+                useUnmergedTree = true,
+            ).assertExists()
 
             // Structured warning logged through appLogger with Playback domain.
             assertTrue(
@@ -1361,10 +1374,12 @@ class PlayerRouteErrorRecoveryTest {
             waitUntil { f.useCase.stoppedSessions.isNotEmpty() }
             waitForIdle()
 
-            // Notice is dismissible by the user.
+            // Notice is dismissible by the user via the unified PlayerFeedbackBanner dismiss button.
+            onNodeWithTag(PlayerFeedbackBannerDismissTag).assertExists()
             onNodeWithContentDescription(dismissNoticeLabel).assertExists().performClick()
             waitForIdle()
             onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+            onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
         }
 
     @Test
@@ -1450,15 +1465,17 @@ class PlayerRouteErrorRecoveryTest {
         waitForIdle()
         onNodeWithText(reportingNetworkFailedLabel).assertExists()
 
-        // 1) Page lock hides reporting notice; unlocking reveals it.
+        // 1) Page lock hides reporting notice; unlocking reveals it in a single PlayerFeedbackBanner.
         f.lockState.lock()
         waitForIdle()
         onNodeWithContentDescription(unlockLabel).assertExists()
         onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+        onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
 
         f.lockState.unlock()
         waitForIdle()
-        onNodeWithText(reportingNetworkFailedLabel).assertExists()
+        onAllNodesWithText(reportingNetworkFailedLabel).assertCountEquals(1)
+        onAllNodesWithTag(PlayerFeedbackBannerTag).assertCountEquals(1)
 
         // 2) Switching episodes clears the reporting notice.
         f.useCase.startReportFailure = null
@@ -1484,6 +1501,7 @@ class PlayerRouteErrorRecoveryTest {
         onNodeWithText(playbackFailedLabel).assertExists()
         onNodeWithText("ep2 fatal", substring = true).assertDoesNotExist()
         onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+        onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
 
         onNodeWithText(retryLabel).performClick()
         waitUntil { f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
