@@ -73,8 +73,11 @@ fun desktopPlatformModule(): Module = module {
 		PlatformLogResources(
 			logsDirectory = File(get<AppFileSystem>().directories.logs.value),
 			delegate = DesktopAppLogger,
+			defaultMinLevel = resolveDesktopDefaultLogLevel(),
+			settingsStore = get(),
 		)
 	} onClose { it?.close() }
+	single { get<PlatformLogResources>().levelController }
 	single { get<PlatformLogResources>().storage } bind LogStorage::class
 	single<AppLogger> { get<PlatformLogResources>().logger }
 	single {
@@ -98,6 +101,27 @@ fun desktopPlatformModule(): Module = module {
 			crashReporter = get(),
 		)
 	} bind PlatformServices::class
+}
+
+internal const val DESKTOP_LOG_LEVEL_PROPERTY = "yanamix.log.level"
+internal const val DESKTOP_BUILD_MODE_PROPERTY = "yanamix.build.mode"
+private const val JPACKAGE_APP_PATH_PROPERTY = "jpackage.app-path"
+
+internal fun resolveDesktopDefaultLogLevel(
+	explicitLevel: String? = System.getProperty(DESKTOP_LOG_LEVEL_PROPERTY),
+	buildMode: String? = System.getProperty(DESKTOP_BUILD_MODE_PROPERTY),
+	jpackageAppPath: String? = System.getProperty(JPACKAGE_APP_PATH_PROPERTY),
+): LogLevel {
+	explicitLevel?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+		LogLevel.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { return it }
+	}
+	buildMode?.trim()?.lowercase(Locale.ROOT)?.let { mode ->
+		when (mode) {
+			"release" -> return LogLevel.Info
+			"debug" -> return LogLevel.Verbose
+		}
+	}
+	return if (!jpackageAppPath.isNullOrBlank()) LogLevel.Info else LogLevel.Verbose
 }
 
 class DesktopTokenStore(private val secureStorage: SecureStorage) : TokenStore {

@@ -252,7 +252,7 @@ class AndroidMediampMediaPlayerStateTest {
     @Test
     fun selfCancellationFromObserveDoesNotDeadlockAndCancelsSiblingObservers() = runTest {
         val attachments = AndroidMediampAttachments<String>()
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val activeEpoch = epoch.begin()
         dispatcher.beginSession(activeEpoch)
@@ -313,7 +313,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun highFrequencyPositionAndBufferingCoalesceWithoutDroppingCriticalEventsOrGrowingBacklog() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val sessionEpoch = 1L
         dispatcher.beginSession(sessionEpoch)
 
@@ -395,7 +395,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun causalOrderingDeliversFinalPositionStrictlyBeforePausedStoppedAndCompleted() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val sessionEpoch = 1L
         dispatcher.beginSession(sessionEpoch)
 
@@ -456,7 +456,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun lateEventsFromSupersededSessionNeverPolluteNewSessionOrReplay() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
 
         val liveCollected = mutableListOf<PlayerEvent>()
@@ -535,7 +535,7 @@ class AndroidMediampMediaPlayerStateTest {
     @Test
     fun errorDetachmentAndReleaseNeverBlockOnStalledNetworkCollector() = runTest {
         val attachments = AndroidMediampAttachments<String>()
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val activeEpoch = epoch.begin()
         dispatcher.beginSession(activeEpoch)
@@ -627,7 +627,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun pausedExistingSubscriberDoesNotDeliverOldSessionEventsToNewBridgeAfterEpisodeSwitch() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
 
         val gate = CompletableDeferred<Unit>()
@@ -716,7 +716,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun pausedExistingSubscriberReceivesOldSessionTerminalStateWhenNotSupersededByNewSession() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val session1 = 1L
         dispatcher.beginSession(session1)
 
@@ -764,7 +764,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun sustainedInterleavedPositionAndCriticalEventsStayBoundedInQueueAndReplay() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val sessionEpoch = 1L
         dispatcher.beginSession(sessionEpoch)
 
@@ -822,11 +822,11 @@ class AndroidMediampMediaPlayerStateTest {
         assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.ErrorOccurred(terminalError)))
 
         assertTrue(
-            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            dispatcher.maxSubscriberQueueSize() <= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
             "Subscriber queue grew unbounded: ${dispatcher.maxSubscriberQueueSize()}",
         )
         assertTrue(
-            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS,
+            dispatcher.replaySnapshot().size <= MediampEventHub.MAX_REPLAY_SLOTS,
             "Replay buffer grew unbounded: ${dispatcher.replaySnapshot().size}",
         )
         assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected subscriber compaction to run under sustained load")
@@ -852,7 +852,7 @@ class AndroidMediampMediaPlayerStateTest {
         testScheduler.advanceUntilIdle()
         lateCollector.cancel()
 
-        assertTrue(lateCollected.size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS)
+        assertTrue(lateCollected.size <= MediampEventHub.MAX_REPLAY_SLOTS)
         assertTrue(lateCollected.contains(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
         assertTrue(lateCollected.contains(PlayerEvent.TracksChanged(tracks, userSelection, TrackChangeOrigin.User)))
         assertTrue(lateCollected.contains(PlayerEvent.PlaybackCompleted()))
@@ -861,7 +861,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun pausedExistingSubscriberPreservesAllDistinctSeekPauseAndResumeCheckpointsInCausalOrderAcrossCompaction() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val sessionEpoch = 1L
         dispatcher.beginSession(sessionEpoch)
 
@@ -922,7 +922,7 @@ class AndroidMediampMediaPlayerStateTest {
 
         // New subscriber state replay is strictly O(1) bounded and separate from existing subscriber reliable delivery.
         assertTrue(
-            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS,
+            dispatcher.replaySnapshot().size <= MediampEventHub.MAX_REPLAY_SLOTS,
             "New-subscriber state replay grew unbounded: ${dispatcher.replaySnapshot().size}",
         )
 
@@ -948,7 +948,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun productionPauseWithInterleavedBufferingPreservesExactConsumedPositionsAcrossCompaction() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val sessionEpoch = 1L
         dispatcher.beginSession(sessionEpoch)
 
@@ -1018,7 +1018,7 @@ class AndroidMediampMediaPlayerStateTest {
     @Test
     fun bufferingBetweenFinalPositionAndPauseStopCompleteStillPreservesExactConsumedPositions() = runTest {
         // Case A: BufferingChanged arrives AFTER final PositionChanged and BEFORE Paused / Completed
-        val dispatcherA = AndroidMediampEventDispatcher()
+        val dispatcherA = MediampEventHub()
         dispatcherA.beginSession(1L)
         val gateA = CompletableDeferred<Unit>()
         val firstA = CompletableDeferred<Unit>()
@@ -1080,7 +1080,7 @@ class AndroidMediampMediaPlayerStateTest {
         assertEquals(finalCompletedPos, consumedCompletedPos)
 
         // Case B: BufferingChanged arrives AFTER final PositionChanged and BEFORE Stopped
-        val dispatcherB = AndroidMediampEventDispatcher()
+        val dispatcherB = MediampEventHub()
         dispatcherB.beginSession(1L)
         val gateB = CompletableDeferred<Unit>()
         val firstB = CompletableDeferred<Unit>()
@@ -1131,7 +1131,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun purePositionAndBufferingInterleavingStaysAtTwoSlotsWithZeroCompactions() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val gate = CompletableDeferred<Unit>()
@@ -1180,7 +1180,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun distinctActionFailedFloodDoesNotRescanOnEveryAppendAndKeepsReplayBounded() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val sessionEpoch = 1L
         dispatcher.beginSession(sessionEpoch)
 
@@ -1210,7 +1210,7 @@ class AndroidMediampMediaPlayerStateTest {
 
         // Replay for new subscribers must stay strictly O(1) bounded even under distinct ActionFailed flood.
         assertTrue(
-            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS,
+            dispatcher.replaySnapshot().size <= MediampEventHub.MAX_REPLAY_SLOTS,
             "Replay buffer grew unbounded under distinct ActionFailed flood: ${dispatcher.replaySnapshot().size}",
         )
         // Subscriber compaction must NOT rescan on every append (geometric backoff -> O(log N) scans).
@@ -1243,7 +1243,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun currentSessionSnapshotCoversNormalPlaybackCompletionFailureStopReleaseAndEpisodeBIsolation() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val tracks = PlayerTracks(audio = listOf(PlayerAudioTrack("a1", language = "ja")))
         val userTrackEvent = PlayerEvent.TracksChanged(
@@ -1410,7 +1410,7 @@ class AndroidMediampMediaPlayerStateTest {
     @Test
     fun continuousProductionSeekAndPauseOverloadSignalsAndReclaimsOnRecoverySwitchAndExit() = runTest {
         val overloadSignals = mutableListOf<SubscriberOverloadSignal>()
-        val dispatcher = AndroidMediampEventDispatcher(onOverload = { overloadSignals += it })
+        val dispatcher = MediampEventHub(onOverload = { overloadSignals += it })
         val epoch = AndroidMediampMediaPlayerEpoch()
         val session1 = epoch.begin()
         dispatcher.beginSession(session1)
@@ -1457,9 +1457,9 @@ class AndroidMediampMediaPlayerStateTest {
         // Overload callback must fire outside lock with accurate session/backlog diagnostics, while replay stays O(1)
         // and compaction stays logarithmic (no O(N^2) rescanning).
         assertTrue(overloadSignals.isNotEmpty(), "Expected executable onOverload signal during sustained seek/pause stall")
-        assertTrue(overloadSignals.all { it.sessionEpoch == session1 && it.pendingSize >= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK })
+        assertTrue(overloadSignals.all { it.sessionEpoch == session1 && it.pendingSize >= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK })
         assertTrue(dispatcher.hasOverloadedSubscriber())
-        assertTrue(dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS)
+        assertTrue(dispatcher.replaySnapshot().size <= MediampEventHub.MAX_REPLAY_SLOTS)
         assertTrue(dispatcher.totalSubscriberCompactionCount() <= 8)
 
         // Phase 2 (Recovery): unblocking consumer drains every seek & pause with exact positions and clears overload.
@@ -1504,7 +1504,7 @@ class AndroidMediampMediaPlayerStateTest {
             assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
             assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing)))
         }
-        assertTrue(dispatcher.maxSubscriberQueueSize() >= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK)
+        assertTrue(dispatcher.maxSubscriberQueueSize() >= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK)
         assertEquals(60_000.milliseconds, dispatcher.currentSessionSnapshot().latestPosition)
 
         // Episode switch reclaims stalled queue immediately.
@@ -1527,7 +1527,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun unconfinedSubscriberSynchronousUnsubscribeDoesNotThrowOrDropSubsequentSubscriberEvents() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val other = mutableListOf<PlayerEvent>()
@@ -1553,7 +1553,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun unconfinedSubscriberReentrantEmitAndUnsubscribePreservesExactlyOnceCausalOrder() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val event1 = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
@@ -1597,7 +1597,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun pausedToBufferingToPlayingResumePreservesEveryPauseResumeAndPositionAcrossCompaction() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val gate = CompletableDeferred<Unit>()
@@ -1664,7 +1664,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun purePlayingBufferingJitterStillCompactsWithinSinglePlaybackInterval() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val gate = CompletableDeferred<Unit>()
@@ -1691,7 +1691,7 @@ class AndroidMediampMediaPlayerStateTest {
         }
         assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected jitter compaction to trigger")
         assertTrue(
-            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            dispatcher.maxSubscriberQueueSize() <= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
             "Pure Playing <-> Buffering jitter was not compacted: size=${dispatcher.maxSubscriberQueueSize()}",
         )
 
@@ -1711,7 +1711,7 @@ class AndroidMediampMediaPlayerStateTest {
         }
 
         assertTrue(
-            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            dispatcher.maxSubscriberQueueSize() <= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
             "Mixed pause/resume + jitter backlog exceeded watermark: ${dispatcher.maxSubscriberQueueSize()}",
         )
 
@@ -1759,7 +1759,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun pausedToBufferingToPlayingResumePreservesEveryConsumedResumePositionAcrossCompaction() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val gate = CompletableDeferred<Unit>()
@@ -1840,7 +1840,7 @@ class AndroidMediampMediaPlayerStateTest {
 
     @Test
     fun purePlayingBufferingJitterWithPositionTicksStillCompactsWithinSinglePlaybackInterval() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         dispatcher.beginSession(1L)
 
         val gate = CompletableDeferred<Unit>()
@@ -1869,7 +1869,7 @@ class AndroidMediampMediaPlayerStateTest {
 
         assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected jitter compaction to trigger")
         assertTrue(
-            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            dispatcher.maxSubscriberQueueSize() <= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
             "Pure Playing <-> Buffering jitter with position ticks exceeded watermark: size=${dispatcher.maxSubscriberQueueSize()}",
         )
 
@@ -1880,7 +1880,7 @@ class AndroidMediampMediaPlayerStateTest {
         val positionEvents = collected.drop(1).filterIsInstance<PlayerEvent.PositionChanged>()
         assertEquals(PlayerPosition(20_050.milliseconds), positionEvents.last().position)
         assertTrue(
-            positionEvents.size <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            positionEvents.size <= MediampEventHub.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
             "Expected intermediate jitter positions to be compacted, got ${positionEvents.size}",
         )
     }
@@ -1915,7 +1915,7 @@ class AndroidMediampMediaPlayerStateTest {
     @Test
     fun bufferingTrackerAdvancesForwardRangeAndClearsOnStopAndRelease() = runTest {
         val tracker = AndroidMediampBufferingTracker()
-        val dispatcher = AndroidMediampEventDispatcher()
+        val dispatcher = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
 
         val collected = mutableListOf<PlayerBufferingState>()

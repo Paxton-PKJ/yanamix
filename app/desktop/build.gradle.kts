@@ -11,6 +11,7 @@ plugins {
 
 dependencies {
     implementation(project(":shared:app-shell"))
+    implementation(project(":shared:ui:foundation"))
     implementation(project(":shared:data"))
     implementation(project(":shared:platform:api"))
     implementation(project(":shared:platform:desktop"))

@@ -7,14 +7,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 /** Keeps producer shutdown ahead of the disk drain, regardless of DI definition disposal order. */
 class PlatformLogResources(
     logsDirectory: File,
     delegate: AppLogger,
     onFailure: (String, Throwable) -> Unit = ::reportLogStorageFailureToStderr,
+    defaultMinLevel: LogLevel = LogLevel.Verbose,
+    settingsStore: SettingsStore? = null,
 ) {
     private val job = SupervisorJob()
     private val exceptionHandler = CoroutineExceptionHandler { _, failure ->
@@ -23,12 +27,30 @@ class PlatformLogResources(
         }
     }
     internal val scope = CoroutineScope(job + Dispatchers.IO + exceptionHandler)
+    val levelController = LogLevelController(
+        defaultLevel = defaultMinLevel,
+        settingsStore = settingsStore,
+        onFailure = onFailure,
+    )
     val storage = PersistentLogStorage(
         logsDirectory = logsDirectory,
         scope = scope,
         onFailure = onFailure,
     )
-    val logger = StorageBackedLogger(delegate, storage, scope)
+    val logger = StorageBackedLogger(
+        delegate = delegate,
+        sink = storage,
+        scope = scope,
+        levelController = levelController,
+    )
+
+    init {
+        if (settingsStore != null) {
+            scope.launch(Dispatchers.IO) {
+                levelController.loadPersistedOverride()
+            }
+        }
+    }
 
     /**
      * Bounded best-effort flush for crash shutdown paths: waits up to [timeoutMillis] for queued

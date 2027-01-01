@@ -25,14 +25,14 @@ class AndroidMediampExceptionHandlerTest {
 
     @Test
     fun uncaughtExceptionInActiveSessionLogsAndEmitsNonBlockingErrorOccurred() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val sessionEpoch = epoch.begin()
-        dispatcher.beginSession(sessionEpoch)
+        eventHub.beginSession(sessionEpoch)
 
         val logged = mutableListOf<Pair<String, Throwable>>()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { epoch.current },
             isReleased = { epoch.released },
             logError = { message, cause -> logged.add(message to cause) },
@@ -40,7 +40,7 @@ class AndroidMediampExceptionHandlerTest {
 
         val received = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            received.add(dispatcher.events.first { it is PlayerEvent.ErrorOccurred })
+            received.add(eventHub.events.first { it is PlayerEvent.ErrorOccurred })
         }
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + handler)
@@ -53,18 +53,19 @@ class AndroidMediampExceptionHandlerTest {
         assertEquals(failure, logged.single().second)
 
         val errorEvent = assertIs<PlayerEvent.ErrorOccurred>(received.single())
+        assertEquals(sessionEpoch, errorEvent.sessionEpoch)
         val backendFailure = assertIs<PlayerError.BackendFailure>(errorEvent.error)
         assertEquals("android-observer-boom", backendFailure.cause)
-        assertEquals(errorEvent, dispatcher.currentSessionSnapshot().terminalEvent)
+        assertEquals(errorEvent, eventHub.currentSessionSnapshot().terminalEvent)
     }
 
     @Test
     fun uncaughtExceptionWithoutActiveSessionPublishesLifecycleErrorNonBlockingly() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val logged = mutableListOf<Pair<String, Throwable>>()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { epoch.current },
             isReleased = { epoch.released },
             logError = { message, cause -> logged.add(message to cause) },
@@ -74,7 +75,7 @@ class AndroidMediampExceptionHandlerTest {
         val subscriberGate = CompletableDeferred<Unit>()
         val received = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            dispatcher.events.collect { event ->
+            eventHub.events.collect { event ->
                 subscriberGate.await()
                 received.add(event)
                 if (event is PlayerEvent.ErrorOccurred) {
@@ -94,20 +95,21 @@ class AndroidMediampExceptionHandlerTest {
         collector.join()
 
         val errorEvent = assertIs<PlayerEvent.ErrorOccurred>(received.single())
+        assertEquals(null, errorEvent.sessionEpoch)
         val backendFailure = assertIs<PlayerError.BackendFailure>(errorEvent.error)
         assertEquals("android-lifecycle-boom", backendFailure.cause)
     }
 
     @Test
     fun cancellationExceptionIsIgnoredByHandler() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val sessionEpoch = epoch.begin()
-        dispatcher.beginSession(sessionEpoch)
+        eventHub.beginSession(sessionEpoch)
 
         val logged = mutableListOf<Pair<String, Throwable>>()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { epoch.current },
             isReleased = { epoch.released },
             logError = { message, cause -> logged.add(message to cause) },
@@ -119,20 +121,20 @@ class AndroidMediampExceptionHandlerTest {
 
         assertTrue(logged.isEmpty(), "CancellationException must not be logged as an uncaught error")
         assertTrue(
-            dispatcher.replaySnapshot().none { it is PlayerEvent.ErrorOccurred },
+            eventHub.replaySnapshot().none { it is PlayerEvent.ErrorOccurred },
             "CancellationException must not emit ErrorOccurred",
         )
     }
 
     @Test
     fun releasedPlayerLogsUncaughtExceptionWithoutEmittingPostReleaseError() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         epoch.release()
 
         val logged = mutableListOf<Pair<String, Throwable>>()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { epoch.current },
             isReleased = { epoch.released },
             logError = { message, cause -> logged.add(message to cause) },
@@ -144,22 +146,22 @@ class AndroidMediampExceptionHandlerTest {
         assertEquals(1, logged.size)
         assertTrue(logged.single().first.contains("post-release-boom"))
         assertTrue(
-            dispatcher.replaySnapshot().none { it is PlayerEvent.ErrorOccurred },
+            eventHub.replaySnapshot().none { it is PlayerEvent.ErrorOccurred },
             "Released player must not emit ErrorOccurred after release",
         )
     }
 
     @Test
     fun uncaughtExceptionForwardsToBackgroundFailureCallbackAndEmitsErrorOccurred() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val sessionEpoch = epoch.begin()
-        dispatcher.beginSession(sessionEpoch)
+        eventHub.beginSession(sessionEpoch)
 
         val fallbackLogged = mutableListOf<Pair<String, Throwable>>()
         val routed = mutableListOf<Pair<String, Throwable>>()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { epoch.current },
             isReleased = { epoch.released },
             logError = { message, cause -> fallbackLogged.add(message to cause) },
@@ -168,7 +170,7 @@ class AndroidMediampExceptionHandlerTest {
 
         val received = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            received.add(dispatcher.events.first { it is PlayerEvent.ErrorOccurred })
+            received.add(eventHub.events.first { it is PlayerEvent.ErrorOccurred })
         }
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + handler)
@@ -183,20 +185,21 @@ class AndroidMediampExceptionHandlerTest {
         assertTrue(fallbackLogged.isEmpty(), "Fallback logError should not fire when onBackgroundFailure succeeds")
 
         val errorEvent = assertIs<PlayerEvent.ErrorOccurred>(received.single())
+        assertEquals(sessionEpoch, errorEvent.sessionEpoch)
         val backendFailure = assertIs<PlayerError.BackendFailure>(errorEvent.error)
         assertEquals("android-routed-boom", backendFailure.cause)
     }
 
     @Test
     fun throwingBackgroundFailureCallbackFallsBackToLogErrorAndStillEmitsErrorOccurred() = runTest {
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val epoch = AndroidMediampMediaPlayerEpoch()
         val sessionEpoch = epoch.begin()
-        dispatcher.beginSession(sessionEpoch)
+        eventHub.beginSession(sessionEpoch)
 
         val fallbackLogged = mutableListOf<Pair<String, Throwable>>()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { epoch.current },
             isReleased = { epoch.released },
             logError = { message, cause -> fallbackLogged.add(message to cause) },
@@ -205,7 +208,7 @@ class AndroidMediampExceptionHandlerTest {
 
         val received = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            received.add(dispatcher.events.first { it is PlayerEvent.ErrorOccurred })
+            received.add(eventHub.events.first { it is PlayerEvent.ErrorOccurred })
         }
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + handler)

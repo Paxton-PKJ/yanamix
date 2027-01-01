@@ -62,6 +62,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 
 /**
@@ -77,6 +80,14 @@ import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 @OptIn(ExperimentalTestApi::class)
 class PlayerRouteAutoNextTest {
     private val unlockLabel = "解除锁定"
+    private val dismissNoticeLabel = resolveAppString(
+        AppLanguageSettings.lockedDisplayLanguage,
+        AppStrings.player_notice_dismiss,
+    )
+    private val reportingNetworkFailedLabel = resolveAppString(
+        AppLanguageSettings.lockedDisplayLanguage,
+        AppStrings.player_reporting_network_failed,
+    )
 
     // ---------------------------------------------------------------- 用例
 
@@ -261,9 +272,11 @@ class PlayerRouteAutoNextTest {
         assertEquals(ref("ep2"), f.currentRef, "旧集迟到失败不得触发或破坏导航")
         assertTrue(f.played.isEmpty(), "旧集不得自动续播")
         onNodeWithText("重试").assertDoesNotExist()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+        onNodeWithContentDescription(dismissNoticeLabel).assertDoesNotExist()
     }
 
-    /** 完成上报失败：不导航，且失败经 route 原错误通道呈现（不假成功）。 */
+    /** 完成上报失败：不导航，保留视频画面并通过可关闭局部提示反馈（不卸载播放器、不假成功）。 */
     @Test
     fun failedCompletionReportDoesNotNavigateAndSurfacesTheError() = runComposeUiTest {
         val f = AutoNextFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
@@ -275,7 +288,13 @@ class PlayerRouteAutoNextTest {
         waitForIdle()
 
         assertTrue(f.played.isEmpty(), "上报失败不得续播")
-        onNodeWithText("重试").assertExists("上报失败应呈现错误页（可重试）")
+        assertEquals(0, f.player.unbindCount, "上报失败不得卸载 VideoPlayerUi")
+        onNodeWithText("重试").assertDoesNotExist()
+        onNodeWithText("report completed failed").assertDoesNotExist()
+        onNodeWithText(reportingNetworkFailedLabel).assertExists("上报失败应呈现非破坏性局部提示")
+        onNodeWithContentDescription(dismissNoticeLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
     }
 
     /**

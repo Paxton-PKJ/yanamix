@@ -14,9 +14,26 @@ class StorageBackedLogger(
     private val delegate: AppLogger,
     private val sink: LogSink,
     scope: CoroutineScope,
+    private val minLevelProvider: () -> LogLevel = { LogLevel.Verbose },
     private val maxStackTraceLines: Int = StackTraceFormatter.DEFAULT_LOG_MAX_LINES,
     private val maxStackTraceChars: Int = StackTraceFormatter.DEFAULT_LOG_MAX_CHARS,
 ) : AppLogger {
+    constructor(
+        delegate: AppLogger,
+        sink: LogSink,
+        scope: CoroutineScope,
+        levelController: LogLevelController,
+        maxStackTraceLines: Int = StackTraceFormatter.DEFAULT_LOG_MAX_LINES,
+        maxStackTraceChars: Int = StackTraceFormatter.DEFAULT_LOG_MAX_CHARS,
+    ) : this(
+        delegate = delegate,
+        sink = sink,
+        scope = scope,
+        minLevelProvider = { levelController.currentLevel },
+        maxStackTraceLines = maxStackTraceLines,
+        maxStackTraceChars = maxStackTraceChars,
+    )
+
     private val job = SupervisorJob(scope.coroutineContext[Job])
     private val scope = CoroutineScope(scope.coroutineContext + job)
 
@@ -33,6 +50,8 @@ class StorageBackedLogger(
         cause: Throwable?,
         context: LogContext?,
     ) {
+        if (level < minLevelProvider()) return
+
         // 先写入底层 logger（输出到控制台/logcat）
         delegate.log(level, tag, message, cause, context)
 
