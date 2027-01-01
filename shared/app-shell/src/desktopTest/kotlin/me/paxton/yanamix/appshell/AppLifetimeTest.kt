@@ -59,7 +59,9 @@ import org.koin.dsl.binds
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -579,6 +581,133 @@ class AppLifetimeTest {
             appScope.coroutineContext[Job]!!.cancel()
             runBlocking { appScope.coroutineContext[Job]!!.join() }
             application.close()
+        }
+    }
+
+    private class TestLogStorage : me.paxton.yanamix.platform.api.logging.LogStorage {
+        val changesFlow = MutableSharedFlow<Unit>(
+            replay = 1,
+            onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+        ).apply { tryEmit(Unit) }
+
+        override val changes = changesFlow
+
+        override suspend fun readRecentLogs(
+            maxCount: Int,
+            minLevel: me.paxton.yanamix.platform.api.logging.LogLevel?,
+        ): List<me.paxton.yanamix.platform.api.logging.LogEntry> = emptyList()
+
+        override suspend fun readLogsByTag(
+            tag: String,
+            maxCount: Int,
+            minLevel: me.paxton.yanamix.platform.api.logging.LogLevel?,
+        ): List<me.paxton.yanamix.platform.api.logging.LogEntry> = emptyList()
+
+        override suspend fun clearAllLogs() = Unit
+
+        override suspend fun getLogCount(): Long = 0L
+    }
+
+    @Test
+    fun detachedLogViewerRekeyingAndDisposalCancelsInitializedCollectors() = runDesktopComposeUiTest {
+        val appScope = CoroutineScope(SupervisorJob())
+        val mpvStoreScope = CoroutineScope(SupervisorJob())
+        val firstStorage = TestLogStorage()
+        val secondStorage = TestLogStorage()
+        val logStorageState = mutableStateOf<me.paxton.yanamix.platform.api.logging.LogStorage?>(firstStorage)
+        val mpvLogStoreState = mutableStateOf<me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore?>(
+            me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore(mpvStoreScope),
+        )
+        val rendererState = mutableStateOf<DetachedWindowRenderer?>({})
+        var capturedState: AppDetachedLogViewerState? = null
+        try {
+            setContent {
+                val state = rememberAppDetachedLogViewerState(
+                    appScope = appScope,
+                    logStorage = logStorageState.value,
+                    mpvLogStore = mpvLogStoreState.value,
+                    detachedWindowRenderer = rendererState.value,
+                    onFailure = { _, failure -> throw failure },
+                )
+                SideEffect { capturedState = state }
+            }
+            waitForIdle()
+            val initialState = assertNotNull(capturedState)
+            val firstHolder = assertNotNull(initialState.holder)
+            assertFalse(firstHolder.isInitialized(), "Detached log viewer holder must remain lazy until opened")
+            assertEquals(0, firstStorage.changesFlow.subscriptionCount.value)
+
+            runOnUiThread { initialState.detachedState.value = true }
+            waitForIdle()
+            waitUntil { firstStorage.changesFlow.subscriptionCount.value == 1 }
+            assertTrue(firstHolder.isInitialized())
+            assertNotNull(firstHolder.value.mpv)
+
+            // Re-keying logStorage must cancel the previous generation's collector and start a fresh one.
+            runOnUiThread { logStorageState.value = secondStorage }
+            waitForIdle()
+            waitUntil {
+                firstStorage.changesFlow.subscriptionCount.value == 0 &&
+                    secondStorage.changesFlow.subscriptionCount.value == 1
+            }
+            val secondHolder = assertNotNull(capturedState.holder)
+            assertNotSame(firstHolder, secondHolder)
+            assertTrue(appScope.coroutineContext[Job]!!.isActive)
+
+            // Clearing detachedWindowRenderer must cancel the active generation and return a null holder.
+            runOnUiThread { rendererState.value = null }
+            waitForIdle()
+            waitUntil { secondStorage.changesFlow.subscriptionCount.value == 0 }
+            assertNull(capturedState.holder)
+
+            // Restoring detachedWindowRenderer recreates the holder generation.
+            runOnUiThread { rendererState.value = {} }
+            waitForIdle()
+            waitUntil { secondStorage.changesFlow.subscriptionCount.value == 1 }
+
+            // Disposing the composition must cancel the current generation without cancelling appScope.
+            runOnUiThread { scene.setContent {} }
+            waitForIdle()
+            waitUntil { secondStorage.changesFlow.subscriptionCount.value == 0 }
+            assertTrue(appScope.coroutineContext[Job]!!.isActive)
+            assertTrue(appScope.coroutineContext[Job]!!.children.none { it.isActive })
+        } finally {
+            appScope.coroutineContext[Job]!!.cancel()
+            mpvStoreScope.coroutineContext[Job]!!.cancel()
+            runBlocking {
+                appScope.coroutineContext[Job]!!.join()
+                mpvStoreScope.coroutineContext[Job]!!.join()
+            }
+        }
+    }
+
+    @Test
+    fun detachedLogViewerReturnsNullHolderWhenLogStorageIsNull() = runDesktopComposeUiTest {
+        val appScope = CoroutineScope(SupervisorJob())
+        var capturedState: AppDetachedLogViewerState? = null
+        try {
+            setContent {
+                val state = rememberAppDetachedLogViewerState(
+                    appScope = appScope,
+                    logStorage = null,
+                    mpvLogStore = null,
+                    detachedWindowRenderer = {},
+                    onFailure = { _, failure -> throw failure },
+                )
+                SideEffect { capturedState = state }
+            }
+            waitForIdle()
+            val state = assertNotNull(capturedState)
+            assertNull(state.holder)
+            runOnUiThread { state.detachedState.value = true }
+            waitForIdle()
+            assertNull(capturedState.holder)
+            runOnUiThread { scene.setContent {} }
+            waitForIdle()
+            assertTrue(appScope.coroutineContext[Job]!!.children.none { it.isActive })
+        } finally {
+            appScope.coroutineContext[Job]!!.cancel()
+            runBlocking { appScope.coroutineContext[Job]!!.join() }
         }
     }
 }
