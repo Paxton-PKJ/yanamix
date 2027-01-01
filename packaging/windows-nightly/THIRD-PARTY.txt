@@ -1,0 +1,49 @@
+Yanamix Windows x64 Nightly — third-party component references
+
+This development build has an unsigned launcher. Verify the ZIP SHA-256 against
+the release checksums before extraction. Windows may show an unknown publisher.
+Extract to a dedicated, writable folder. Keep data/ when updating this channel.
+
+MediaMP 0.5.1
+  https://github.com/open-ani/mediamp/tree/aef79a3d1a736cf40ecad68250a2e2f8ed92918b
+  Windows runtime coordinate: org.openani.mediamp:mediamp-mpv-runtime-windows-x64
+  JNI wrapper: Apache License 2.0. See licenses/Apache-2.0.txt.
+  The runtime also includes dynamically linked libraries with separate licenses.
+  Upstream build definitions: buildSrc/src/main/kotlin/{mpv,ffmpeg}/
+
+mpv and FFmpeg
+  https://github.com/mpv-player/mpv/tree/41f6a645068483470267271e1d09966ca3b9f413
+  https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7
+  See licenses/mpv-Copyright.txt, licenses/FFmpeg-LICENSE.txt and licenses/LGPL-2.1.txt.
+  The Windows x64 runtime uses libmpv built with -Dgpl=false. The publisher
+  identifies libmpv and FFmpeg as LGPL on Windows. The GPL Linux runtime and
+  cross-platform aggregator are not part of this package.
+  https://github.com/open-ani/mediamp/blob/v0.5.1/README.md#license
+  See licenses/player/README.txt, DLLs.tsv and MSYS2.tsv for bundled components.
+  For corresponding sources, building and replacing libraries, see
+  licenses/SOURCES-AND-REPLACEMENT.txt and the separate windows-sources.zip
+  asset on this release. You may modify the LGPL libraries for your own use
+  and reverse engineer for debugging those modifications.
+
+Skiko 0.150.1
+  https://github.com/JetBrains/skiko/tree/3956e988e6e93eaf1ee985d725049443e7845807
+  See licenses/Skiko-NOTICE.txt and licenses/Apache-2.0.txt.
+  Skia's BSD license for the atlas headers is also in the danmaku-ui JAR at
+  META-INF/licenses/danmaku-atlas-skia/LICENSE.
+  See licenses/graphics/SOURCES.txt for Skia, ICU and graphics notices.
+  This software is based in part on the work of the Independent JPEG Group.
+
+See licenses/JVM-components.tsv for the reviewed Maven coordinates, declared
+licenses, original artifact checksums and POM sources. These are metadata
+references, not a substitute for component-specific terms and notices.
+Colormath 3.6.1: see licenses/Colormath-MIT.txt.
+MaterialKolor 2.1.1: see licenses/MaterialKolor-MIT.txt.
+SLF4J API 2.0.17: see META-INF/LICENSE.txt in the SLF4J JAR.
+Bundled Java runtime: see runtime/legal/ for each module.
+JNA and SQLite JDBC: see META-INF and license files inside their respective JARs.
+MiSans fonts 4.009: Copyright © 2020-2025 Beijing Xiaomi Mobile Software
+Co.,Ltd. All Rights Reserved. See licenses/MiSans-agreement.pdf.
+https://hyperos.mi.com/font
+
+Each third-party component retains its own terms. These licenses do not
+relicense Yanamix as a whole.
