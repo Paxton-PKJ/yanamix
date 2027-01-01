@@ -42,6 +42,8 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
@@ -52,8 +54,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.text.FontPickResult
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -89,6 +90,7 @@ fun DanmakuSettingsScreen(
             onImportFont(result.pick.fileName, result.pick.bytes)
         }
     },
+    onReload: () -> Unit = {},
 ) {
     var showSourceManager by remember { mutableStateOf(false) }
     var showFontManager by remember { mutableStateOf(false) }
@@ -105,13 +107,11 @@ fun DanmakuSettingsScreen(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
         (state.loadErrorText?.asString() ?: state.loadError)?.let { errorMessage ->
-            Text(
-                text = errorMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacingM, vertical = spacingS),
+            InlineErrorBanner(
+                message = errorMessage,
+                onRetry = onReload,
+                retryLabel = appStringResource(AppStrings.danmaku_reload),
+                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
             )
         }
 

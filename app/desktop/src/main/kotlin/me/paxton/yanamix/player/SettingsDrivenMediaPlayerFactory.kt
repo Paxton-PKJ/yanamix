@@ -8,6 +8,7 @@ import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
@@ -106,7 +107,16 @@ internal fun settingsDrivenMediaPlayerModule(
     diskCacheDir: String,
     logSink: MpvLogSink,
     mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink, PlayerVolumeState?) -> MediaPlayerFactory =
-        { cache, engine, flow, sink, volume -> mediampMediaPlayerFactory(cache, engine, flow, sink, volume) },
+        { cache, engine, flow, sink, volume ->
+            mediampMediaPlayerFactory(
+                cacheSettings = cache,
+                engineSettings = engine,
+                engineSettingsFlow = flow,
+                logSink = sink,
+                initialVolumeState = volume,
+                logRedactor = LogRedactor::redact,
+            )
+        },
 ): Module = module {
     single {
         SettingsDrivenMediaPlayerFactory(

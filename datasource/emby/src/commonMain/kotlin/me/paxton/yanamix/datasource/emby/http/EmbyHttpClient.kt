@@ -40,6 +40,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.withNewRequest
 import me.paxton.yanamix.platform.api.network.HttpOrigin
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
@@ -348,11 +349,13 @@ internal class EmbyHttpClient(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
+                    val safeUrl = LogRedactor.redactUrl(requestBuilder.url.buildString())
+                    val safeError = LogRedactor.redact(error.message ?: error::class.simpleName ?: "Unknown error")
                     logger.log(
                         LogLevel.Warning,
                         tag = "EmbyHttpClient",
-                        message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
-                        cause = error,
+                        message = "${requestBuilder.method.value} $safeUrl → 请求失败: $safeError",
+                        cause = LogRedactor.redactThrowable(error),
                         // 传输层不写 domain / operation（ADR-0048）：同一 client 实例同时服务连接、
                         // 媒体库、搜索、播放上报，无从判断本次请求属于哪个域。日志查看器按所在操作
                         // 节点冒泡得出域，并按 requestId 非空派生「传输」层标签。
@@ -361,7 +364,7 @@ internal class EmbyHttpClient(
                     throw error
                 }
                 val method = call.request.method.value
-                val url = call.request.url.toString()
+                val url = LogRedactor.redactUrl(call.request.url.toString())
                 val status = call.response.status.value
                 logger.log(
                     LogLevel.Verbose,

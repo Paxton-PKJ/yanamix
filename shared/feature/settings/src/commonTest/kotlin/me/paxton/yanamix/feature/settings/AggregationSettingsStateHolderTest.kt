@@ -5,29 +5,25 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.data.settings.FakeSettingsRepository
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.comparisonOrder
-import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AggregationSettingsStateHolderTest {
     @Test
     fun firstDetailedEntryInitializesFromCurrentBasicPresetAndThenStaysIndependent() = runTest {
-        val repository = repository(MemorySettingsStore(), testScheduler)
+        val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val holder = AggregationSettingsStateHolder(repository, scope)
 
@@ -51,7 +47,7 @@ class AggregationSettingsStateHolderTest {
 
     @Test
     fun aggregationAndAutomaticSwitchesApplyTwoLevelDisabledMatrixWithoutClearingPreferences() = runTest {
-        val repository = repository(MemorySettingsStore(), testScheduler)
+        val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val holder = AggregationSettingsStateHolder(repository, scope)
 
@@ -72,7 +68,7 @@ class AggregationSettingsStateHolderTest {
 
     @Test
     fun buttonsAndResetPersistCompleteDetailedOrder() = runTest {
-        val repository = repository(MemorySettingsStore(), testScheduler)
+        val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val holder = AggregationSettingsStateHolder(repository, scope)
         holder.setMode(CrossServerRecommendationMode.Detailed)
@@ -92,7 +88,7 @@ class AggregationSettingsStateHolderTest {
 
     @Test
     fun customHdrAndAudioOrdersPersistAndCanReturnToDefaults() = runTest {
-        val repository = repository(MemorySettingsStore(), testScheduler)
+        val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val holder = AggregationSettingsStateHolder(repository, scope)
         val hdrOrder = CrossServerHdrType.entries.reversed()
@@ -115,11 +111,10 @@ class AggregationSettingsStateHolderTest {
 
     @Test
     fun writeFailureKeepsLastPersistedStateAndExposesError() = runTest {
-        val store = MemorySettingsStore()
-        val repository = repository(store, testScheduler)
+        val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val holder = AggregationSettingsStateHolder(repository, scope)
-        store.failWrites = true
+        repository.writeFailure = IllegalStateException("settings write failed")
 
         holder.setAggregationEnabled(true)
         scope.advanceUntilIdle()
@@ -130,42 +125,18 @@ class AggregationSettingsStateHolderTest {
 
     @Test
     fun detailedOrderWriteFailureKeepsLastPersistedPreferencesAndExposesError() = runTest {
-        val store = MemorySettingsStore()
-        val repository = repository(store, testScheduler)
+        val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val holder = AggregationSettingsStateHolder(repository, scope)
         holder.setMode(CrossServerRecommendationMode.Detailed)
         scope.advanceUntilIdle()
         val persisted = holder.state.value.preferences
-        store.failWrites = true
+        repository.writeFailure = IllegalStateException("settings write failed")
 
         holder.moveDetailedCriterion(CrossServerComparisonCriterion.Resolution, 1)
         scope.advanceUntilIdle()
 
         assertEquals(persisted, holder.state.value.preferences)
         assertNotNull(holder.state.value.writeError)
-    }
-
-    private fun repository(store: SettingsStore, scheduler: TestCoroutineScheduler) = SettingsRepository(
-        store = store,
-        scope = CoroutineScope(UnconfinedTestDispatcher(scheduler)),
-    )
-
-    private class MemorySettingsStore : SettingsStore {
-        private val strings = mutableMapOf<String, String>()
-        private val booleans = mutableMapOf<String, Boolean>()
-        var failWrites: Boolean = false
-
-        override suspend fun readString(key: String): String? = strings[key]
-        override suspend fun writeString(key: String, value: String?) {
-            if (failWrites) error("settings write failed")
-            if (value == null) strings.remove(key) else strings[key] = value
-        }
-
-        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
-        override suspend fun writeBoolean(key: String, value: Boolean?) {
-            if (failWrites) error("settings write failed")
-            if (value == null) booleans.remove(key) else booleans[key] = value
-        }
     }
 }

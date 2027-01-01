@@ -23,5 +23,6 @@ fun DanmakuSettingsRoute(
         onDeleteFont = holder::deleteFont,
         onSelectFont = holder::selectFont,
         onDismissFontError = holder::clearFontError,
+        onReload = holder::reload,
     )
 }

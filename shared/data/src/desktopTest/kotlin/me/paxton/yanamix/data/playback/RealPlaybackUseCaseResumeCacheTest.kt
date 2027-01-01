@@ -8,6 +8,8 @@ import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.sync.PendingOperationInput
@@ -15,6 +17,8 @@ import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingProgressPayload
 import me.paxton.yanamix.data.sync.PendingStopPayload
+import me.paxton.yanamix.data.sync.decodePendingProgressPayload
+import me.paxton.yanamix.data.sync.decodePendingStopPayload
 import me.paxton.yanamix.data.sync.enqueueProgress
 import me.paxton.yanamix.data.sync.enqueueStop
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -170,6 +174,185 @@ class RealPlaybackUseCaseResumeCacheTest {
                 useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
             ).value
             assertEquals(4.minutes + 30.seconds, prepared.resumePosition?.position)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun prepareWithResumeFallsBackToRemotePositionWhenPendingPlaybackPayloadIsMalformed() = runTest {
+        val remotePosition = PlaybackPosition(position = 6.minutes, duration = 30.minutes)
+        val malformedCases = listOf(
+            PendingOperationKind.SetProgress.name to """{"positionMs":120""",
+            PendingOperationKind.SetProgress.name to "{}",
+            PendingOperationKind.SetProgress.name to "",
+            PendingOperationKind.ReportStop.name to """{"positionMs":120""",
+            PendingOperationKind.ReportStop.name to "{}",
+            PendingOperationKind.ReportStop.name to "",
+        )
+        for ((index, case) in malformedCases.withIndex()) {
+            val (opKind, payload) = case
+            val (driver, cache) = inMemoryCache()
+            try {
+                cache.pendingOperationQueries.insert(
+                    server_id = serverId.value,
+                    user_id = userId.value,
+                    entity_id = mediaId.value,
+                    op_kind = opKind,
+                    payload = payload,
+                    coalesce_key = "malformed-$index",
+                    created_at_epoch_ms = 1_000L + index,
+                    updated_at_epoch_ms = 1_000L + index,
+                )
+                val useCase = createUseCase(
+                    cache = cache,
+                    remotePosition = remotePosition,
+                )
+                val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+                    useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+                ).value
+                assertEquals(
+                    remotePosition,
+                    prepared.resumePosition,
+                    "Expected fallback to remotePosition for $opKind payload='$payload'",
+                )
+
+                // A subsequent healthy row still overrides the remote position normally.
+                val store = PendingOperationStore(cache)
+                store.enqueueProgress(
+                    me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                        serverId = serverId,
+                        userId = userId,
+                        mediaId = mediaId,
+                        position = 13.minutes,
+                        duration = 30.minutes,
+                        mediaSourceId = "source-1",
+                    ),
+                )
+                val afterHealthy = assertIs<DomainResult.Success<PreparedPlayback>>(
+                    useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+                ).value
+                assertEquals(13.minutes, afterHealthy.resumePosition?.position)
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun prepareWithResumeFallsBackToRemotePositionWhenDecodablePendingPlaybackPayloadIsAllNull() = runTest {
+        val remotePosition = PlaybackPosition(position = 6.minutes, duration = 30.minutes)
+        val allNullProgressPayload = Json.encodeToString(
+            PendingProgressPayload(
+                positionMs = null,
+                durationMs = null,
+                lastPlayedEpochMs = null,
+            ),
+        )
+        val allNullStopPayload = Json.encodeToString(
+            PendingStopPayload(
+                positionMs = null,
+                durationMs = null,
+                lastPlayedEpochMs = null,
+            ),
+        )
+        // Confirm both payloads decode cleanly with all three playback values null (unlike missing-field "{}").
+        val decodedProgress = decodePendingProgressPayload(allNullProgressPayload)
+        assertNull(decodedProgress.positionMs)
+        assertNull(decodedProgress.durationMs)
+        assertNull(decodedProgress.lastPlayedEpochMs)
+        val decodedStop = decodePendingStopPayload(allNullStopPayload)
+        assertNull(decodedStop.positionMs)
+        assertNull(decodedStop.durationMs)
+        assertNull(decodedStop.lastPlayedEpochMs)
+
+        val allNullCases = listOf(
+            PendingOperationKind.SetProgress.name to allNullProgressPayload,
+            PendingOperationKind.ReportStop.name to allNullStopPayload,
+        )
+        for ((index, case) in allNullCases.withIndex()) {
+            val (opKind, payload) = case
+            val (driver, cache) = inMemoryCache()
+            try {
+                cache.pendingOperationQueries.insert(
+                    server_id = serverId.value,
+                    user_id = userId.value,
+                    entity_id = mediaId.value,
+                    op_kind = opKind,
+                    payload = payload,
+                    coalesce_key = "all-null-$index",
+                    created_at_epoch_ms = 1_000L + index,
+                    updated_at_epoch_ms = 1_000L + index,
+                )
+                val useCase = createUseCase(
+                    cache = cache,
+                    remotePosition = remotePosition,
+                )
+                val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+                    useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+                ).value
+                assertEquals(
+                    remotePosition,
+                    prepared.resumePosition,
+                    "Expected fallback to remotePosition for decodable all-null $opKind payload",
+                )
+
+                // A newer SetWatched still supersedes the all-null progress/stop row.
+                val store = PendingOperationStore(cache)
+                store.enqueue(
+                    PendingOperationInput(
+                        serverId = serverId.value,
+                        userId = userId.value,
+                        entityId = mediaId.value,
+                        kind = PendingOperationKind.SetWatched,
+                        payload = "Watched",
+                    ),
+                )
+                val afterWatched = assertIs<DomainResult.Success<PreparedPlayback>>(
+                    useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+                ).value
+                assertNull(
+                    afterWatched.resumePosition,
+                    "A newer pending SetWatched must supersede an all-null $opKind row",
+                )
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun prepareWithResumeKeepsNewerSetWatchedPrecedenceOverMalformedPendingProgress() = runTest {
+        val (driver, cache) = inMemoryCache()
+        try {
+            cache.pendingOperationQueries.insert(
+                server_id = serverId.value,
+                user_id = userId.value,
+                entity_id = mediaId.value,
+                op_kind = PendingOperationKind.SetProgress.name,
+                payload = """{"positionMs":""",
+                coalesce_key = "malformed-before-watched",
+                created_at_epoch_ms = 1_000L,
+                updated_at_epoch_ms = 1_000L,
+            )
+            val store = PendingOperationStore(cache)
+            store.enqueue(
+                PendingOperationInput(
+                    serverId = serverId.value,
+                    userId = userId.value,
+                    entityId = mediaId.value,
+                    kind = PendingOperationKind.SetWatched,
+                    payload = "Watched",
+                ),
+            )
+            val useCase = createUseCase(
+                cache = cache,
+                remotePosition = PlaybackPosition(position = 8.minutes, duration = 30.minutes),
+            )
+            val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+            ).value
+            assertNull(prepared.resumePosition)
         } finally {
             driver.close()
         }

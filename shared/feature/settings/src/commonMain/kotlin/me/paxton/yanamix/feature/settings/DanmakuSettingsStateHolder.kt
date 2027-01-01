@@ -107,7 +107,7 @@ class DanmakuSettingsStateHolder(
         }
     }
 
-    init {
+    private fun launchLoad(isInitial: Boolean) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             currentCoroutineContext().ensureActive()
             operations.withLock {
@@ -118,6 +118,7 @@ class DanmakuSettingsStateHolder(
                     val config = danmakuSettingsRepository.getConfig()
                     val dandanplayAppId = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_ID) ?: ""
                     val dandanplayAppSecret = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_SECRET) ?: ""
+                    sourceTargets.clear()
                     val occurrences = mutableMapOf<DanmakuSourceEntry, Int>()
                     val loadedRows = sources.map { entry ->
                         val key = entry.copy(enabled = true)
@@ -127,7 +128,11 @@ class DanmakuSettingsStateHolder(
                         sourceTargets += target
                         SourceRow(target, entry)
                     }
-                    sourceRows = initialSourceEdits.fold(loadedRows) { rows, transform -> transform(rows) }
+                    sourceRows = if (isInitial) {
+                        initialSourceEdits.fold(loadedRows) { rows, transform -> transform(rows) }
+                    } else {
+                        loadedRows
+                    }
                     val loaded = _state.value.copy(
                         enabled = config.enabled,
                         sources = sourceRows.map { it.entry },
@@ -139,7 +144,11 @@ class DanmakuSettingsStateHolder(
                         dandanplayAppId = dandanplayAppId,
                         dandanplayAppSecret = dandanplayAppSecret,
                     )
-                    _state.value = initialEdits.fold(loaded) { state, transform -> transform(state) }
+                    _state.value = if (isInitial) {
+                        initialEdits.fold(loaded) { state, transform -> transform(state) }
+                    } else {
+                        loaded
+                    }
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Throwable) {
@@ -150,12 +159,22 @@ class DanmakuSettingsStateHolder(
                     )
                     writeErrors.reportRead("DanmakuSettingsStateHolder", "读取弹幕设置", error)
                 } finally {
-                    initialized = true
-                    initialEdits.clear()
-                    initialSourceEdits.clear()
+                    if (isInitial) {
+                        initialized = true
+                        initialEdits.clear()
+                        initialSourceEdits.clear()
+                    }
                 }
             }
         }
+    }
+
+    init {
+        launchLoad(isInitial = true)
+    }
+
+    fun reload() {
+        launchLoad(isInitial = false)
     }
 
     // ---- 弹幕源管理 ----
