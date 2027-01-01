@@ -51,7 +51,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.ServerCardIconSource
@@ -69,8 +71,11 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
-private val ServerGridCardHeight = 160.dp
+internal val ServerGridCardHeight = 160.dp
 private val ServerListCardHeight = 96.dp
+
+internal fun serverGridCardHeight(fontScale: Float): Dp =
+    ServerGridCardHeight * fontScale.coerceAtLeast(1f)
 
 @Composable
 internal fun ServerCardItem(
@@ -108,10 +113,11 @@ internal fun ServerCardItem(
 ) {
     val iconSource = serverCardIconSource(server)
     val statusStrings = serverCardStatusStrings()
+    val scaledGridCardHeight = serverGridCardHeight(LocalDensity.current.fontScale)
     val cardSizeModifier = if (displayMode == ServerDisplayMode.Grid) {
-        // Product requirement: every Grid card has the same fixed height. Text lines below are bounded
-        // and ellipsized so long legal names/usernames cannot resize one card and break the grid.
-        Modifier.fillMaxWidth().height(ServerGridCardHeight)
+        // Product requirement: every Grid card shares a uniform height so rows stay aligned, while
+        // scaling proportionally with system font scale (floor 160dp) to prevent vertical clipping.
+        Modifier.fillMaxWidth().height(scaledGridCardHeight)
     } else {
         // Background icons are 96dp and participate in Box measurement. Keep List cards at least at the
         // established 96dp height while allowing vertical expansion under large font scales.

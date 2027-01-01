@@ -52,6 +52,7 @@ import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
@@ -433,9 +434,10 @@ private fun DetailsGenreRow(
  * 无填充、无描边；悬停/焦点/按压时提至全不透明并加下划线，保证在封面 hero 上可辨。
  */
 @Composable
-private fun DetailsGenreLabel(
+internal fun DetailsGenreLabel(
     name: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -451,7 +453,12 @@ private fun DetailsGenreLabel(
         textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
+        modifier = modifier
+            .yanamixFocusRing(
+                focused = isFocused,
+                shape = MaterialTheme.shapes.small,
+                inset = false,
+            )
             // padding 在 clickable/hoverable 之前：扩大可点/可悬停区域。
             .padding(horizontal = spacingXS, vertical = 2.dp)
             .hoverable(interactionSource)
