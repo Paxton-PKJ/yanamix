@@ -65,6 +65,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 // OverlayAutoHideDelay / OverlayFadeDuration 已上移到 PlayerSideActions.kt：锁定层的解除按钮需要复用
 // 同一节奏，不能各拍一份时长。
@@ -200,6 +201,9 @@ fun PlayerOverlayContent(
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
+    // Anime4K 画质增强当前模式与选择回调：两者均非空时底栏显示画质增强菜单，默认 null 不显示。
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 锁定保留视频、字幕与弹幕：整棵 overlay（顶栏、信息簇、控件条、倍速列、手势 HUD、缓冲/加载提示，
@@ -710,6 +714,13 @@ fun PlayerOverlayContent(
                     },
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
+                    videoEnhancementMode = videoEnhancementMode,
+                    onVideoEnhancementModeSelected = onVideoEnhancementModeSelected?.let { select ->
+                        { mode ->
+                            onUserInteraction()
+                            select(mode)
+                        }
+                    },
                     playPauseFocusRequester = playPauseFocusRequester,
                     menuDismissSignal = menuDismissSignal,
                     onFocusActivity = {

@@ -149,7 +149,7 @@ internal fun TimelineControl(
 ) {
     PlayerPositionReadScope(positionProvider) { position ->
         val duration = position.duration
-        val positionMillis = position.position.inWholeMilliseconds
+        val reportedPositionMillis = position.position.inWholeMilliseconds
         val durationMillis = duration?.inWholeMilliseconds ?: 0L
 
         // 已缓存区间归一化为 [0,1] 比例。数据来自后端上报的 PlayerBufferingState.cachedRanges
@@ -172,22 +172,22 @@ internal fun TimelineControl(
 
         // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
         val sliderState = remember(durationMillis) {
-            SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
+            SliderState(value = reportedPositionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
         }
         // 遥控器方向键步进寻址预览位置：在播放器尚未回报新位置前保持预览值，使连续按左/右键按步长累加，
         // 一旦播放器回报新位置或焦点离开进度条即清空恢复跟随。
         var keyScrubPreviewMillis by remember(durationMillis) { mutableStateOf<Long?>(null) }
-        var lastObservedPositionMillis by remember(durationMillis) { mutableStateOf(positionMillis) }
-        if (positionMillis != lastObservedPositionMillis) {
-            lastObservedPositionMillis = positionMillis
+        var lastObservedPositionMillis by remember(durationMillis) { mutableStateOf(reportedPositionMillis) }
+        if (reportedPositionMillis != lastObservedPositionMillis) {
+            lastObservedPositionMillis = reportedPositionMillis
             keyScrubPreviewMillis = null
         }
-        val effectivePositionMillis = keyScrubPreviewMillis ?: positionMillis
+        val positionMillis = keyScrubPreviewMillis ?: reportedPositionMillis
         // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
         // 直接赋值而非在 LaunchedEffect 里赋值：LaunchedEffect 的 body 在 composition 之后才执行，
         // 会让 thumb 比同一帧算出的分界慢一帧——表现为竖线先动、间隙隔一帧才跟上。
-        if (!sliderState.isDragging && sliderState.value != effectivePositionMillis.toFloat()) {
-            sliderState.value = effectivePositionMillis.toFloat()
+        if (!sliderState.isDragging && sliderState.value != positionMillis.toFloat()) {
+            sliderState.value = positionMillis.toFloat()
         }
         // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
         sliderState.onValueChangeFinished = {
@@ -307,7 +307,7 @@ internal fun TimelineControl(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = effectivePositionMillis.milliseconds.formatClock(),
+                    text = positionMillis.milliseconds.formatClock(),
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor,
                 )

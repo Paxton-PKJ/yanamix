@@ -51,12 +51,14 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 private enum class PlayerOptionMenu {
     Source,
     Video,
     Audio,
     Subtitle,
+    VideoEnhancement,
     Danmaku,
     EpisodeSelection,
 }
@@ -97,6 +99,8 @@ internal fun PlayerOverlayControls(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
@@ -161,6 +165,8 @@ internal fun PlayerOverlayControls(
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
+            videoEnhancementMode = videoEnhancementMode,
+            onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
             playPauseFocusRequester = playPauseFocusRequester,
             menuDismissSignal = menuDismissSignal,
             onFocusActivity = onFocusActivity,
@@ -195,6 +201,8 @@ private fun PlayerControlRow(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    videoEnhancementMode: VideoEnhancementMode? = null,
+    onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     playPauseFocusRequester: FocusRequester? = null,
     menuDismissSignal: Int = 0,
     onFocusActivity: () -> Unit = {},
@@ -322,6 +330,17 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Subtitle,
                     onSubtitleSelected = onSubtitleSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (videoEnhancementMode != null && onVideoEnhancementModeSelected != null) {
+                VideoEnhancementMenu(
+                    selectedMode = videoEnhancementMode,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.VideoEnhancement,
+                    enabled = state != PlayerState.Released,
+                    onModeSelected = onVideoEnhancementModeSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.VideoEnhancement, expanded) },
                     overlayViewportSize = overlayViewportSize,
                 )
             }
