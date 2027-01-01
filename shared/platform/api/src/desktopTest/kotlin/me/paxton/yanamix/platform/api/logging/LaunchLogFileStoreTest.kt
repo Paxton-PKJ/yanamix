@@ -1,11 +1,16 @@
 package me.paxton.yanamix.platform.api.logging
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -186,26 +191,201 @@ class LaunchLogFileStoreTest {
     }
 
     /**
-     * 一次运行内不滚动、不限大小：写入大量条目（远超旧的 1 MB 门槛），仍是单文件、条目不丢。
+     * 单文件未达到滚动字节上限（默认 2 MiB）时保持单文件不滚动，且所有条目完整保留。
      */
     @Test
-    fun noRotationWithinALaunch() = runTest {
+    fun belowFileCapStaysInSingleFile() = runTest {
         val directory = tempDirectory()
         val store = LaunchLogFileStore(directory = directory, scope = newScope())
 
-        // 写入 5000 条（按实测单条 256 字节计算已超 1.2 MB，旧方案 1 MB 必发生滚动）
         repeat(5000) { index ->
             store.enqueue(entry("大量日志-$index", timestamp = index.toLong()))
+            if ((index + 1) % 500 == 0) {
+                store.flush()
+            }
         }
         store.flush()
 
         val files = directory.listFiles().orEmpty()
-        assertEquals(1, files.size, "单次会话内不应滚动产生多个文件，实际: ${files.map { it.name }}")
+        assertEquals(1, files.size, "未达单文件上限时不应滚动产生多个文件，实际: ${files.map { it.name }}")
 
         val restored = store.readThisSession(maxCount = 6000)
-        assertEquals(5000, restored.size, "所有写入的日志必须全部完整保留，不得被滚动淘汰")
+        assertEquals(5000, restored.size, "所有写入的日志必须全部完整保留")
         assertEquals("大量日志-0", restored.first().message)
         assertEquals("大量日志-4999", restored.last().message)
+        assertEquals(5000L, store.persistedCount)
+        assertEquals(0L, store.failedWriteCount)
+        assertEquals(0L, store.droppedCount)
+    }
+
+    /**
+     * 单文件达到配置的字节上限时，滚动到 app-log-<timestamp>-part<n>.txt，
+     * 且 readThisSession 能跨段按顺序读回全部条目。
+     */
+    @Test
+    fun rotatesToNumberedPartsWhenExceedingMaxFileBytes() = runTest {
+        val directory = tempDirectory()
+        val payload = "x".repeat(80)
+        val store = LaunchLogFileStore(
+            directory = directory,
+            scope = newScope(),
+            launchTimestamp = 1_700_000_000_000L,
+            maxFileBytes = 250L,
+            maxRetentionFiles = 10,
+            maxRetentionBytes = 100_000L,
+        )
+
+        repeat(8) { index ->
+            store.enqueue(entry("rot-$index-$payload", timestamp = index.toLong()))
+        }
+        store.flush()
+
+        val managedFiles = directory.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith("app-log-") && it.name.endsWith(".txt") }
+            .sortedBy { it.name }
+
+        assertTrue(managedFiles.size >= 3, "超出 250 字节单文件上限后应发生多次滚动，实际文件: ${managedFiles.map { it.name }}")
+        assertTrue(managedFiles.any { it.name.contains("-part2.txt") }, "应生成 -part2.txt，实际: ${managedFiles.map { it.name }}")
+        assertTrue(managedFiles.any { it.name.contains("-part3.txt") }, "应生成 -part3.txt，实际: ${managedFiles.map { it.name }}")
+        assertTrue(managedFiles.all { it.length() <= 250L }, "每个滚动段均不得超过 250 字节，实际: ${managedFiles.map { it.name to it.length() }}")
+
+        val restored = store.readThisSession(maxCount = 20)
+        assertEquals((0 until 8).map { "rot-$it-$payload" }, restored.map { it.message })
+    }
+
+    /**
+     * 启动清理仅针对 app-log-*.txt，按从旧到新删除最旧文件以满足最大文件数与总字节预算，
+     * 同时不触碰无关文件、旧格式文件或子目录。
+     */
+    @Test
+    fun startupRetentionPruningRespectsFileCountAndByteBudgetsWithoutTouchingUnrelatedEntries() = runTest {
+        val directory = tempDirectory()
+        directory.mkdirs()
+
+        // 预置 5 个历史托管日志文件（各 100 字节，共 500 字节）
+        val managed = (1..5).map { idx ->
+            File(directory, "app-log-20260101-00000$idx.txt").apply {
+                writeText("a".repeat(100))
+                setLastModified(idx * 10_000L)
+            }
+        }
+        // 无关文件、旧格式文件与同名模式子目录
+        val legacyFile = File(directory, "app-log.txt").apply { writeText("legacy\n") }
+        val unrelatedFile = File(directory, "notes.txt").apply { writeText("keep me\n") }
+        val managedSubdir = File(directory, "app-log-20260101-000000.txt").apply { mkdirs() }
+        val nestedFile = File(managedSubdir, "inside.txt").apply { writeText("nested\n") }
+
+        val store = LaunchLogFileStore(
+            directory = directory,
+            scope = newScope(),
+            launchTimestamp = 1_700_000_000_000L,
+            maxRetentionFiles = 3,
+            maxRetentionBytes = 250L,
+        )
+        store.flush()
+
+        // 500 字节 > 250 字节，必须按最旧优先删到 <= 250 字节（最多保留最新的 2 个：#4 和 #5，共 200 字节）
+        assertFalse(managed[0].exists(), "最旧的托管日志 #1 应被删除")
+        assertFalse(managed[1].exists(), "托管日志 #2 应被删除")
+        assertFalse(managed[2].exists(), "托管日志 #3 应被删除以满足总字节上限")
+        assertTrue(managed[3].exists(), "较新的托管日志 #4 应保留")
+        assertTrue(managed[4].exists(), "最新的托管日志 #5 应保留")
+
+        val remainingManaged = directory.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith("app-log-") && it.name.endsWith(".txt") }
+        assertTrue(remainingManaged.size <= 3)
+        assertTrue(remainingManaged.sumOf { it.length() } <= 250L)
+
+        // 无关文件与子目录毫发无伤
+        assertTrue(legacyFile.exists() && legacyFile.readText() == "legacy\n")
+        assertTrue(unrelatedFile.exists() && unrelatedFile.readText() == "keep me\n")
+        assertTrue(managedSubdir.isDirectory && nestedFile.exists())
+    }
+
+    /**
+     * 单次长会话内持续滚动时触发留存清理，使目录文件数与总字节数始终受控。
+     */
+    @Test
+    fun rotationTriggersRetentionPruningWithinLongRunningSession() = runTest {
+        val directory = tempDirectory()
+        val payload = "p".repeat(80)
+        val store = LaunchLogFileStore(
+            directory = directory,
+            scope = newScope(),
+            launchTimestamp = 1_700_000_000_000L,
+            maxFileBytes = 200L,
+            maxRetentionFiles = 3,
+            maxRetentionBytes = 500L,
+        )
+
+        repeat(20) { index ->
+            store.enqueue(entry("session-$index-$payload", timestamp = index.toLong()))
+        }
+        store.flush()
+
+        val remaining = directory.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith("app-log-") && it.name.endsWith(".txt") }
+        assertTrue(remaining.size <= 3, "滚动清理后文件数不得超过 3，实际: ${remaining.map { it.name }}")
+        assertTrue(remaining.sumOf { it.length() } <= 500L, "滚动清理后总字节数不得超过 500，实际: ${remaining.sumOf { it.length() }}")
+        assertTrue(store.currentFile.exists(), "当前活跃文件不得被留存清理删除")
+    }
+
+    /**
+     * 有界队列溢出时：enqueue 绝不阻塞，原子累计 droppedCount，按节流周期经 onFailure 上报
+     * （不递归调用 AppLogger），且 flush() 与 close() 均干净完成。
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun boundedChannelOverflowDropsWithoutBlockingAndReportsRateLimitedSummary() = runTest {
+        val directory = tempDirectory()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val workerScope = CoroutineScope(SupervisorJob() + dispatcher).also { scopes += it }
+        val nowMs = AtomicLong(1_000L)
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+
+        val store = LaunchLogFileStore(
+            directory = directory,
+            scope = workerScope,
+            queueCapacity = 4,
+            dropReportIntervalMs = 5_000L,
+            ioDispatcher = dispatcher,
+            clock = { nowMs.get() },
+            onFailure = { message, error -> failures += message to error },
+        )
+
+        // worker 尚未调度，队列容量 4：前 4 条入队，后 6 条被非阻塞丢弃
+        repeat(10) { index ->
+            store.enqueue(entry("burst-$index", timestamp = index.toLong()))
+        }
+
+        assertEquals(6L, store.droppedCount, "容量 4 写入 10 条应丢弃 6 条")
+        // 首次丢弃立即上报 1 次，同节流窗口内的后续 5 次丢弃被合并
+        assertEquals(1, failures.size, "同节流窗口内应只上报 1 次丢弃摘要，实际: $failures")
+        assertContains(failures.single().first, "队列已满")
+
+        // 推进时钟跨过节流窗口后再触发 1 次丢弃，应上报合并后的增量摘要
+        nowMs.addAndGet(5_000L)
+        store.enqueue(entry("burst-10", timestamp = 10L))
+        assertEquals(7L, store.droppedCount)
+        assertEquals(2, failures.size, "跨节流窗口后应再次上报丢弃摘要，实际: $failures")
+        assertContains(failures[1].first, "已丢弃 6 条")
+        assertContains(failures[1].first, "累计丢弃 7 条")
+
+        // 推进同一窗口内最后 1 次丢弃，将在 close() 时补报
+        store.enqueue(entry("burst-11", timestamp = 11L))
+        assertEquals(8L, store.droppedCount)
+        assertEquals(2, failures.size)
+
+        // 调度后台协程消费已入队的 4 条，flush() 与 close() 必须干净完成不挂死
+        advanceUntilIdle()
+        store.flush()
+        assertEquals(4L, store.persistedCount)
+        assertEquals(0L, store.failedWriteCount)
+
+        store.close()
+        assertEquals(3, failures.size, "close() 应补报窗口内尚未上报的丢弃计数")
+        assertContains(failures[2].first, "已丢弃 1 条")
+        assertContains(failures[2].first, "累计丢弃 8 条")
     }
 
     /**
@@ -270,6 +450,8 @@ class LaunchLogFileStoreTest {
 
         assertEquals(1, failures.size, "落盘失败必须上报恰好一次，实际 ${failures.size} 次")
         assertContains(failures.single().first, "写入日志文件失败")
+        assertEquals(0L, store.persistedCount, "失败批次不得计入成功落盘计数")
+        assertEquals(1L, store.failedWriteCount, "失败批次必须计入失败写入计数")
     }
 
     /**
