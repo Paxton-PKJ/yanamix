@@ -4,6 +4,16 @@ plugins {
 
 group = "me.paxton.yanamix.buildlogic"
 
+// Compile the existing language policy itself so launcher labels follow the same
+// locked AppDisplayLanguage as runtime UI, without a second language setting.
+val appLanguagePolicy = objects.sourceDirectorySet("appLanguagePolicy", "Shared app language policy").apply {
+    srcDir("../../shared/domain/src/commonMain/kotlin")
+    include("me/paxton/yanamix/domain/settings/AppDisplayLanguage.kt")
+}
+kotlin.sourceSets.named("main") {
+    kotlin.source(appLanguagePolicy)
+}
+
 dependencies {
     implementation(libs.android.gradlePlugin)
     implementation(libs.kotlin.gradlePlugin)
