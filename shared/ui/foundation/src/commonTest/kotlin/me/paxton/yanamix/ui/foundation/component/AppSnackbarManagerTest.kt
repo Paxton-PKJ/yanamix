@@ -192,4 +192,70 @@ class AppSnackbarManagerTest {
         assertSame(second, manager.tryNextMessage())
         manager.onFinished(second)
     }
+
+    @Test
+    fun fullQueueRejectsLowerPriorityIncomingMessagePreservesActionableErrorAndReleasesDedupeKey() = runTest {
+        val manager = AppSnackbarManager(maxQueueSize = 1)
+        var actionInvoked = false
+        val actionableError = AppSnackbarMessage(
+            text = "同步失败，请重试",
+            severity = AppSnackbarSeverity.Error,
+            actionLabel = "重试",
+            duration = SnackbarDuration.Long,
+            dedupeKey = "sync-error",
+            onAction = { actionInvoked = true },
+        )
+        val lowerInfo = AppSnackbarMessage(
+            text = "后台检查完成",
+            severity = AppSnackbarSeverity.Info,
+            dedupeKey = "bg-info",
+        )
+
+        assertTrue(manager.show(actionableError))
+        assertFalse(manager.show(lowerInfo))
+
+        // Actionable Error is preserved intact with its recovery action.
+        val deliveredError = manager.tryNextMessage()
+        assertSame(actionableError, deliveredError)
+        assertEquals("重试", deliveredError?.actionLabel)
+        deliveredError?.onAction?.invoke()
+        assertTrue(actionInvoked)
+        manager.onFinished(deliveredError!!)
+
+        // Rejected message's dedupeKey was released and can be reused once capacity frees up.
+        assertTrue(manager.show(lowerInfo))
+        assertSame(lowerInfo, manager.tryNextMessage())
+        manager.onFinished(lowerInfo)
+    }
+
+    @Test
+    fun fullQueueRejectsStrictlyLowerPriorityAndEvictsOldestOnEqualPriority() = runTest {
+        val manager = AppSnackbarManager(maxQueueSize = 2)
+        val error1 = AppSnackbarMessage(text = "error-1", severity = AppSnackbarSeverity.Error, dedupeKey = "e1")
+        val warn1 = AppSnackbarMessage(text = "warn-1", severity = AppSnackbarSeverity.Warning, dedupeKey = "w1")
+        val info1 = AppSnackbarMessage(text = "info-1", severity = AppSnackbarSeverity.Info, dedupeKey = "i1")
+        val warn2 = AppSnackbarMessage(text = "warn-2", severity = AppSnackbarSeverity.Warning, dedupeKey = "w2")
+
+        assertTrue(manager.show(error1))
+        assertTrue(manager.show(warn1))
+
+        // Info is strictly lower than both Error and Warning -> rejected, dedupeKey released.
+        assertFalse(manager.show(info1))
+
+        // Warning matches the lowest queued severity (Warning) -> evicts oldest Warning (warn1).
+        assertTrue(manager.show(warn2))
+
+        val delivered = buildList {
+            while (true) {
+                val next = manager.tryNextMessage() ?: break
+                add(next.text)
+                manager.onFinished(next)
+            }
+        }
+        assertEquals(listOf("error-1", "warn-2"), delivered)
+
+        // Rejected info1's dedupeKey ("i1") and evicted warn1's dedupeKey ("w1") are both reusable.
+        assertTrue(manager.show(info1))
+        assertTrue(manager.show(warn1))
+    }
 }

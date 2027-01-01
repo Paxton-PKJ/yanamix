@@ -124,12 +124,16 @@ class AppSnackbarManager(
         var dismissToInvoke: (() -> Unit)? = null
         val accepted = mutex.withLock {
             val key = message.dedupeKey
-            if (key != null && !activeDedupeKeys.add(key)) {
+            if (key != null && key in activeDedupeKeys) {
                 return@withLock false
             }
 
-            if (pendingQueue.size >= maxQueueSize) {
-                evictOldestLowestSeverityLocked()
+            if (pendingQueue.size >= maxQueueSize && !evictOldestLowestSeverityIfEligibleLocked(message.severity)) {
+                return@withLock false
+            }
+
+            if (key != null) {
+                activeDedupeKeys.add(key)
             }
 
             if (message.severity == AppSnackbarSeverity.Error) {
@@ -228,7 +232,7 @@ class AppSnackbarManager(
         }
     }
 
-    private fun evictOldestLowestSeverityLocked() {
+    private fun evictOldestLowestSeverityIfEligibleLocked(incomingSeverity: AppSnackbarSeverity): Boolean {
         var evictIndex = 0
         var lowestRank = pendingQueue[0].severity.evictionRank()
         for (index in 1 until pendingQueue.size) {
@@ -238,12 +242,16 @@ class AppSnackbarManager(
                 evictIndex = index
             }
         }
+        if (incomingSeverity.evictionRank() < lowestRank) {
+            return false
+        }
         val evicted = pendingQueue.removeAt(evictIndex)
         evicted.dedupeKey?.let { key ->
             if (currentMessage?.dedupeKey != key && pendingQueue.none { it.dedupeKey == key }) {
                 activeDedupeKeys.remove(key)
             }
         }
+        return true
     }
 
     private fun clearCurrentLocked(): (() -> Unit)? {
