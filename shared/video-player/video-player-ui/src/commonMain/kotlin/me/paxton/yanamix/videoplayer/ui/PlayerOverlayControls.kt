@@ -57,9 +57,9 @@ import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBanner
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerError
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -125,7 +125,8 @@ internal fun PlayerOverlayControls(
     modifier: Modifier = Modifier,
     strings: PlayerOverlayStrings = playerOverlayStrings(),
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
-    errorColor: Color = MaterialTheme.colorScheme.error,
+    @Suppress("UNUSED_PARAMETER") errorColor: Color = MaterialTheme.colorScheme.error,
+    onDismissCommandError: () -> Unit = {},
     alpha: Float = 1f,
     overlayViewportSize: IntSize = IntSize.Zero,
     onToggleStats: (() -> Unit)? = null,
@@ -209,12 +210,11 @@ internal fun PlayerOverlayControls(
             if (commandError != null) {
                 Column {
                     Spacer(modifier = Modifier.height(spacingS))
-                    AppBanner(
-                        message = commandError.message,
-                        severity = AppBannerSeverity.Error,
-                        density = AppBannerDensity.Compact,
-                        announceLiveRegion = false,
-                        modifier = Modifier.fillMaxWidth(),
+                    PlayerFeedbackBanner(
+                        text = presentPlayerError(commandError),
+                        severity = AppSnackbarSeverity.Error,
+                        onDismiss = onDismissCommandError,
+                        includeLiveRegion = false,
                     )
                 }
             }

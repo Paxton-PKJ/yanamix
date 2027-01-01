@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerResult
@@ -49,8 +50,8 @@ internal class PlayerPageLockController(
     private val screenshotController: PlayerScreenshotActionController,
     private val logger: AppLogger? = null,
 ) {
-    private val _notice = MutableStateFlow<UiText?>(null)
-    val notice: StateFlow<UiText?> = _notice.asStateFlow()
+    private val _notice = MutableStateFlow<PlayerFeedbackNotice?>(null)
+    val notice: StateFlow<PlayerFeedbackNotice?> = _notice.asStateFlow()
 
     /**
      * 锁定前置（取消在途截图 + 抑制 native 统计）正在进行。对外**可观察**：PlayerRoute 据此让截图入口
@@ -132,9 +133,15 @@ internal class PlayerPageLockController(
                             PlayerPageLockLogTag,
                             "锁定前抑制统计 OSD 失败: ${result.error.message}",
                         )
-                        _notice.value = lockSuppressFailedText()
+                        _notice.value = PlayerFeedbackNotice(
+                            text = lockSuppressFailedText(),
+                            severity = AppSnackbarSeverity.Error,
+                        )
                     }
-                    null -> _notice.value = lockSuppressFailedText()
+                    null -> _notice.value = PlayerFeedbackNotice(
+                        text = lockSuppressFailedText(),
+                        severity = AppSnackbarSeverity.Error,
+                    )
                 }
             } finally {
                 // 只在仍是**本次**请求时归位前置态：onExit（取消旧 job）→ onActive → 新 requestLock 会把
@@ -169,9 +176,15 @@ internal class PlayerPageLockController(
                         PlayerPageLockLogTag,
                         "解除锁定时恢复统计 OSD 失败: ${result.error.message}",
                     )
-                    _notice.value = unlockRestoreFailedText()
+                    _notice.value = PlayerFeedbackNotice(
+                        text = unlockRestoreFailedText(),
+                        severity = AppSnackbarSeverity.Warning,
+                    )
                 }
-                null -> _notice.value = unlockRestoreFailedText()
+                null -> _notice.value = PlayerFeedbackNotice(
+                    text = unlockRestoreFailedText(),
+                    severity = AppSnackbarSeverity.Warning,
+                )
             }
         }
     }
