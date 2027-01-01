@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
@@ -112,7 +113,9 @@ fun DetachedLogViewerContent(
                     val onRevealLogDirectory: (() -> Unit)? = if (canRevealDirectory) {
                         val platformServices = koinInject<PlatformServices>()
                         val action: () -> Unit = {
-                            revealDirectory(platformServices.fileSystem.directories.logs)
+                            scope.launch(Dispatchers.IO) {
+                                revealDirectory(platformServices.fileSystem.directories.logs)
+                            }
                         }
                         action
                     } else {
