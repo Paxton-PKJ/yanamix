@@ -19,7 +19,9 @@
 ### 构建约定与配置核验
 
 - KMP 库使用 `yanamix.kotlin.multiplatform`。Android SDK 取版本目录，默认 namespace 由项目路径推导，保留已有包名所需的例外在模块内显式覆盖。commonTest 统一获得 kotlin-test。选用 Compose 桌面 JUnit 4 测试的模块使用 `yanamix.compose.desktop-test`，其他测试基础设施保持原配置。
-- Android 应用标识和版本见[应用身份与测试依赖决定](../adr/81a5ba7b-dc75-47bc-a419-18e6a8413311-android-application-identity-and-test-dependencies.md)。发布时显式递增 `yanamix-android-versionCode`。应用显示版本、桌面包版本和 Android versionName 共用 `yanamix-app`。
+- Android 应用标识和版本见[应用身份与测试依赖决定](../adr/81a5ba7b-dc75-47bc-a419-18e6a8413311-android-application-identity-and-test-dependencies.md)。Preview 和 Stable 共用官方安装身份，发布时显式递增 `yanamix-android-versionCode`。应用显示版本、桌面包版本和官方 Android versionName 共用 `yanamix-app`。
+- 按[发布渠道决定](../adr/374295e9-306e-45ae-a173-e4c5404c6a1f-release-channels-and-android-nightly.md)，独立 Nightly 变体需同时提供正整数 `-Pyanamix.nightlyVersionCode=N` 和 `-Pyanamix.nightlySourceSha=SHA`，其中 SHA 为 `git rev-parse HEAD` 返回的完整提交。使用 `.nightly` 安装后缀和独立签名，版本名使用提交前 12 位。无密钥检查用 `:app:android-mobile:assembleNightly :app:android-tv:assembleNightly`，同次传入 `--no-configuration-cache -I tools/ci/build-model.init.gradle :app:android-mobile:processNightlyMainManifest :app:android-tv:processNightlyMainManifest`，再执行 `python tools/ci/check_build_model.py --nightly-version-code N --nightly-source-sha SHA`。本地试验不占用安装码。
+- Windows ZIP 在打包时向 EXE 旁写入 `portable.json`，原始 Compose 镜像与 MSI 不写标记、不收录用户数据。便携目录、凭据和系统临时播放文件见[存储决定](../adr/429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md)。分发和恢复按[发行说明](../../tools/ci/README.md#android-nightly)执行。
 - Windows Actions 的 Android 作业还运行两端 `processDebugMainManifest`。用 [Gradle 初始化脚本](../../tools/ci/build-model.init.gradle)记录实际 Android 配置和直接依赖声明，输出 `build/reports/build-model.json`。为确保该脚本随每次审计实际执行，只在这一作业停用配置缓存。随后用 Python 3.11 及以上执行[清单及依赖检查](../../tools/ci/check_build_model.py)。模型不含完整的传递依赖图，合并清单校验不代表 APK 已生成或能在设备上安装。
 
 ## 终端与构建规则
@@ -199,6 +201,8 @@ cat /mnt/d/code/Yanamix/.git/worktrees/attempt-fix-stageplan/HEAD
 上文路径示例是历史已核实调用方式；实际使用的工具决定 shell 语法。FastCtx run 为 Git Bash，应通过 powershell.exe/pwsh 明确调用 Windows 侧命令。不要仅因工作目录有盘符就把 PowerShell 语法直接传给 Bash。
 
 ## Windows 弹幕图集 native 资源
+
+Windows x64 图集链接器启用 `/Brepro`，避免相同输入仅因 COFF 时间戳不同而改变便携版清单。变更工具链后须重新核对 DLL 哈希及图集测试。Windows Nightly 便携包的单独检查、分发范围和回退见[操作说明](../../tools/ci/README.md#windows-x64-nightly-便携版)。
 
 Windows x64弹幕图集使用固定Skiko/Skia ABI的本地JNI桥；[决定与边界](../adr/b7d12e45-a432-4a42-9753-ae3b9574c76f-default-desktop-danmaku-atlas.md)。普通 `run`、desktop测试及模块JAR所依赖的 `desktopProcessResources` 自动执行 `:shared:danmaku:danmaku-ui:buildWindowsDanmakuAtlas`，不用手动运行实验脚本或复制历史DLL。
 
