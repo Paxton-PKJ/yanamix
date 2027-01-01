@@ -24715,6 +24715,181 @@ class CachingMediaRepositoryTest {
         assertRedactedCoordinatorEvents(events, listOf(token))
     }
 
+    @Test
+    fun refreshWatchHistoryCleansOrphanImagesAfterLastResumeExitsAndPreservesReferencedImages() = runTest {
+        val resumeOnly = mediaItem(
+            id = "resume-only-1",
+            title = "Resume Only 1",
+            images = listOf(MediaImage("https://example.test/resume-only-1.jpg", kind = MediaImageKind.Primary)),
+        )
+        val resumeOnly2 = mediaItem(
+            id = "resume-only-2",
+            title = "Resume Only 2",
+            images = listOf(MediaImage("https://example.test/resume-only-2.jpg", kind = MediaImageKind.Primary)),
+        )
+        val sharedItem = mediaItem(
+            id = "resume-shared-1",
+            title = "Resume Shared 1",
+            images = listOf(MediaImage("https://example.test/resume-shared-1.jpg", kind = MediaImageKind.Primary)),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(sharedItem),
+            watchHistoryItems = listOf(resumeOnly),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val historyQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        // 1. Last watch-history item exits with no other references: reprojectMediaRoots deletes the root
+        // before runScopeMediaGc, so forceImageGc must still delete its orphaned CachedMediaImage rows.
+        assertEquals(listOf(resumeOnly.ref), assertSuccess(fixture.repository.watchHistoryOnce(historyQuery)).map { it.ref })
+        assertEquals(
+            1,
+            fixture.cache.cachedMediaImageQueries
+                .selectByOwnerIds(serverId.value, userId.value, "Media", listOf(resumeOnly.ref.mediaId.value))
+                .executeAsList()
+                .size,
+        )
+
+        datasource.watchHistoryItems = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.watchHistoryOnce(historyQuery)))
+        assertTrue(
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(resumeOnly.ref.mediaId.value))
+                .executeAsList()
+                .isEmpty(),
+        )
+        assertEquals(0L, fixture.cache.cachedMediaImageQueries.countAll().executeAsOne())
+
+        // 2. When another item is still referenced by Browse, exiting watch history cleans up only the
+        // unreferenced item's images while preserving the still-referenced item's images.
+        assertEquals(
+            listOf(sharedItem.ref),
+            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, libraryId = libraryId, cachePolicy = CachePolicy.ForceRefresh)))
+                .map { it.ref },
+        )
+        datasource.watchHistoryItems = listOf(resumeOnly2, sharedItem)
+        assertEquals(
+            setOf(resumeOnly2.ref, sharedItem.ref),
+            assertSuccess(fixture.repository.watchHistoryOnce(historyQuery)).map { it.ref }.toSet(),
+        )
+
+        datasource.watchHistoryItems = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.watchHistoryOnce(historyQuery)))
+        assertTrue(
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(resumeOnly2.ref.mediaId.value))
+                .executeAsList()
+                .isEmpty(),
+        )
+        assertTrue(
+            fixture.cache.cachedMediaImageQueries
+                .selectByOwnerIds(serverId.value, userId.value, "Media", listOf(resumeOnly2.ref.mediaId.value))
+                .executeAsList()
+                .isEmpty(),
+        )
+        assertEquals(
+            listOf(sharedItem.ref.mediaId.value),
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(sharedItem.ref.mediaId.value))
+                .executeAsList()
+                .map { it.media_id },
+        )
+        assertEquals(
+            1,
+            fixture.cache.cachedMediaImageQueries
+                .selectByOwnerIds(serverId.value, userId.value, "Media", listOf(sharedItem.ref.mediaId.value))
+                .executeAsList()
+                .size,
+        )
+    }
+
+    @Test
+    fun refreshFavoritesCleansOrphanImagesAfterLastFavoriteExitsAndPreservesReferencedImages() = runTest {
+        val favoriteOnly = mediaItem(
+            id = "fav-only-1",
+            title = "Favorite Only 1",
+            images = listOf(MediaImage("https://example.test/fav-only-1.jpg", kind = MediaImageKind.Primary)),
+        )
+        val favoriteOnly2 = mediaItem(
+            id = "fav-only-2",
+            title = "Favorite Only 2",
+            images = listOf(MediaImage("https://example.test/fav-only-2.jpg", kind = MediaImageKind.Primary)),
+        )
+        val sharedItem = mediaItem(
+            id = "fav-shared-1",
+            title = "Favorite Shared 1",
+            images = listOf(MediaImage("https://example.test/fav-shared-1.jpg", kind = MediaImageKind.Primary)),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(sharedItem),
+            favoriteResults = listOf(SearchResult.Media(favoriteOnly)),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val favoritesQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        assertEquals(
+            listOf(favoriteOnly.ref),
+            assertSuccess(fixture.repository.favoritesOnce(favoritesQuery)).map { (it as SearchResult.Media).item.ref },
+        )
+        assertEquals(
+            1,
+            fixture.cache.cachedMediaImageQueries
+                .selectByOwnerIds(serverId.value, userId.value, "Media", listOf(favoriteOnly.ref.mediaId.value))
+                .executeAsList()
+                .size,
+        )
+
+        datasource.favoriteResults = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.favoritesOnce(favoritesQuery)))
+        assertTrue(
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(favoriteOnly.ref.mediaId.value))
+                .executeAsList()
+                .isEmpty(),
+        )
+        assertEquals(0L, fixture.cache.cachedMediaImageQueries.countAll().executeAsOne())
+
+        assertEquals(
+            listOf(sharedItem.ref),
+            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, libraryId = libraryId, cachePolicy = CachePolicy.ForceRefresh)))
+                .map { it.ref },
+        )
+        datasource.favoriteResults = listOf(SearchResult.Media(favoriteOnly2), SearchResult.Media(sharedItem))
+        assertEquals(
+            setOf(favoriteOnly2.ref, sharedItem.ref),
+            assertSuccess(fixture.repository.favoritesOnce(favoritesQuery)).map { (it as SearchResult.Media).item.ref }.toSet(),
+        )
+
+        datasource.favoriteResults = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.favoritesOnce(favoritesQuery)))
+        assertTrue(
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(favoriteOnly2.ref.mediaId.value))
+                .executeAsList()
+                .isEmpty(),
+        )
+        assertTrue(
+            fixture.cache.cachedMediaImageQueries
+                .selectByOwnerIds(serverId.value, userId.value, "Media", listOf(favoriteOnly2.ref.mediaId.value))
+                .executeAsList()
+                .isEmpty(),
+        )
+        assertEquals(
+            listOf(sharedItem.ref.mediaId.value),
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf(sharedItem.ref.mediaId.value))
+                .executeAsList()
+                .map { it.media_id },
+        )
+        assertEquals(
+            1,
+            fixture.cache.cachedMediaImageQueries
+                .selectByOwnerIds(serverId.value, userId.value, "Media", listOf(sharedItem.ref.mediaId.value))
+                .executeAsList()
+                .size,
+        )
+    }
+
     private fun assertRedactedCoordinatorEvents(
         events: List<CacheCoordinationEvent>,
         secrets: List<String>,

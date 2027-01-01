@@ -701,7 +701,7 @@ class CachingMediaRepository internal constructor(
                 val reconcileAbsent = isCompleteUnscopedList(query, result.value)
                 commits.commitOrReject(context, CommitWritePath.Items, result.value.items) { timing ->
                     writes.timingTransaction(timing) {
-                        writes.writeCachedItems(
+                        val removedMediaRoots = writes.writeCachedItems(
                             context.snapshot.scope,
                             context.cacheKey,
                             result.value.items,
@@ -718,7 +718,7 @@ class CachingMediaRepository internal constructor(
                             mediaTypes = query.mediaTypes,
                             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                         )
-                        writes.runScopeMediaGc(context.snapshot.scope, timing)
+                        writes.runScopeMediaGc(context.snapshot.scope, timing, forceImageGc = removedMediaRoots)
                     }
                 }
             }
@@ -738,7 +738,7 @@ class CachingMediaRepository internal constructor(
                 val reconcileAbsent = isCompleteUnscopedList(query, result.value)
                 commits.commitOrReject(context, CommitWritePath.Items, items) { timing ->
                     writes.timingTransaction(timing) {
-                        writes.writeCachedItems(
+                        val removedMediaRoots = writes.writeCachedItems(
                             context.snapshot.scope,
                             context.cacheKey,
                             items,
@@ -755,7 +755,7 @@ class CachingMediaRepository internal constructor(
                             mediaTypes = query.mediaTypes,
                             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                         )
-                        writes.runScopeMediaGc(context.snapshot.scope, timing)
+                        writes.runScopeMediaGc(context.snapshot.scope, timing, forceImageGc = removedMediaRoots)
                     }
                 }
             }
