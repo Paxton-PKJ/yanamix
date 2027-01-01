@@ -75,6 +75,7 @@ internal class AndroidMediampMediaPlayer(
     context: Context,
     override val capabilities: PlayerCapabilities,
     onEventOverload: ((SubscriberOverloadSignal) -> Unit)? = null,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ) : MediaPlayer, PlayerSessionSnapshotSupport {
     private val epoch = AndroidMediampMediaPlayerEpoch()
 
@@ -88,6 +89,7 @@ internal class AndroidMediampMediaPlayer(
         eventDispatcher = eventDispatcher,
         currentSessionEpoch = { epoch.current },
         isReleased = { epoch.released },
+        onBackgroundFailure = onBackgroundFailure,
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
     internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(
@@ -728,10 +730,20 @@ internal fun createAndroidMediampExceptionHandler(
     currentSessionEpoch: () -> Long?,
     isReleased: () -> Boolean,
     logError: (message: String, cause: Throwable) -> Unit = ::logAndroidMediampBackgroundError,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ): CoroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
     if (throwable is CancellationException) return@CoroutineExceptionHandler
     val causeSummary = throwable.message ?: throwable::class.qualifiedName
-    logError("Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary", throwable)
+    val message = "Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary"
+    if (onBackgroundFailure != null) {
+        try {
+            onBackgroundFailure(message, throwable)
+        } catch (_: Throwable) {
+            logError(message, throwable)
+        }
+    } else {
+        logError(message, throwable)
+    }
     if (isReleased()) return@CoroutineExceptionHandler
     val errorEvent = PlayerEvent.ErrorOccurred(
         PlayerError.BackendFailure(

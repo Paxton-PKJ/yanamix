@@ -148,4 +148,73 @@ class AndroidMediampExceptionHandlerTest {
             "Released player must not emit ErrorOccurred after release",
         )
     }
+
+    @Test
+    fun uncaughtExceptionForwardsToBackgroundFailureCallbackAndEmitsErrorOccurred() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val epoch = AndroidMediampMediaPlayerEpoch()
+        val sessionEpoch = epoch.begin()
+        dispatcher.beginSession(sessionEpoch)
+
+        val fallbackLogged = mutableListOf<Pair<String, Throwable>>()
+        val routed = mutableListOf<Pair<String, Throwable>>()
+        val handler = createAndroidMediampExceptionHandler(
+            eventDispatcher = dispatcher,
+            currentSessionEpoch = { epoch.current },
+            isReleased = { epoch.released },
+            logError = { message, cause -> fallbackLogged.add(message to cause) },
+            onBackgroundFailure = { message, cause -> routed.add(message to cause) },
+        )
+
+        val received = mutableListOf<PlayerEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            received.add(dispatcher.events.first { it is PlayerEvent.ErrorOccurred })
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + handler)
+        val failure = IllegalStateException("android-routed-boom")
+        scope.launch { throw failure }
+        scope.launch { throw CancellationException("android-ignored-cancel") }
+
+        collector.join()
+        assertEquals(1, routed.size)
+        assertTrue(routed.single().first.contains("android-routed-boom"))
+        assertEquals(failure, routed.single().second)
+        assertTrue(fallbackLogged.isEmpty(), "Fallback logError should not fire when onBackgroundFailure succeeds")
+
+        val errorEvent = assertIs<PlayerEvent.ErrorOccurred>(received.single())
+        val backendFailure = assertIs<PlayerError.BackendFailure>(errorEvent.error)
+        assertEquals("android-routed-boom", backendFailure.cause)
+    }
+
+    @Test
+    fun throwingBackgroundFailureCallbackFallsBackToLogErrorAndStillEmitsErrorOccurred() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val epoch = AndroidMediampMediaPlayerEpoch()
+        val sessionEpoch = epoch.begin()
+        dispatcher.beginSession(sessionEpoch)
+
+        val fallbackLogged = mutableListOf<Pair<String, Throwable>>()
+        val handler = createAndroidMediampExceptionHandler(
+            eventDispatcher = dispatcher,
+            currentSessionEpoch = { epoch.current },
+            isReleased = { epoch.released },
+            logError = { message, cause -> fallbackLogged.add(message to cause) },
+            onBackgroundFailure = { _, _ -> error("callback unavailable") },
+        )
+
+        val received = mutableListOf<PlayerEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            received.add(dispatcher.events.first { it is PlayerEvent.ErrorOccurred })
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + handler)
+        val failure = IllegalStateException("android-fallback-boom")
+        scope.launch { throw failure }
+
+        collector.join()
+        assertEquals(1, fallbackLogged.size)
+        assertEquals(failure, fallbackLogged.single().second)
+        assertIs<PlayerEvent.ErrorOccurred>(received.single())
+    }
 }

@@ -150,6 +150,7 @@ internal class DesktopMediampMediaPlayer(
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState = PlayerVolumeState(),
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport, PlayerSessionSnapshotSupport, PlayerVolumeSupport {
     private val handle: DesktopMpvHandle =
         (mediamp.impl as? DesktopMpvHandle) ?: MpvHandleAdapter(mediamp.impl as MPVHandle)
@@ -349,13 +350,23 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
-    private fun reportBackgroundScopeFailure(error: Throwable) {
+    internal fun reportBackgroundScopeFailure(error: Throwable) {
         val detail = error.message ?: error::class.qualifiedName
-        System.err.println("[Yanamix mediamp][error] uncaught background coroutine failure: $detail")
+        val message = "uncaught background coroutine failure: $detail"
+        val handler = onBackgroundFailure
+        if (handler != null) {
+            try {
+                handler(message, error)
+            } catch (_: Throwable) {
+                System.err.println("[Yanamix mediamp][error] $message")
+            }
+        } else {
+            System.err.println("[Yanamix mediamp][error] $message")
+        }
         logSink.write(
             rawLevel = MpvLogLevels.ERROR,
             prefix = "yanamix/mediamp",
-            line = "uncaught background coroutine failure: $detail",
+            line = message,
             instanceHandle = 0L,
         )
         if (!isReleased()) {

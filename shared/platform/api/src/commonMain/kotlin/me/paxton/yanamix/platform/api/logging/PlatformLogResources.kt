@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Keeps producer shutdown ahead of the disk drain, regardless of DI definition disposal order. */
 class PlatformLogResources(
@@ -29,6 +30,23 @@ class PlatformLogResources(
     )
     val logger = StorageBackedLogger(delegate, storage, scope)
 
+    /**
+     * Bounded best-effort flush for crash shutdown paths: waits up to [timeoutMillis] for queued
+     * disk writes without hanging or throwing on the crashing thread.
+     */
+    fun flushBestEffort(timeoutMillis: Long = DEFAULT_CRASH_FLUSH_TIMEOUT_MILLIS) {
+        if (timeoutMillis <= 0L) return
+        try {
+            runBlocking {
+                withTimeoutOrNull(timeoutMillis) {
+                    storage.flushToDisk()
+                }
+            }
+        } catch (_: Throwable) {
+            // Never throw during crash teardown.
+        }
+    }
+
     fun close() = runBlocking {
         try {
             logger.close()
@@ -36,5 +54,13 @@ class PlatformLogResources(
         } finally {
             job.cancelAndJoin()
         }
+    }
+
+    companion object {
+        /**
+         * Bounded wait for draining pending disk log lines during an uncaught crash before
+         * delegating to the OS default handler (short enough to avoid ANR/teardown hangs).
+         */
+        const val DEFAULT_CRASH_FLUSH_TIMEOUT_MILLIS: Long = 500L
     }
 }

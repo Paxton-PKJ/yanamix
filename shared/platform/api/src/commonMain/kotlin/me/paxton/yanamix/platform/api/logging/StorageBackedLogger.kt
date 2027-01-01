@@ -14,6 +14,8 @@ class StorageBackedLogger(
     private val delegate: AppLogger,
     private val sink: LogSink,
     scope: CoroutineScope,
+    private val maxStackTraceLines: Int = StackTraceFormatter.DEFAULT_LOG_MAX_LINES,
+    private val maxStackTraceChars: Int = StackTraceFormatter.DEFAULT_LOG_MAX_CHARS,
 ) : AppLogger {
     private val job = SupervisorJob(scope.coroutineContext[Job])
     private val scope = CoroutineScope(scope.coroutineContext + job)
@@ -45,6 +47,15 @@ class StorageBackedLogger(
 
         // 异步写入存储，不阻塞日志调用
         scope.launch(Dispatchers.Default) {
+            val stackTrace = if (cause != null && (level == LogLevel.Warning || level == LogLevel.Error)) {
+                StackTraceFormatter.formatBounded(
+                    throwable = cause,
+                    maxLines = maxStackTraceLines,
+                    maxChars = maxStackTraceChars,
+                )
+            } else {
+                null
+            }
             sink.append(
                 LogEntry(
                     timestamp = timestamp,
@@ -56,6 +67,7 @@ class StorageBackedLogger(
                     traceId = traceId,
                     requestId = requestId,
                     pageScope = pageScope,
+                    stackTrace = stackTrace,
                 )
             )
         }

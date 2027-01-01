@@ -53,6 +53,11 @@ import me.paxton.yanamix.diagnostics.DesktopPlaybackScenario
 import me.paxton.yanamix.diagnostics.UnifiedCapture
 import me.paxton.yanamix.diagnostics.StallTraceContext
 import me.paxton.yanamix.diagnostics.StallTraceKind
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.PlatformLogResources
+import me.paxton.yanamix.platform.api.logging.installUncaughtExceptionHandler
+import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.player.settingsDrivenMediaPlayerModule
 import me.paxton.yanamix.ui.adaptive.InputMode
@@ -72,6 +77,7 @@ import java.awt.event.WindowEvent
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.PrintStream
+import java.util.concurrent.atomic.AtomicReference
 
 private val DesktopMinimumWindowSize = Dimension(360, 480)
 private val DesktopMinimumWindowDpSize = DpSize(360.dp, 480.dp)
@@ -180,7 +186,12 @@ private fun launchDesktopApp(
     exitProcessOnExit: Boolean = startupProbe == null,
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
-    val processScope = createDesktopProcessScope()
+    val appLoggerRef = AtomicReference<AppLogger?>(null)
+    val crashReporterRef = AtomicReference<CrashReporter?>(null)
+    val processScope = createDesktopProcessScope(
+        loggerProvider = { appLoggerRef.get() },
+        crashReporterProvider = { crashReporterRef.get() },
+    )
     val mpvLogStore = MpvLogStore(scope = processScope)
     val container = try {
         createYanamixApplication(
@@ -197,6 +208,13 @@ private fun launchDesktopApp(
         processScope.cancel()
         throw failure
     }
+    appLoggerRef.set(container.koin.getOrNull<AppLogger>())
+    crashReporterRef.set(container.koin.getOrNull<CrashReporter>())
+    val uncaughtHandlerHandle = installUncaughtExceptionHandler(
+        crashReporter = container.koin.get<CrashReporter>(),
+        platformId = "desktop",
+        platformLogResources = container.koin.getOrNull<PlatformLogResources>(),
+    )
     var applicationFailure: Throwable? = null
     try {
     // Return through finally before terminating the JVM so process resources are always closed.
@@ -383,6 +401,9 @@ private fun launchDesktopApp(
         applicationFailure = failure
         throw failure
     } finally {
+        uncaughtHandlerHandle.restore()
+        appLoggerRef.set(null)
+        crashReporterRef.set(null)
         processScope.cancel()
         try {
             container.close()
@@ -449,7 +470,19 @@ private fun reportCustomTitleBarInstallFailure(t: Throwable) {
 
 internal fun createDesktopProcessScope(
     dispatcher: CoroutineDispatcher = Dispatchers.Main,
-    onFailure: (Throwable) -> Unit = ::reportDesktopProcessScopeFailureToStderr,
+    loggerProvider: () -> AppLogger? = { null },
+    crashReporterProvider: () -> CrashReporter? = { null },
+    onFailure: (Throwable) -> Unit = { failure ->
+        reportUncaughtCoroutineFailure(
+            logger = loggerProvider(),
+            crashReporter = crashReporterProvider(),
+            tag = "DesktopProcessScope",
+            source = "desktop_process_scope",
+            message = "Uncaught failure in desktop process scope: ${failure::class.simpleName}: ${failure.message}",
+            cause = failure,
+            fallback = { _, error -> reportDesktopProcessScopeFailureToStderr(error) },
+        )
+    },
 ): CoroutineScope {
     val exceptionHandler = CoroutineExceptionHandler { _, failure ->
         if (failure !is CancellationException) {
