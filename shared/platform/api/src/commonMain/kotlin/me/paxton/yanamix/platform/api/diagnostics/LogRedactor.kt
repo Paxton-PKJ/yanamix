@@ -151,7 +151,7 @@ object LogRedactor {
     }
 
     /**
-     * Redacts a structured [LogEntry] across its message, throwable, operation, and extras.
+     * Redacts a structured [LogEntry] across its message, throwable, stack trace, operation, and extras.
      */
     fun redactLogEntry(entry: LogEntry): LogEntry {
         val redactedContext = entry.context?.let { ctx ->
@@ -167,6 +167,7 @@ object LogRedactor {
         return entry.copy(
             message = redactText(entry.message),
             throwableMessage = entry.throwableMessage?.let(::redactText),
+            stackTrace = entry.stackTrace?.let(::redactText),
             context = redactedContext,
         )
     }

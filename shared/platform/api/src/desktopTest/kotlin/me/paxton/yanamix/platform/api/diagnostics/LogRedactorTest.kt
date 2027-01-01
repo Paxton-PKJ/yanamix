@@ -118,4 +118,50 @@ class LogRedactorTest {
         assertEquals(LogRedactor.REDACTED, redactedEntry.context?.extras?.get("ticket"))
         assertEquals("safeAuthor", redactedEntry.context?.extras?.get("author"))
     }
+
+    @Test
+    fun redactsStackTraceQueryValuesWhilePreservingStackFrames() {
+        val rawStackTrace = buildString {
+            appendLine("java.io.IOException: Failed to fetch https://media.example.com/items?api_key=SYNTH_STACK_API_KEY&token=SYNTH_STACK_TOKEN")
+            appendLine("\tat me.paxton.yanamix.datasource.EmbyClient.fetch(EmbyClient.kt:88)")
+            appendLine("\tat me.paxton.yanamix.player.PlaybackLoader.load(PlaybackLoader.kt:42)")
+            appendLine("Caused by: java.lang.IllegalStateException: rtsp://stream.local/live?auth=SYNTH_STACK_AUTH&ticket=SYNTH_STACK_TICKET")
+            append("\tat me.paxton.yanamix.player.MpvBridge.open(MpvBridge.kt:19)")
+        }
+        val entry = LogEntry(
+            timestamp = 1_700_000_000_000L,
+            level = LogLevel.Error,
+            tag = "PlaybackLoader",
+            message = "Load failed",
+            throwableMessage = "IOException: Failed to fetch https://media.example.com/items?api_key=SYNTH_STACK_API_KEY",
+            stackTrace = rawStackTrace,
+        )
+
+        val redactedEntry = LogRedactor.redactLogEntry(entry)
+        val redactedStack = requireNotNull(redactedEntry.stackTrace)
+
+        assertFalse(redactedStack.contains("SYNTH_STACK_API_KEY"), "Stack trace api_key value must be redacted")
+        assertFalse(redactedStack.contains("SYNTH_STACK_TOKEN"), "Stack trace token value must be redacted")
+        assertFalse(redactedStack.contains("SYNTH_STACK_AUTH"), "Stack trace auth value must be redacted")
+        assertFalse(redactedStack.contains("SYNTH_STACK_TICKET"), "Stack trace ticket value must be redacted")
+        assertTrue(
+            redactedStack.contains("https://media.example.com/items?api_key=${LogRedactor.REDACTED}&token=${LogRedactor.REDACTED}"),
+        )
+        assertTrue(
+            redactedStack.contains("rtsp://stream.local/live?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
+        )
+        assertTrue(redactedStack.contains("at me.paxton.yanamix.datasource.EmbyClient.fetch(EmbyClient.kt:88)"))
+        assertTrue(redactedStack.contains("at me.paxton.yanamix.player.PlaybackLoader.load(PlaybackLoader.kt:42)"))
+        assertTrue(redactedStack.contains("at me.paxton.yanamix.player.MpvBridge.open(MpvBridge.kt:19)"))
+
+        val encodedLine = LogEntryLineCodec.encode(entry)
+        val redactedLine = LogRedactor.redactPersistedLogLine(encodedLine)
+        assertFalse(redactedLine.contains("SYNTH_STACK_API_KEY"))
+        assertFalse(redactedLine.contains("SYNTH_STACK_TOKEN"))
+        assertFalse(redactedLine.contains("SYNTH_STACK_AUTH"))
+        assertFalse(redactedLine.contains("SYNTH_STACK_TICKET"))
+
+        val decoded = requireNotNull(LogEntryLineCodec.decode(redactedLine))
+        assertEquals(redactedStack, decoded.stackTrace)
+    }
 }

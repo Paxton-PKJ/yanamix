@@ -25,10 +25,16 @@ class DiagnosticBundleBuilderTest {
             val appLog = File(logsDir, "app-log-20270101-100000.txt")
             val entry = LogEntry(
                 timestamp = 1_700_000_000_000L,
-                level = LogLevel.Info,
+                level = LogLevel.Error,
                 tag = "Http",
                 message = "Request https://user:pass123@media.local/video?api_key=SECRET_API_KEY",
+                throwableMessage = "IOException: upstream failure",
                 context = LogContext(extras = mapOf("X-Emby-Token" to "SECRET_EMBY_TOKEN")),
+                stackTrace = buildString {
+                    appendLine("java.io.IOException: GET https://media.local/stream?api_key=STACK_SYNTH_KEY&token=STACK_SYNTH_TOKEN")
+                    appendLine("\tat me.paxton.yanamix.datasource.EmbyClient.open(EmbyClient.kt:120)")
+                    append("\tat me.paxton.yanamix.player.PlaybackSession.prepare(PlaybackSession.kt:64)")
+                },
             )
             appLog.writeText(LogEntryLineCodec.encode(entry) + "\n", StandardCharsets.UTF_8)
 
@@ -84,6 +90,20 @@ class DiagnosticBundleBuilderTest {
                 assertFalse(zippedAppLog.contains("SECRET_API_KEY"))
                 assertFalse(zippedAppLog.contains("SECRET_EMBY_TOKEN"))
                 assertFalse(zippedAppLog.contains("user:pass123"))
+                assertFalse(zippedAppLog.contains("STACK_SYNTH_KEY"))
+                assertFalse(zippedAppLog.contains("STACK_SYNTH_TOKEN"))
+
+                val decodedAppEntry = requireNotNull(LogEntryLineCodec.decode(zippedAppLog.trim()))
+                val zippedStackTrace = requireNotNull(decodedAppEntry.stackTrace)
+                assertFalse(zippedStackTrace.contains("STACK_SYNTH_KEY"))
+                assertFalse(zippedStackTrace.contains("STACK_SYNTH_TOKEN"))
+                assertTrue(
+                    zippedStackTrace.contains(
+                        "https://media.local/stream?api_key=${LogRedactor.REDACTED}&token=${LogRedactor.REDACTED}",
+                    ),
+                )
+                assertTrue(zippedStackTrace.contains("at me.paxton.yanamix.datasource.EmbyClient.open(EmbyClient.kt:120)"))
+                assertTrue(zippedStackTrace.contains("at me.paxton.yanamix.player.PlaybackSession.prepare(PlaybackSession.kt:64)"))
 
                 val zippedMpvLog = zip.getInputStream(zip.getEntry("logs/mpv-log-20270101-100500.txt"))
                     .bufferedReader(StandardCharsets.UTF_8)

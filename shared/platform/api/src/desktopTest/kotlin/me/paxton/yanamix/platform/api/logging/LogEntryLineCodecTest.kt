@@ -156,6 +156,34 @@ class LogEntryLineCodecTest {
         assertEquals(7L, decoded?.timestamp)
     }
 
+    @Test
+    fun multilineStackTraceRoundTripsUnderCompactKeyS() {
+        val entry = LogEntry(
+            timestamp = 10L,
+            level = LogLevel.Error,
+            tag = "Playback",
+            message = "decoder failed",
+            throwableMessage = "IllegalStateException: boom",
+            stackTrace = "java.lang.IllegalStateException: boom\n\tat Foo.bar(Foo.kt:42)\nCaused by: java.io.IOException: a=b\tc",
+        )
+
+        val encoded = LogEntryLineCodec.encode(entry)
+        assertEquals(1, encoded.lines().size, "Encoded entry with multiline stackTrace must remain a single line")
+        assertTrue("\ts=" in encoded, "Expected stackTrace to be encoded under compact key 's'")
+        assertEquals(entry, LogEntryLineCodec.decode(encoded))
+    }
+
+    @Test
+    fun legacyLineWithoutStackTraceDecodesWithNullStackTrace() {
+        val legacyLine = "t=11\tl=Error\tg=Legacy\tm=old failure\te=RuntimeException: old"
+
+        val decoded = LogEntryLineCodec.decode(legacyLine)
+
+        assertEquals(11L, decoded?.timestamp)
+        assertEquals("RuntimeException: old", decoded?.throwableMessage)
+        assertNull(decoded?.stackTrace)
+    }
+
     /** 每个 [LogLevel] 与每个 [LogDomain] 都必须能往返，防止将来新增取值时漏掉映射。 */
     @Test
     fun everyLevelAndDomainRoundTrips() {

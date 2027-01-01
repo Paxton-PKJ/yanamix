@@ -189,18 +189,21 @@ class DetailsUserDataMutatorTest {
         val retriedIds = mutableListOf<Long>()
         val discardedIds = mutableListOf<Long>()
 
-        override suspend fun failedOperations(): List<PendingOperationRecord> = records
+        override suspend fun failedOperations(): DomainResult<List<PendingOperationRecord>> =
+            DomainResult.Success(records)
 
-        override suspend fun retryFailedOperation(id: Long) {
+        override suspend fun retryFailedOperation(id: Long): DomainResult<Unit> {
             retriedIds += id
             records = records.filterNot { it.id == id }
             _changes.tryEmit(Unit)
+            return DomainResult.Success(Unit)
         }
 
-        override suspend fun discardFailedOperation(id: Long) {
+        override suspend fun discardFailedOperation(id: Long): DomainResult<Unit> {
             discardedIds += id
             records = records.filterNot { it.id == id }
             _changes.tryEmit(Unit)
+            return DomainResult.Success(Unit)
         }
     }
 

@@ -25,9 +25,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.server.RealServerRepository
-import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
+import me.paxton.yanamix.data.sync.PendingOperationRecord
+import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.enqueueProgress
@@ -73,7 +74,9 @@ class EmbyQueuedProgressTest {
             assertEquals(listOf("/Sessions/Playing", "/Sessions/Playing/Progress"), fixture.requests.map { it.path })
             fixture.assertSessionFields(fixture.requests.first().body)
             fixture.assertQueuedProgress(fixture.requests.last().body)
-            val failed = fixture.store.failedOperations().single()
+            val failed = assertIs<DomainResult.Success<List<PendingOperationRecord>>>(
+                fixture.store.failedOperations(),
+            ).value.single()
             assertEquals(PendingOperationState.Failed, failed.state)
             assertEquals("ResponseFailure", failed.lastErrorKind)
             assertTrue(failed.lastErrorDetail.orEmpty().contains("Synthetic server rejection"))

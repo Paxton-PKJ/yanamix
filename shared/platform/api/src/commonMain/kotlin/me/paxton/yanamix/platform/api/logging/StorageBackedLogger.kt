@@ -15,17 +15,23 @@ class StorageBackedLogger(
     private val sink: LogSink,
     scope: CoroutineScope,
     private val minLevelProvider: () -> LogLevel = { LogLevel.Verbose },
+    private val maxStackTraceLines: Int = StackTraceFormatter.DEFAULT_LOG_MAX_LINES,
+    private val maxStackTraceChars: Int = StackTraceFormatter.DEFAULT_LOG_MAX_CHARS,
 ) : AppLogger {
     constructor(
         delegate: AppLogger,
         sink: LogSink,
         scope: CoroutineScope,
         levelController: LogLevelController,
+        maxStackTraceLines: Int = StackTraceFormatter.DEFAULT_LOG_MAX_LINES,
+        maxStackTraceChars: Int = StackTraceFormatter.DEFAULT_LOG_MAX_CHARS,
     ) : this(
         delegate = delegate,
         sink = sink,
         scope = scope,
         minLevelProvider = { levelController.currentLevel },
+        maxStackTraceLines = maxStackTraceLines,
+        maxStackTraceChars = maxStackTraceChars,
     )
 
     private val job = SupervisorJob(scope.coroutineContext[Job])
@@ -67,6 +73,16 @@ class StorageBackedLogger(
 
         // 异步写入存储，不阻塞日志调用
         scope.launch(Dispatchers.Default) {
+            val stackTrace = if (redactedCause != null && (level == LogLevel.Warning || level == LogLevel.Error)) {
+                StackTraceFormatter.formatBounded(
+                    throwable = redactedCause,
+                    maxLines = maxStackTraceLines,
+                    maxChars = maxStackTraceChars,
+                    alreadyRedacted = true,
+                )
+            } else {
+                null
+            }
             sink.append(
                 LogEntry(
                     timestamp = timestamp,
@@ -78,6 +94,7 @@ class StorageBackedLogger(
                     traceId = traceId,
                     requestId = requestId,
                     pageScope = pageScope,
+                    stackTrace = stackTrace,
                 )
             )
         }

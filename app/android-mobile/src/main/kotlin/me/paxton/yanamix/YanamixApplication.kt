@@ -1,11 +1,18 @@
 package me.paxton.yanamix
 
 import android.app.Application
+import android.util.Log
 import me.paxton.yanamix.appshell.createYanamixApplication
 import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.PlatformLogResources
+import me.paxton.yanamix.platform.api.logging.installUncaughtExceptionHandler
+import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.videoplayer.backend.mediamp.mediampPlayerBackendModule
 import org.koin.core.KoinApplication
 
@@ -20,7 +27,31 @@ class YanamixApplication : Application() {
             platformModule = androidPlatformModule(this),
             dataModule = dataRealServerModule,
             datasourceModule = embyDatasourceModule(version = yanamixAppVersion),
-            playerBackendModule = mediampPlayerBackendModule(),
+            playerBackendModule = mediampPlayerBackendModule(
+                onBackgroundFailure = { message, cause ->
+                    reportUncaughtCoroutineFailure(
+                        logger = getOrNull<AppLogger>(),
+                        crashReporter = getOrNull<CrashReporter>(),
+                        tag = "AndroidMediampMediaPlayer",
+                        source = "android_mediamp_background",
+                        message = message,
+                        cause = cause,
+                        domain = LogDomain.Playback,
+                        fallback = { msg, err ->
+                            try {
+                                Log.e("YanamixMediamp", msg, err)
+                            } catch (_: RuntimeException) {
+                                System.err.println("[Yanamix mediamp][error] $msg")
+                            }
+                        },
+                    )
+                },
+            ),
+        )
+        installUncaughtExceptionHandler(
+            crashReporter = container.koin.get<CrashReporter>(),
+            platformId = "android-mobile",
+            platformLogResources = container.koin.getOrNull<PlatformLogResources>(),
         )
     }
 }
