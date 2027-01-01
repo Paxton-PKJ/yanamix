@@ -27,20 +27,27 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 @OptIn(ExperimentalTestApi::class)
 class PlayerOverlayRemoteKeyTest {
 
+    private val language = AppLanguageSettings.lockedDisplayLanguage
     private val pauseLabel = "暂停"
     private val playLabel = "播放"
+    private val anime4kLabel = resolveAppString(language, AppStrings.player_anime4k_enhancement)
+    private val qualityLabel = resolveAppString(language, AppStrings.player_enhancement_quality)
 
     @Test
     fun dpadKeyWakesHiddenOverlayAndFocusesPlayPauseWithoutTriggeringPlaybackToggle() = runComposeUiTest {
@@ -237,6 +244,60 @@ class PlayerOverlayRemoteKeyTest {
     }
 
     @Test
+    fun backAndEscapeDismissVideoEnhancementMenuWithoutExitingPlayback() = runComposeUiTest {
+        var exitCalls = 0
+        val selectedModes = mutableListOf<VideoEnhancementMode>()
+
+        setContent {
+            RemoteOverlayHarness(
+                state = PlayerState.Paused,
+                onExit = { exitCalls++ },
+                videoEnhancementMode = VideoEnhancementMode.Off,
+                onVideoEnhancementModeSelected = { selectedModes += it },
+            )
+        }
+        waitForIdle()
+
+        // 1. 展开画质增强（Anime4K）菜单，在叠加层根节点按 Back 只关闭菜单、不退出播放并恢复焦点。
+        onNodeWithContentDescription(anime4kLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText(qualityLabel).assertExists()
+
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.Back) }
+        waitForIdle()
+
+        onNodeWithText(qualityLabel).assertDoesNotExist()
+        onNodeWithContentDescription(playLabel).assertIsFocused()
+        assertEquals(0, exitCalls, "画质菜单展开时按 Back 只能关闭菜单，不得触发 onExit")
+
+        // 2. 再次展开画质增强菜单，焦点落入菜单项后按 Back，同样只关闭菜单、不退出播放。
+        onNodeWithContentDescription(anime4kLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText(qualityLabel).assertExists().requestFocus()
+        waitForIdle()
+
+        onNodeWithText(qualityLabel).performKeyInput { pressKey(Key.Back) }
+        waitForIdle()
+
+        onNodeWithText(qualityLabel).assertDoesNotExist()
+        onNodeWithContentDescription(playLabel).assertIsFocused()
+        assertEquals(0, exitCalls, "画质菜单项聚焦时按 Back 只能关闭菜单，不得触发 onExit")
+
+        // 3. 再次展开画质增强菜单，按 Escape 只关闭菜单、不退出播放。
+        onNodeWithContentDescription(anime4kLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText(qualityLabel).assertExists()
+
+        onNodeWithText(qualityLabel).performKeyInput { pressKey(Key.Escape) }
+        waitForIdle()
+
+        onNodeWithText(qualityLabel).assertDoesNotExist()
+        onNodeWithContentDescription(playLabel).assertIsFocused()
+        assertEquals(0, exitCalls, "画质菜单展开时按 Escape 只能关闭菜单，不得触发 onExit")
+        assertEquals(emptyList(), selectedModes, "关闭菜单不应误触发画质模式切换回调")
+    }
+
+    @Test
     fun lockedOverlayDoesNotHandleRemoteTransportKeys() = runComposeUiTest {
         var playPauseCalls = 0
         var stopCalls = 0
@@ -276,6 +337,8 @@ class PlayerOverlayRemoteKeyTest {
         onPlayPrevious: (() -> Unit)? = null,
         onPlayNext: (() -> Unit)? = null,
         onSpeedSelected: ((Float) -> Unit)? = null,
+        videoEnhancementMode: VideoEnhancementMode? = null,
+        onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
     ) {
         CompositionLocalProvider(LocalInputProfile provides InputProfile.Remote) {
             Box(Modifier.background(Color.Black).size(width = 900.dp, height = 600.dp)) {
@@ -301,6 +364,8 @@ class PlayerOverlayRemoteKeyTest {
                     currentSpeed = PlaybackSpeed.Normal,
                     onSpeedSelected = onSpeedSelected,
                     pageLock = pageLock,
+                    videoEnhancementMode = videoEnhancementMode,
+                    onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
                 )
             }
         }

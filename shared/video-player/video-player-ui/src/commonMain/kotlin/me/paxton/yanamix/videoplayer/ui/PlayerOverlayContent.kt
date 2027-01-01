@@ -687,8 +687,12 @@ fun PlayerOverlayContent(
                         }
                     },
                     onMenuExpandedChange = { expanded ->
+                        val wasExpanded = menuExpanded
                         menuExpanded = expanded
                         onUserInteraction()
+                        if (wasExpanded && !expanded && inputProfile == InputProfile.Remote) {
+                            pendingPlayPauseFocus = true
+                        }
                     },
                     episodeLabel = episodeLabel,
                     showEpisodeNavigation = showEpisodeNavigation,
