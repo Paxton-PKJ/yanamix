@@ -30,9 +30,9 @@ class AndroidMediampDiagnosticLoggerTest {
                 records += RecordedLog(level, tag, message, cause)
             }
         }
-        val dispatcher = AndroidMediampEventDispatcher()
+        val eventHub = MediampEventHub()
         val handler = createAndroidMediampExceptionHandler(
-            eventDispatcher = dispatcher,
+            eventHub = eventHub,
             currentSessionEpoch = { 1L },
             isReleased = { false },
             diagnosticLogger = logger,

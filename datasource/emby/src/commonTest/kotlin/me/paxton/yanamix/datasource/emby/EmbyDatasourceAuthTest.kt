@@ -3,6 +3,7 @@ package me.paxton.yanamix.datasource.emby
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -65,6 +66,46 @@ class EmbyDatasourceAuthTest {
         assertEquals("token-1", success.value.accessToken)
         assertEquals("user-1", success.value.user.id.value)
         assertEquals(DatasourceAuthState.Authenticated, success.value.authState)
+    }
+
+    @Test
+    fun authenticateWithEmptyPasswordSerializesEmptyPwFieldAndMapsSession() = runTest {
+        var capturedBody = ""
+        val datasource = EmbyDatasource(
+            clientProfile = profile,
+            clientFactory = { baseUrl, clientProfile, _ ->
+                EmbyHttpClient(
+                    rawBaseUrl = baseUrl,
+                    clientProfile = clientProfile,
+                    ktorClient = HttpClient(MockEngine) {
+                        install(ContentNegotiation) { json(embyJson) }
+                        engine {
+                            addHandler { request ->
+                                capturedBody = request.body.toByteArray().decodeToString()
+                                respond(
+                                    content = authResponse,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                    },
+                )
+            },
+        )
+
+        val result = datasource.authenticate(
+            DatasourceAuthRequest(
+                serverId = ServerId("server-1"),
+                serverUrl = "https://example.test",
+                username = "demo",
+                password = "",
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<DatasourceAuthSession>>(result)
+        assertEquals("token-1", success.value.accessToken)
+        assertEquals("""{"Username":"demo","Pw":""}""", capturedBody)
     }
 
     // 分支 2 第 6 项：认证响应缺 SessionInfo 时，sessionId 必须如实为缺失，不能用 access token 冒充——

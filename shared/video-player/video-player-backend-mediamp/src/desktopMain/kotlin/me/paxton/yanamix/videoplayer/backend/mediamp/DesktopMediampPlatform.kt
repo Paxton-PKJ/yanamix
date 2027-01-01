@@ -290,6 +290,7 @@ private suspend fun createDesktopMediampPlayer(
                     requiredFailure = "MediaMP runtime rejected blend-subtitles=video."
                 }
                 applyCacheSettings(handle, cacheSettings, handle::option, diagnosticLogger)
+                applyNetworkSettings(handle, diagnosticLogger = diagnosticLogger, writeOption = handle::option)
                 // 持久化音量与静音：仅在用户自定义 mpv 参数未显式设置 volume/mute 时应用。
                 applyInitialVolumeOptions(handle, initialVolumeState, customOptions, diagnosticLogger)
                 // 用户有效项最后写入，覆盖上游默认与上面的项目必需项（含重复键原顺序）。
@@ -534,6 +535,49 @@ internal fun applyCacheSettings(
             diagnosticLogger.warn(
                 tag = "DesktopMediamp",
                 message = "mpv rejected $name=$value; cache behaviour falls back to upstream defaults",
+            )
+        }
+    }
+}
+
+/**
+ * 桌面端 mpv 默认网络超时与 HTTP 自动重连选项。
+ *
+ * - `network-timeout=15`：为底层网络读写设置 15 秒超时，避免卡死或半开连接长期挂起；
+ *   起播较慢的转码流或直播流仍可通过 `PlayerEngineSettings.mpvOptionsText` 调高或置 `0` 覆盖。
+ * - `stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5`：
+ *   向 FFmpeg/libavformat HTTP 协议层启用常规流、不可 seek 流及网络错误时的自动重连，并将
+ *   指数退避上限控制在 5 秒内，使瞬时断流能自动恢复；用户同样可在 `mpvOptionsText` 中以
+ *   `stream-lavf-o` 覆盖或以 `stream-lavf-o-append` 扩展。
+ */
+internal fun mediampDefaultNetworkOptions(): List<Pair<String, String>> = listOf(
+    "network-timeout" to "15",
+    "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+)
+
+/**
+ * 在 `mpv_initialize` 之前写入默认网络超时与重连选项，调用顺序位于 [applyCacheSettings] 之后、
+ * [applyCustomMpvOptions] 之前，以便用户自定义选项覆盖或扩展默认值。
+ *
+ * 写失败不阻断播放（回退为上游默认行为），但显式通过 [diagnosticLogger] 记录告警。
+ */
+internal fun applyNetworkSettings(
+    handle: MPVHandle,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    writeOption: (String, String) -> Boolean = handle::option,
+) {
+    applyNetworkSettings(diagnosticLogger = diagnosticLogger, writeOption = writeOption)
+}
+
+internal fun applyNetworkSettings(
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    writeOption: (String, String) -> Boolean,
+) {
+    mediampDefaultNetworkOptions().forEach { (name, value) ->
+        if (!writeOption(name, value)) {
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "mpv rejected network option $name=$value; network behaviour falls back to upstream defaults",
             )
         }
     }

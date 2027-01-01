@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -56,7 +57,9 @@ import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
@@ -150,6 +153,7 @@ fun PlayerRoute(
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridgeQueue by remember { mutableStateOf<PlayerPlaybackEventQueue?>(null) }
     var error by remember { mutableStateOf<UiText?>(null) }
+    var reportingNotice by remember { mutableStateOf<UiText?>(null) }
     // 播放器实例创建的代际：仅当 player == null（如原生初始化失败）且用户点击重试时自增，
     // 以便重新执行 playerFactory.createPlayer()；已有播放器实例时的重试只自增 retryGeneration，
     // 避免重建健康实例。
@@ -372,6 +376,7 @@ fun PlayerRoute(
         withPageScope(PlayerPageScope) {
             val sessionEpoch = errorGuard.beginMediaSession(activePlayer.currentSessionEpoch)
             error = null
+            reportingNotice = null
             // On an episode switch the previous episode is already loaded: stop it immediately so it does
             // not keep playing through the prepare() network window, and raise the switching flag so the
             // overlay shows the buffering spinner the whole time. The first entry (no media yet) skips this.
@@ -458,7 +463,7 @@ fun PlayerRoute(
                                 }
                                 when (val eventResult = outcome.result) {
                                     // 上报成功后，仅当本事件是「自然播完」且本次确实执行了完成上报（非 terminalReported no-op）
-                                    // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
+                                    // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走非破坏性局部提示，不假成功、不导航、不卸载视频。
                                     is DomainResult.Success -> if (
                                         event is PlayerEvent.PlaybackCompleted && outcome.completionReported
                                     ) {
@@ -466,9 +471,16 @@ fun PlayerRoute(
                                     }
                                     is DomainResult.Failure -> {
                                         if (eventBridgeQueue?.bridge === bridge) {
-                                            error = eventResult.error.toUiText()
+                                            val domainError = eventResult.error
+                                            appLogger?.log(
+                                                level = LogLevel.Warning,
+                                                tag = PlayerRouteLogTag,
+                                                message = playbackReportingFailureLogMessage(event, domainError),
+                                                context = LogContext(domain = LogDomain.Playback),
+                                            )
+                                            reportingNotice = domainError.toReportingNoticeUiText()
                                         }
-                                        // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
+                                        // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留局部提示但不卸载视频）。否则下一次
                                         // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
                                         // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
                                         if (event is PlayerEvent.PlaybackCompleted) {
@@ -594,9 +606,11 @@ fun PlayerRoute(
     LaunchedEffect(mediaRef, isExiting) {
         screenshotController.cancelActive()
         lockController.dismissNotice()
+        reportingNotice = null
     }
 
     fun exitPlayer() {
+        reportingNotice = null
         // 导航与退出动画必须立即响应点击；session close 可能包含服务端 stop/report IO，不能成为 UI
         // 退出的前置门。route 卸载会取消上方 player LaunchedEffect，其 finally 已在 NonCancellable 中
         // 严格执行 eventBridge.close() + player.release()，因此提前导航不会丢失关闭上报或 native 释放。
@@ -605,6 +619,7 @@ fun PlayerRoute(
 
     fun retryPlayback() {
         error = null
+        reportingNotice = null
         errorGuard.invalidateMediaSession(player?.currentSessionEpoch)
         if (player == null) {
             playerCreationGeneration += 1
@@ -815,6 +830,7 @@ fun PlayerRoute(
                             { episodeId ->
                                 // 用户手动换集：同步作废旧集的自动续播资格与错误归属并清除陈旧错误，避免旧集状态干扰新集恢复。
                                 error = null
+                                reportingNotice = null
                                 errorGuard.invalidateMediaSession(player?.currentSessionEpoch)
                                 autoNextController.invalidate()
                                 play(MediaRef(mediaRef.serverId, MediaId(episodeId)))
@@ -851,7 +867,7 @@ fun PlayerRoute(
                         },
                     )
                 }
-                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败）：叠在播放器之上的一小块可关闭提示，
+                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败 / 播放上报失败）：叠在播放器之上的一小块可关闭提示，
                 // **不替换**播放器内容（失败时用户仍能继续看视频），也不依赖宿主注入的全局通知器。
                 // 锁定态下不呈现任何提示——锁态承诺「全页只剩视频与解除按钮」，提示属于常规 UI。
                 if (!lockState.isLocked) {
@@ -860,19 +876,27 @@ fun PlayerRoute(
                             .align(Alignment.TopCenter)
                             .padding(top = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         lockNotice?.let { notice ->
-                            PlayerScreenshotNotice(
+                            PlayerOverlayNotice(
                                 text = notice.asString(),
                                 onDismiss = { lockController.dismissNotice() },
-                                modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
                         screenshotNotice?.let { notice ->
-                            PlayerScreenshotNotice(
+                            PlayerOverlayNotice(
                                 text = notice.asString(),
                                 onDismiss = { screenshotController.dismissNotice() },
                             )
+                        }
+                        if (error == null) {
+                            reportingNotice?.let { notice ->
+                                PlayerOverlayNotice(
+                                    text = notice.asString(),
+                                    onDismiss = { reportingNotice = null },
+                                )
+                            }
                         }
                     }
                 }
@@ -948,13 +972,14 @@ internal fun PlayerPageBody(
 }
 
 /**
- * 截图动作结果的局部提示条。可关闭；不自动消失（失败原因需要用户自己决定什么时候看够）。
+ * 播放页顶中部的可关闭局部提示条（用于截图、锁定/解锁恢复、播放上报失败等非致命反馈）。
+ * 不自动消失（失败原因需要用户自己决定什么时候看够）。
  *
  * 文案限制在最宽 [PlayerScreenshotNoticeMaxWidth]，[Text] 用 `weight(1f, fill = false)` 收缩换行，
  * 使较长的错误不会把关闭按钮挤出提示条之外（关闭按钮所在列始终保有自己的布局空间）。
  */
 @Composable
-private fun PlayerScreenshotNotice(
+private fun PlayerOverlayNotice(
     text: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1232,6 +1257,38 @@ private fun didSourceSwitchEnterReload(
     (beforeSnapshotEpoch != null && afterSnapshotEpoch != null && afterSnapshotEpoch != beforeSnapshotEpoch)
 
 private const val PlayerRouteLogTag = "PlayerRoute"
+
+/**
+ * 播放上报失败的用户可见局部提示：按错误类别映射到受控本地化资源，绝不直接透传底层异常或原始 message。
+ */
+internal fun DomainError.toReportingNoticeUiText(): UiText = when (this) {
+    is PlaybackError.AuthenticationExpired,
+    is DomainError.Unauthorized,
+    -> UiText.Resource(AppStrings.player_reporting_auth_failed)
+    is PlaybackError.NetworkFailure,
+    is DomainError.NetworkFailure,
+    -> UiText.Resource(AppStrings.player_reporting_network_failed)
+    else -> UiText.Resource(AppStrings.player_reporting_failed)
+}
+
+internal fun playbackReportingFailureLogMessage(
+    event: PlayerEvent,
+    error: DomainError,
+): String {
+    val errorType = error::class.simpleName ?: "DomainError"
+    val detail = error.message.takeIf { it.isNotBlank() } ?: "(no message)"
+    return "Playback reporting failed (event=${event.reportingLogLabel()}, type=$errorType): $detail"
+}
+
+private fun PlayerEvent.reportingLogLabel(): String = when (this) {
+    is PlayerEvent.StateChanged -> "StateChanged($to)"
+    is PlayerEvent.PositionChanged -> "PositionChanged"
+    is PlayerEvent.SeekCompleted -> "SeekCompleted"
+    is PlayerEvent.PauseCheckpoint -> "PauseCheckpoint"
+    is PlayerEvent.PlaybackCompleted -> "PlaybackCompleted"
+    is PlayerEvent.TracksChanged -> "TracksChanged"
+    else -> this::class.simpleName ?: "PlayerEvent"
+}
 
 // Maps the persisted interaction/overlay config to the video-player-ui layer's own options type. The two
 // mirror each other field-for-field but are deliberately separate types: PlayerInteractionConfig lives in

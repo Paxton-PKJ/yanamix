@@ -25,18 +25,20 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 /**
- * [DesktopMediampEventBus] 并发与可靠性回归测试：
+ * [MediampEventHub] Desktop 侧并发与可靠性回归测试：
  *
  * 1. 高频 `PositionChanged` 原地合并，不产生无界积压，且绝不丢弃任何关键事件。
  * 2. 同一播放会话内严格保持位置事件与关键事件的因果顺序。
  * 3. 重放窗口中高频位置更新不会挤出关键事件（如 `FirstFrameRendered`）。
- * 4. 慢收集器与收集器内重入 `emit()` 均不会阻塞发射方或其他收集器。
+ * 4. 慢收集器与收集器内重入 `emitForSession()` 均不会阻塞发射方或其他收集器。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopMediampEventBusTest {
     @Test
     fun highFrequencyPositionsCoalesceWithoutDroppingCriticalEventsOrUnboundedBacklog() = runTest {
-        val bus = DesktopMediampEventBus()
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
         val firstSeen = CompletableDeferred<Unit>()
         val releaseCollector = CompletableDeferred<Unit>()
         val received = mutableListOf<PlayerEvent>()
@@ -52,25 +54,25 @@ class DesktopMediampEventBusTest {
         }
 
         // 第 1 条事件进入收集器并停在 gate 上。
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
         firstSeen.await()
 
         // 收集器阻塞期间连发 2,000 条高频 PositionChanged 与多条关键事件。
         for (sec in 1..1_000) {
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
         }
-        bus.emit(PlayerEvent.SeekCompleted(PlayerPosition(1_200.seconds)))
+        bus.emitForSession(epoch, PlayerEvent.SeekCompleted(PlayerPosition(1_200.seconds)))
         for (sec in 1_201..2_200) {
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
         }
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
-        bus.emit(PlayerEvent.PlaybackCompleted())
-        bus.emit(PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("boom")))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
+        bus.emitForSession(epoch, PlayerEvent.PlaybackCompleted())
+        bus.emitForSession(epoch, PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("boom")))
 
         // 队列中相邻 PositionChanged 已原地合并，绝不形成 2,000+ 无界积压（2 段合并位置槽 + 4 条关键事件 = 6）。
         assertEquals(
             6,
-            bus.maxPendingQueueSizeForTest(),
+            bus.maxSubscriberQueueSize(),
             "相邻 PositionChanged 应原地合并，队列长度只等于关键事件 + 每段最新位置槽",
         )
 
@@ -94,7 +96,9 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun preservesCausalOrderingAcrossMultipleCriticalTransitionsInSameSession() = runTest {
-        val bus = DesktopMediampEventBus()
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
         val firstSeen = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()
         val received = mutableListOf<PlayerEvent>()
@@ -109,17 +113,17 @@ class DesktopMediampEventBusTest {
             }
         }
 
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
         firstSeen.await()
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(10.seconds)))
-        bus.emit(PlayerEvent.PositionChanged(20.seconds.let(::PlayerPosition)))
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(21.seconds)))
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(30.seconds)))
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing))
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(45.seconds)))
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(10.seconds)))
+        bus.emitForSession(epoch, PlayerEvent.PositionChanged(20.seconds.let(::PlayerPosition)))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
+        bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(21.seconds)))
+        bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(30.seconds)))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing))
+        bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(45.seconds)))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
 
         gate.complete(Unit)
         advanceUntilIdle()
@@ -142,14 +146,16 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun positionTicksDoNotEvictCriticalEventsFromReplayWindow() = runTest {
-        val bus = DesktopMediampEventBus(replayCapacity = 32)
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.FirstFrameRendered())
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emitForSession(epoch, PlayerEvent.FirstFrameRendered())
         for (sec in 1..1_000) {
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
         }
 
-        assertEquals(3, bus.replaySizeForTest(), "重放窗口内连续 PositionChanged 应只占 1 槽")
+        assertEquals(3, bus.replaySnapshot().size, "重放窗口内连续 PositionChanged 应只占 1 槽")
 
         val lateReceived = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -170,7 +176,9 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun slowCollectorDoesNotBlockFastCollectorOrReentrantEmit() = runTest {
-        val bus = DesktopMediampEventBus()
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
         val slowGate = CompletableDeferred<Unit>()
         val slowFirst = CompletableDeferred<Unit>()
         val slowReceived = mutableListOf<PlayerEvent>()
@@ -191,12 +199,12 @@ class DesktopMediampEventBusTest {
                 fastReceived += event
                 if (event is PlayerEvent.StateChanged && event.to == PlayerState.Ready && !reentrantEmitted) {
                     reentrantEmitted = true
-                    bus.emit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
+                    bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
                 }
             }
         }
 
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Ready))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Ready))
         slowFirst.await()
         advanceUntilIdle()
 
@@ -216,7 +224,9 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun alternatingPositionAndBufferingCoalesceWithinEachCausalIntervalAndProtectReplay() = runTest {
-        val bus = DesktopMediampEventBus(replayCapacity = 32)
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
         val firstSeen = CompletableDeferred<Unit>()
         val releaseCollector = CompletableDeferred<Unit>()
         val received = mutableListOf<PlayerEvent>()
@@ -231,14 +241,15 @@ class DesktopMediampEventBusTest {
             }
         }
 
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
         firstSeen.await()
-        bus.emit(PlayerEvent.FirstFrameRendered())
+        bus.emitForSession(epoch, PlayerEvent.FirstFrameRendered())
 
         // 第一因果区间：PositionChanged 与 BufferingChanged 交替 500 轮（共 1,000 条高频事件）。
         for (sec in 1..500) {
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
-            bus.emit(
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emitForSession(
+                epoch,
                 PlayerEvent.BufferingChanged(
                     PlayerBufferingState(isBuffering = sec % 2 == 0, downloadRateBytesPerSec = sec * 1024L),
                 ),
@@ -249,31 +260,36 @@ class DesktopMediampEventBusTest {
             selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
             origin = TrackChangeOrigin.User,
         )
-        bus.emit(PlayerEvent.SeekCompleted(PlayerPosition(600.seconds)))
-        bus.emit(userTracks)
+        bus.emitForSession(epoch, PlayerEvent.SeekCompleted(PlayerPosition(600.seconds)))
+        bus.emitForSession(epoch, userTracks)
 
         // 第二因果区间：再次交替 500 轮 PositionChanged 与 BufferingChanged，再暂停、自然完成。
         for (sec in 601..1_100) {
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
-            bus.emit(
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emitForSession(
+                epoch,
                 PlayerEvent.BufferingChanged(
                     PlayerBufferingState(isBuffering = false, downloadRateBytesPerSec = sec * 1024L),
                 ),
             )
         }
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
-        bus.emit(PlayerEvent.PlaybackCompleted())
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
+        bus.emitForSession(epoch, PlayerEvent.PlaybackCompleted())
 
         // 订阅队列：FirstFrameRendered(1) + 区间1(Pos+Buf=2) + Seek(1) + Tracks(1) + 区间2(Pos+Buf=2) + Paused(1) + Completed(1) = 9。
         assertEquals(
             9,
-            bus.maxPendingQueueSizeForTest(),
+            bus.maxSubscriberQueueSize(),
             "交替 PositionChanged 与 BufferingChanged 应在同一因果区间内合并，不得随轮次线性增长",
         )
-        // 重放窗口同样按因果区间合并，不得因交替高频事件挤出 FirstFrameRendered（1 + 9 = 10 <= 32）。
-        assertEquals(
-            10,
-            bus.replaySizeForTest(),
+        // 重放窗口为 O(1) 固定槽状态快照，不得因交替高频事件挤出 FirstFrameRendered。
+        val replay = bus.replaySnapshot()
+        assertTrue(
+            replay.size <= MediampEventHub.MAX_REPLAY_SLOTS,
+            "重放窗口应保持 O(1) 有界，当前大小=${replay.size}",
+        )
+        assertTrue(
+            replay.contains(PlayerEvent.FirstFrameRendered()),
             "重放窗口内交替高频事件应合并，FirstFrameRendered 不得被挤出",
         )
 
@@ -300,20 +316,21 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun beginSessionClearsPriorSessionReplayWhilePreservingSurfaceChanged() = runTest {
-        val bus = DesktopMediampEventBus(replayCapacity = 32)
+        val bus = MediampEventHub()
         val surface = PlayerSurfaceHandle("surface-1")
 
-        bus.emit(PlayerEvent.SurfaceChanged(surface))
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.FirstFrameRendered())
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(45.seconds)))
-        bus.emit(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false)))
-        assertEquals(5, bus.replaySizeForTest())
+        bus.beginSession(1L)
+        bus.emitLifecycle(PlayerEvent.SurfaceChanged(surface))
+        bus.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emitForSession(1L, PlayerEvent.FirstFrameRendered())
+        bus.emitForSession(1L, PlayerEvent.PositionChanged(PlayerPosition(45.seconds)))
+        bus.emitForSession(1L, PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false)))
+        assertEquals(5, bus.replaySnapshot().size)
 
         // 换集开启新会话：旧集的 FirstFrameRendered / Position / Buffering 不得留在 replay 中，
         // 但播放器生命周期级的 SurfaceChanged 必须保留，供晚挂 UI 触发首次起播。
-        bus.beginSession()
-        assertEquals(1, bus.replaySizeForTest())
+        bus.beginSession(2L)
+        assertEquals(1, bus.replaySnapshot().size)
 
         val lateReceived = mutableListOf<PlayerEvent>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -327,12 +344,13 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun beginSessionClearsPausedExistingSubscriberBacklogSoOldEventsDoNotLeakIntoNextEpisode() = runTest {
-        val bus = DesktopMediampEventBus(replayCapacity = 32)
+        val bus = MediampEventHub()
         val surface = PlayerSurfaceHandle("surface-1")
         val firstSeen = CompletableDeferred<Unit>()
         val resumeConsumer = CompletableDeferred<Unit>()
         val received = mutableListOf<PlayerEvent>()
 
+        bus.beginSession(1L)
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             bus.events.collect { event ->
                 received += event
@@ -344,7 +362,7 @@ class DesktopMediampEventBusTest {
         }
 
         // 消费者停在 SurfaceChanged 上暂停消费。
-        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        bus.emitLifecycle(PlayerEvent.SurfaceChanged(surface))
         firstSeen.await()
 
         // 消费者暂停期间积压上一集的 Loading / Playing / 位置 / seek / 用户选轨 / 终态。
@@ -353,16 +371,16 @@ class DesktopMediampEventBusTest {
             selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
             origin = TrackChangeOrigin.User,
         )
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(42.seconds)))
-        bus.emit(PlayerEvent.SeekCompleted(PlayerPosition(60.seconds)))
-        bus.emit(ep1Tracks)
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(88.seconds)))
-        bus.emit(PlayerEvent.PlaybackCompleted())
+        bus.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
+        bus.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emitForSession(1L, PlayerEvent.PositionChanged(PlayerPosition(42.seconds)))
+        bus.emitForSession(1L, PlayerEvent.SeekCompleted(PlayerPosition(60.seconds)))
+        bus.emitForSession(1L, ep1Tracks)
+        bus.emitForSession(1L, PlayerEvent.PositionChanged(PlayerPosition(88.seconds)))
+        bus.emitForSession(1L, PlayerEvent.PlaybackCompleted())
 
         // 切集前读取/封存旧会话快照：即使消费者一直暂停，旧集终态与最终位置也必须完整可读。
-        val outgoing = bus.beginSession()
+        val outgoing = bus.beginSession(2L)
         assertEquals(1L, outgoing.sessionEpoch)
         assertTrue(outgoing.playingObserved)
         assertEquals(88.seconds, outgoing.latestPosition)
@@ -370,9 +388,9 @@ class DesktopMediampEventBusTest {
         assertEquals(PlayerEvent.PlaybackCompleted(), outgoing.terminalEvent)
 
         // 新会话发出事件。
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading))
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(5.seconds)))
+        bus.emitForSession(2L, PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading))
+        bus.emitForSession(2L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emitForSession(2L, PlayerEvent.PositionChanged(PlayerPosition(5.seconds)))
 
         // 恢复消费：只应收到新集事件，不得收到旧集积压的 Loading/Playing/位置/seek/PlaybackCompleted。
         resumeConsumer.complete(Unit)
@@ -394,11 +412,12 @@ class DesktopMediampEventBusTest {
     @Test
     fun sustainedInterleavedPositionAndIndependentSeekPausePreservesAllCriticalEventsAndObservesOverload() = runTest {
         val overloadReports = mutableListOf<Int>()
-        val bus = DesktopMediampEventBus(
-            replayCapacity = 16,
-            overloadWatermark = 24,
-            onOverload = { overloadReports += it },
+        val bus = MediampEventHub(
+            subscriberCompactionWatermark = 24,
+            onOverload = { overloadReports += it.pendingSize },
         )
+        val epoch = 1L
+        bus.beginSession(epoch)
         val surface = PlayerSurfaceHandle("surface-1")
         val firstSeen = CompletableDeferred<Unit>()
         val resumeConsumer = CompletableDeferred<Unit>()
@@ -414,22 +433,22 @@ class DesktopMediampEventBusTest {
             }
         }
 
-        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        bus.emitLifecycle(PlayerEvent.SurfaceChanged(surface))
         firstSeen.await()
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.FirstFrameRendered())
+        bus.emitForSession(epoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emitForSession(epoch, PlayerEvent.FirstFrameRendered())
 
         // 消费者暂停期间交替产生位置更新与 20 轮独立 seek / 暂停检查点。
         for (round in 1..20) {
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 1).seconds)))
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 2).seconds)))
-            bus.emit(PlayerEvent.SeekCompleted(PlayerPosition((round * 10 + 5).seconds)))
-            bus.emit(PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 6).seconds)))
-            bus.emit(PlayerEvent.PauseCheckpoint(PlayerPosition((round * 10 + 7).seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 1).seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 2).seconds)))
+            bus.emitForSession(epoch, PlayerEvent.SeekCompleted(PlayerPosition((round * 10 + 5).seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 6).seconds)))
+            bus.emitForSession(epoch, PlayerEvent.PauseCheckpoint(PlayerPosition((round * 10 + 7).seconds)))
         }
 
-        // 1. 新订阅者状态回放严格受 replayCapacity 约束，且保全 SurfaceChanged 与 FirstFrameRendered 锚点。
-        assertEquals(16, bus.replaySizeForTest())
+        // 1. 新订阅者状态回放严格受 MAX_REPLAY_SLOTS 约束，且保全 SurfaceChanged 与 FirstFrameRendered 锚点。
+        assertTrue(bus.replaySnapshot().size <= MediampEventHub.MAX_REPLAY_SLOTS)
         val lateReplay = mutableListOf<PlayerEvent>()
         val lateCollector = launch(start = CoroutineStart.UNDISPATCHED) {
             bus.events.collect { lateReplay += it }
@@ -440,7 +459,7 @@ class DesktopMediampEventBusTest {
         assertTrue(lateReplay.contains(PlayerEvent.FirstFrameRendered()), "replay 满容不得淘汰 FirstFrameRendered 锚点")
 
         // 2. 已有暂停订阅者触发可观测过载诊断，但绝不丢弃任何独立 SeekCompleted / PauseCheckpoint。
-        assertTrue(bus.overloadCountForTest() >= 1, "独立关键事件积压超过水位时应记录可观测过载")
+        assertTrue(bus.totalSubscriberOverloadCount() >= 1, "独立关键事件积压超过水位时应记录可观测过载")
         assertTrue(overloadReports.isNotEmpty())
 
         resumeConsumer.complete(Unit)
@@ -455,8 +474,9 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun unconfinedSynchronousUnsubscribeDuringEmitDoesNotThrowOrDropEventsForOtherSubscribers() = runTest {
-        val bus = DesktopMediampEventBus()
-        bus.beginSession()
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
 
         val otherReceived = mutableListOf<PlayerEvent>()
         val thirdReceived = mutableListOf<PlayerEvent>()
@@ -473,8 +493,8 @@ class DesktopMediampEventBusTest {
 
         val event1 = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
         val event2 = PlayerEvent.PositionChanged(PlayerPosition(12.seconds))
-        bus.emit(event1)
-        bus.emit(event2)
+        bus.emitForSession(epoch, event1)
+        bus.emitForSession(epoch, event2)
 
         assertEquals(event1, firstDeferred.await(), "first() 应收到首条事件并正常完成")
         assertEquals(
@@ -494,8 +514,9 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun unconfinedReentrantEmitAndSelfUnsubscribePreservesExactOnceCausalOrderForRemainingSubscribers() = runTest {
-        val bus = DesktopMediampEventBus()
-        bus.beginSession()
+        val bus = MediampEventHub()
+        val epoch = 1L
+        bus.beginSession(epoch)
 
         val event1 = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
         val reentrantEvent = PlayerEvent.PositionChanged(PlayerPosition(5.seconds))
@@ -508,7 +529,7 @@ class DesktopMediampEventBusTest {
             bus.events.first { event ->
                 if (!reentered) {
                     reentered = true
-                    bus.emit(reentrantEvent)
+                    bus.emitForSession(epoch, reentrantEvent)
                 }
                 true
             }
@@ -517,8 +538,8 @@ class DesktopMediampEventBusTest {
             bus.events.collect { remainingReceived.add(it) }
         }
 
-        bus.emit(event1)
-        bus.emit(event3)
+        bus.emitForSession(epoch, event1)
+        bus.emitForSession(epoch, event3)
 
         assertEquals(event1, firstReentering.await())
         assertTrue(reentered)
@@ -533,7 +554,8 @@ class DesktopMediampEventBusTest {
 
     @Test
     fun unconfinedSynchronousUnsubscribeDuringBeginSessionWakeupDoesNotDropSurfaceForOtherSubscribers() = runTest {
-        val bus = DesktopMediampEventBus()
+        val bus = MediampEventHub()
+        bus.beginSession(1L)
         val surface = PlayerSurfaceHandle("surface-wakeup")
         val firstGate = CompletableDeferred<Unit>()
         val secondGate = CompletableDeferred<Unit>()
@@ -556,8 +578,8 @@ class DesktopMediampEventBusTest {
             }
         }
 
-        bus.emit(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
-        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        bus.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
+        bus.emitLifecycle(PlayerEvent.SurfaceChanged(surface))
 
         // 让第一位订阅者先放行并在收到 SurfaceChanged 时自退订，测试 beginSession 锁外唤醒安全。
         firstCollector.cancel()
@@ -582,13 +604,13 @@ class DesktopMediampEventBusTest {
                 }
             }
         }
-        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(1.seconds)))
-        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        bus.emitForSession(1L, PlayerEvent.PositionChanged(PlayerPosition(1.seconds)))
+        bus.emitLifecycle(PlayerEvent.SurfaceChanged(surface))
 
         // 触发 beginSession()：含 SurfaceChanged 的订阅队列会重置并安排唤醒，绝不在持有锁且遍历 subscribers 时唤醒。
-        bus.beginSession()
+        bus.beginSession(2L)
         val nextPlaying = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
-        bus.emit(nextPlaying)
+        bus.emitForSession(2L, nextPlaying)
 
         assertEquals(nextPlaying, waitingFirst.await())
         assertTrue(otherReceived.contains(nextPlaying))

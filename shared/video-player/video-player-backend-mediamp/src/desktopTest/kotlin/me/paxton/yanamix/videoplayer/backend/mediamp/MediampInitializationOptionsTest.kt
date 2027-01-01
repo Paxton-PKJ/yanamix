@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.openani.mediamp.mpv.MPVHandle
@@ -310,21 +312,19 @@ class MediampInitializationOptionsTest {
     @Test(timeout = 60_000)
     fun invalidCustomOptionWarnsAndDoesNotMaskSubsequentOptions() {
         assumeTrue("MediaMP Windows runtime is required", isWindows)
-        val originalErr = System.err
-        val captured = java.io.ByteArrayOutputStream()
+        val captured = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            captured += Triple(level, tag, message)
+        }
         runBlocking {
-            val player = try {
-                System.setErr(java.io.PrintStream(captured, true))
-                withTimeout(60_000) {
-                    WindowsMediampMediaPlayerFactory(
-                        mainDispatcher = mediampTestMachineDispatcher(),
-                        engineSettings = PlayerEngineSettings(
-                            mpvOptionsText = "yanamix-test-unknown-option=1\ncache-secs=23",
-                        ),
-                    ).createPlayer()
-                }
-            } finally {
-                System.setErr(originalErr)
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                    engineSettings = PlayerEngineSettings(
+                        mpvOptionsText = "yanamix-test-unknown-option=1\ncache-secs=23",
+                    ),
+                    diagnosticLogger = diagnosticLogger,
+                ).createPlayer()
             }
             try {
                 val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
@@ -337,12 +337,157 @@ class MediampInitializationOptionsTest {
                 withContext(Dispatchers.IO) { player.release() }
             }
         }
-        val text = captured.toString(Charsets.UTF_8)
-        val expected = "[Yanamix mediamp][warn] mpv rejected custom option " +
-            "yanamix-test-unknown-option=1; the option may require initialization-time configuration"
-        assertTrue(
-            text.lines().any { it == expected },
-            "expected the exact rejection warning; captured=\n$text",
+        val expected = Triple(
+            PlayerDiagnosticLogLevel.Warning,
+            "DesktopMediamp",
+            "mpv rejected custom option yanamix-test-unknown-option=1; the option may require initialization-time configuration",
         )
+        assertTrue(
+            expected in captured,
+            "expected the exact rejection warning; captured=$captured",
+        )
+    }
+
+    @Test
+    fun defaultNetworkOptionsProvideTimeoutAndReconnectDefaults() {
+        assertEquals(
+            listOf(
+                "network-timeout" to "15",
+                "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+            ),
+            mediampDefaultNetworkOptions(),
+        )
+    }
+
+    @Test
+    fun applyNetworkSettingsWritesOptionsInOrderUsingInjectedWriter() {
+        val captured = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            captured += Triple(level, tag, message)
+        }
+        val writes = mutableListOf<Pair<String, String>>()
+        applyNetworkSettings(diagnosticLogger = diagnosticLogger) { name, value ->
+            writes += name to value
+            true
+        }
+        assertEquals(
+            listOf(
+                "network-timeout" to "15",
+                "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+            ),
+            writes,
+            "network options must be written in declared order",
+        )
+        assertTrue(
+            captured.isEmpty(),
+            "accepted network options must not emit warnings; captured=$captured",
+        )
+    }
+
+    @Test
+    fun applyNetworkSettingsLogsWarningAndContinuesWhenOptionRejected() {
+        val captured = mutableListOf<Triple<PlayerDiagnosticLogLevel, String, String>>()
+        val diagnosticLogger = PlayerDiagnosticLogger { level, tag, message, _ ->
+            captured += Triple(level, tag, message)
+        }
+        val writes = mutableListOf<Pair<String, String>>()
+        applyNetworkSettings(diagnosticLogger = diagnosticLogger) { name, value ->
+            writes += name to value
+            name != "network-timeout"
+        }
+        assertEquals(
+            listOf(
+                "network-timeout" to "15",
+                "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+            ),
+            writes,
+            "a rejected network option must not prevent subsequent network options from being written",
+        )
+        val expected = Triple(
+            PlayerDiagnosticLogLevel.Warning,
+            "DesktopMediamp",
+            "mpv rejected network option network-timeout=15; network behaviour falls back to upstream defaults",
+        )
+        assertTrue(
+            expected in captured,
+            "expected the exact network rejection warning; captured=$captured",
+        )
+    }
+
+    @Test
+    fun networkSettingsUseTheInjectedOptionWriter() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        val handle = MPVHandle(Any())
+        try {
+            val writes = mutableListOf<Pair<String, String>>()
+            applyNetworkSettings(handle) { name, value ->
+                writes += name to value
+                true
+            }
+            assertEquals(
+                mediampDefaultNetworkOptions(),
+                writes,
+                "the MPVHandle overload must delegate all network options to the injected writer in order",
+            )
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun defaultNetworkOptionsReachNativeMpvHandle() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        runBlocking {
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                ).createPlayer()
+            }
+            try {
+                val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
+                assertEquals(
+                    15.0,
+                    handle.getPropertyString("network-timeout")?.toDoubleOrNull(),
+                    "default network-timeout must reach native MPVHandle",
+                )
+                assertEquals(
+                    "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
+                    handle.getPropertyString("stream-lavf-o"),
+                    "default stream-lavf-o reconnect options must reach native MPVHandle",
+                )
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun userMpvOptionsOverrideDefaultNetworkOptions() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        runBlocking {
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                    engineSettings = PlayerEngineSettings(
+                        mpvOptionsText = "network-timeout=30\nstream-lavf-o=reconnect=0",
+                    ),
+                ).createPlayer()
+            }
+            try {
+                val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
+                assertEquals(
+                    30.0,
+                    handle.getPropertyString("network-timeout")?.toDoubleOrNull(),
+                    "user network-timeout in mpvOptionsText must override project default",
+                )
+                assertEquals(
+                    "reconnect=0",
+                    handle.getPropertyString("stream-lavf-o"),
+                    "user stream-lavf-o in mpvOptionsText must override project default",
+                )
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
     }
 }
