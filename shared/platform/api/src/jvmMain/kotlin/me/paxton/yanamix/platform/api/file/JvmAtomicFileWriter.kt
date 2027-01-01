@@ -87,6 +87,21 @@ class AtomicFileWriter(
         }
     }
 
+    /**
+     * Moves an existing [source] file or directory to [target] on the same volume using
+     * [moveWithFallbackAndRetry], without rewriting content or calling [FileChannel.force].
+     */
+    fun move(source: File, target: File) {
+        val sourcePath = source.absoluteFile.toPath().normalize()
+        val targetPath = target.absoluteFile.toPath().normalize()
+        val parentDir = targetPath.parent
+            ?: throw IOException("Target path has no parent directory: $targetPath")
+        if (!Files.isDirectory(parentDir)) {
+            Files.createDirectories(parentDir)
+        }
+        moveWithFallbackAndRetry(sourcePath, targetPath)
+    }
+
     private fun moveWithFallbackAndRetry(tempPath: Path, targetPath: Path) {
         var useAtomicMove = true
         var attempt = 0

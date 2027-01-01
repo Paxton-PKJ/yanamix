@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.library
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class LibraryWholePageWarmPlannerTest {
@@ -146,6 +147,45 @@ class LibraryWholePageWarmPlannerTest {
 
         assertEquals(setOf("success"), reconciled.successfulRequestKeys)
         assertEquals(setOf("failure"), reconciled.failedRequestKeys)
+    }
+
+    @Test
+    fun markBatchAppliesSucceededAndFailedKeysInOneUpdate() {
+        val updated = LibraryWarmLedger(
+            successfulRequestKeys = setOf("existing-ok"),
+            failedRequestKeys = setOf("existing-fail"),
+        ).markBatch(
+            succeededRequestKeys = setOf("ok-1", "ok-2"),
+            failedRequestKeys = setOf("fail-1", "fail-2"),
+        )
+
+        assertEquals(setOf("existing-ok", "ok-1", "ok-2"), updated.successfulRequestKeys)
+        assertEquals(setOf("existing-fail", "fail-1", "fail-2"), updated.failedRequestKeys)
+    }
+
+    @Test
+    fun markBatchPreservesSuccessOverFailureAndPromotesRecoveredFailures() {
+        val updated = LibraryWarmLedger(
+            successfulRequestKeys = setOf("already-ok"),
+            failedRequestKeys = setOf("recovered", "stays-failed"),
+        ).markBatch(
+            succeededRequestKeys = setOf("recovered", "both"),
+            failedRequestKeys = setOf("already-ok", "both", "new-fail"),
+        )
+
+        assertEquals(setOf("already-ok", "recovered", "both"), updated.successfulRequestKeys)
+        assertEquals(setOf("stays-failed", "new-fail"), updated.failedRequestKeys)
+    }
+
+    @Test
+    fun markBatchReturnsSameInstanceForEmptyOrNoOpUpdates() {
+        val initial = LibraryWarmLedger(
+            successfulRequestKeys = setOf("ok"),
+            failedRequestKeys = setOf("fail"),
+        )
+
+        assertSame(initial, initial.markBatch())
+        assertSame(initial, initial.markBatch(succeededRequestKeys = setOf("ok"), failedRequestKeys = setOf("ok", "fail")))
     }
 
     private fun unit(key: String, vararg requestKeys: String): LibraryWarmUnit = LibraryWarmUnit(

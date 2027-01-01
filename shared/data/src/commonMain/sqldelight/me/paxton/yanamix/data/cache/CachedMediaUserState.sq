@@ -17,6 +17,20 @@ CREATE TABLE CachedMediaUserState (
 selectByMediaIds:
 SELECT * FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
+hasActivePendingOperations:
+SELECT 1 FROM PendingOperation
+WHERE state IN ('Pending', 'InFlight')
+LIMIT 1;
+
+selectActivePendingUserStateOperationsByMediaIds:
+SELECT id, entity_id, op_kind, payload, created_at_epoch_ms
+FROM PendingOperation
+WHERE server_id = ?
+  AND user_id = ?
+  AND entity_id IN ?
+  AND op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
+  AND state IN ('Pending', 'InFlight');
+
 selectEffectiveByMediaIds:
 WITH candidate_outer AS (
     SELECT server_id, user_id, media_id
@@ -241,6 +255,23 @@ WHERE server_id = :serverId AND user_id = :userId
       WHERE server_id = :serverId AND user_id = :userId
   );
 
+selectFavoriteIdsForReconciliationByMediaTypes:
+SELECT user_state.media_id
+FROM CachedMediaUserState AS user_state
+INNER JOIN CachedMediaItem AS item
+    ON item.server_id = user_state.server_id
+   AND item.user_id = user_state.user_id
+   AND item.media_id = user_state.media_id
+WHERE user_state.server_id = :serverId
+  AND user_state.user_id = :userId
+  AND user_state.is_favorite = 1
+  AND user_state.cached_at_epoch_ms < :responseReceivedAtEpochMs
+  AND item.type IN :mediaTypes
+  AND user_state.media_id IN (
+      SELECT media_id FROM CachedMediaLibraryMembership
+      WHERE server_id = :serverId AND user_id = :userId
+  );
+
 clearFavoriteByMediaIds:
 UPDATE CachedMediaUserState SET is_favorite = 0
 WHERE server_id = ? AND user_id = ? AND media_id IN ?;
@@ -251,6 +282,23 @@ WHERE server_id = :serverId AND user_id = :userId
   AND (playback_position_ms > 0 OR watched_status = 'InProgress')
   AND cached_at_epoch_ms < :responseReceivedAtEpochMs
   AND media_id IN (
+      SELECT media_id FROM CachedMediaLibraryMembership
+      WHERE server_id = :serverId AND user_id = :userId
+  );
+
+selectResumableIdsForReconciliationByMediaTypes:
+SELECT user_state.media_id
+FROM CachedMediaUserState AS user_state
+INNER JOIN CachedMediaItem AS item
+    ON item.server_id = user_state.server_id
+   AND item.user_id = user_state.user_id
+   AND item.media_id = user_state.media_id
+WHERE user_state.server_id = :serverId
+  AND user_state.user_id = :userId
+  AND (user_state.playback_position_ms > 0 OR user_state.watched_status = 'InProgress')
+  AND user_state.cached_at_epoch_ms < :responseReceivedAtEpochMs
+  AND item.type IN :mediaTypes
+  AND user_state.media_id IN (
       SELECT media_id FROM CachedMediaLibraryMembership
       WHERE server_id = :serverId AND user_id = :userId
   );

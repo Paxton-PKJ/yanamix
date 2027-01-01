@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.DurationUnit
 import kotlin.time.Duration.Companion.minutes
@@ -10,6 +12,7 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
+import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
@@ -28,23 +31,134 @@ fun mediampMediaPlayerFactory(
     engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
     engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     logSink: MpvLogSink = MpvLogSink.Noop,
+): MediaPlayerFactory = mediampMediaPlayerFactoryForOs(
+    osName = System.getProperty("os.name").orEmpty(),
+    cacheSettings = cacheSettings,
+    engineSettings = engineSettings,
+    engineSettingsFlow = engineSettingsFlow,
+    logSink = logSink,
+)
+
+internal fun mediampMediaPlayerFactoryForOs(
+    osName: String,
+    cacheSettings: PlayerCacheSettings? = null,
+    engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
+    engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
+    logSink: MpvLogSink = MpvLogSink.Noop,
+    findLinuxLibmpv: () -> File? = ::findSystemLibmpv,
 ): MediaPlayerFactory {
-    val osName = System.getProperty("os.name").orEmpty()
-    return if ("windows" in osName.lowercase()) {
-        WindowsMediampMediaPlayerFactory(
-            cacheSettings = cacheSettings ?: desktopDefaultCacheSettings(),
+    val normalizedOs = osName.lowercase()
+    val resolvedCacheSettings = cacheSettings ?: desktopDefaultCacheSettings()
+    return when {
+        "windows" in normalizedOs -> WindowsMediampMediaPlayerFactory(
+            cacheSettings = resolvedCacheSettings,
             engineSettings = engineSettings,
             engineSettingsFlow = engineSettingsFlow,
             logSink = logSink,
         )
-    } else {
-        // 本阶段仅接入 Windows（任务范围）；MediaMP 自身具备 macOS/Linux 后端，未来平台接入时
-        // 在此分支补充对应实现与 runtime 依赖即可，公共架构不变。
-        UnavailableMediampMediaPlayerFactory(
-            reason = "MediaMP desktop backend is wired for Windows only in this stage (os.name=$osName).",
+        "linux" in normalizedOs -> {
+            val systemLibmpv = findLinuxLibmpv()
+            if (systemLibmpv != null) {
+                LinuxMediampMediaPlayerFactory(
+                    libmpvFile = systemLibmpv,
+                    cacheSettings = resolvedCacheSettings,
+                    engineSettings = engineSettings,
+                    engineSettingsFlow = engineSettingsFlow,
+                    logSink = logSink,
+                )
+            } else {
+                UnavailableMediampMediaPlayerFactory(
+                    reason = "System libmpv (libmpv.so.2 or libmpv.so) was not found. " +
+                        "Install libmpv on your system (e.g., `sudo apt install libmpv2` on Debian/Ubuntu, " +
+                        "`sudo dnf install mpv-libs` on Fedora, or `sudo pacman -S mpv` on Arch Linux) " +
+                        "to enable Linux video playback.",
+                )
+            }
+        }
+        else -> UnavailableMediampMediaPlayerFactory(
+            reason = "MediaMP desktop backend is wired for Windows and Linux only (os.name=$osName).",
         )
     }
 }
+
+internal val LINUX_LIBMPV_SONAMES: List<String> = listOf("libmpv.so.2", "libmpv.so")
+
+internal val LINUX_DEFAULT_LIB_DIRS: List<String> = listOf(
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+    "/usr/local/lib",
+    "/lib/x86_64-linux-gnu",
+    "/lib/aarch64-linux-gnu",
+    "/lib64",
+    "/lib",
+)
+
+internal fun findSystemLibmpv(
+    ldLibraryPath: String? = System.getenv("LD_LIBRARY_PATH"),
+    searchDirectories: List<File> = defaultLinuxLibrarySearchDirectories(ldLibraryPath),
+    ldconfigOutputProvider: () -> String? = ::readLdconfigCache,
+): File? {
+    for (soname in LINUX_LIBMPV_SONAMES) {
+        for (dir in searchDirectories) {
+            val candidate = File(dir, soname)
+            if (candidate.isFile && candidate.canRead()) {
+                return candidate
+            }
+        }
+    }
+    return parseLibmpvFromLdconfig(ldconfigOutputProvider())
+}
+
+internal fun defaultLinuxLibrarySearchDirectories(ldLibraryPath: String?): List<File> {
+    val paths = LinkedHashSet<String>()
+    ldLibraryPath
+        ?.split(File.pathSeparatorChar)
+        ?.map(String::trim)
+        ?.filter(String::isNotEmpty)
+        ?.forEach { paths += it }
+    paths.addAll(LINUX_DEFAULT_LIB_DIRS)
+    return paths.map(::File)
+}
+
+internal fun parseLibmpvFromLdconfig(
+    ldconfigOutput: String?,
+    fileExists: (File) -> Boolean = { it.isFile && it.canRead() },
+): File? {
+    if (ldconfigOutput.isNullOrBlank()) return null
+    val candidatesBySoname = linkedMapOf<String, MutableList<File>>()
+    LINUX_LIBMPV_SONAMES.forEach { candidatesBySoname[it] = mutableListOf() }
+    ldconfigOutput.lineSequence().forEach { rawLine ->
+        val line = rawLine.trim()
+        val arrowIndex = line.indexOf("=>")
+        if (arrowIndex <= 0) return@forEach
+        val soname = line.substringBefore(' ').trim()
+        val bucket = candidatesBySoname[soname] ?: return@forEach
+        val resolvedPath = line.substring(arrowIndex + 2).trim()
+        if (resolvedPath.isNotEmpty()) {
+            bucket += File(resolvedPath)
+        }
+    }
+    for (soname in LINUX_LIBMPV_SONAMES) {
+        val match = candidatesBySoname[soname].orEmpty().firstOrNull(fileExists)
+        if (match != null) return match
+    }
+    return null
+}
+
+private fun readLdconfigCache(): String? = runCatching {
+    val process = ProcessBuilder("ldconfig", "-p")
+        .redirectErrorStream(true)
+        .start()
+    val output = process.inputStream.bufferedReader().use { it.readText() }
+    val finished = process.waitFor(3, TimeUnit.SECONDS)
+    if (!finished) {
+        process.destroyForcibly()
+        return@runCatching null
+    }
+    if (process.exitValue() == 0) output else null
+}.getOrNull()
 
 /**
  * @param mainDispatcher MediaMP 状态机的确认线程（v2 起命令必须在其线程上调用）。生产默认
@@ -62,67 +176,119 @@ internal class WindowsMediampMediaPlayerFactory(
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
 
-    override suspend fun createPlayer(): MediaPlayer {
-        installMediampLogBridge(logSink)
-        // MpvMediampPlayer 构造会加载 native runtime（零配置路径：首个实例创建时从 classpath 的
-        // mediamp-mpv-runtime-windows-x64 jar 解包 DLL）并执行 mpv_create/initialize，
-        // 属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
-        val mediampPlayer = withContext(Dispatchers.IO) {
-            val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
-            // hook 内只记录必需配置的 false 返回，不直接抛出：false 不会中止构造，需等构造返回、
-            // 拿到 player 引用后再 close 并报错（见下方 requiredFailure 分支）。
-            // 若 hook 自身抛 Throwable，则由上游 JvmMpvMediampPlayer 构造的 try/catch 关闭该实例句柄
-            // 后原样重抛（已核 0.5.1 发布实现）；本处不承诺 factory 取消或其它清理失败路径同样零泄漏。
-            var requiredFailure: String? = null
-            // context 参数仅 Android 使用（native 层只对其做 global ref），桌面端传占位对象。
-            val player = MpvMediampPlayer(
-                context = Any(),
-                parentCoroutineContext = EmptyCoroutineContext,
-                mainDispatcher = mainDispatcher,
-                // 上游在自身默认 options 之后、mpv_initialize 之前调用本 hook，这是写入初始化专用
-                // 选项的唯一时机：这类选项（例如 config-dir 决定去哪个目录读配置文件）只在
-                // initialize 阶段生效，构造后再写为时已晚——本轮实测运行期写 config/config-dir 会被
-                // mpv 接受并如实回读，但配置文件不会再被加载。
-                configureOptions = { handle ->
-                    mediampRequiredColorOptions().forEach { (name, value) ->
-                        if (!handle.option(name, value) && requiredFailure == null) {
-                            requiredFailure = "MediaMP runtime rejected $name=$value."
-                        }
-                    }
-                    // MediaMP 其余 PGS profile 已与已验证的 Windows mpv 路径一致，只有
-                    // blend-subtitles 默认为 no；video 会在视频坐标/色彩路径中合成图形字幕。
-                    if (!handle.option("blend-subtitles", "video") && requiredFailure == null) {
-                        requiredFailure = "MediaMP runtime rejected blend-subtitles=video."
-                    }
-                    applyCacheSettings(handle, cacheSettings, handle::option)
-                    // 用户有效项最后写入，覆盖上游默认与上面的项目必需项（含重复键原顺序）。
-                    applyCustomMpvOptions(handle, customOptions)
-                },
-            )
-            requiredFailure?.let { message ->
-                player.close()
-                error(message)
-            }
-            // 上游在 initialize 之后又固定写了四个键，会覆盖 hook 内已生效的用户值；
-            // 按用户原顺序只重放这四个（见 [mediampPostInitializeOverrideKeys]）。
-            applyCustomMpvOptions(
-                player.impl as MPVHandle,
-                mpvOptionsReappliedAfterInitialize(customOptions),
-            )
-            player
-        }
-        return DesktopMediampMediaPlayer(
-            mediamp = mediampPlayer,
-            capabilities = capabilities,
-            enhancementMode = engineSettings.videoEnhancementMode,
-            enhancementSettings = engineSettingsFlow,
-            // 上限判定只在磁盘模式下存在；内存模式传 null 即整条判定短路。
-            diskCacheFileSizeLimitBytes =
-                (cacheSettings.storage as? PlayerCacheStorage.TempFile)?.fileSizeLimitBytes,
-            diskCacheDir = cacheSettings.diskCacheDir,
-            logSink = logSink,
-        )
+    override suspend fun createPlayer(): MediaPlayer = createDesktopMediampPlayer(
+        capabilities = capabilities,
+        mainDispatcher = mainDispatcher,
+        cacheSettings = cacheSettings,
+        engineSettings = engineSettings,
+        engineSettingsFlow = engineSettingsFlow,
+        logSink = logSink,
+    )
+}
+
+/**
+ * Linux MediaMP 工厂：使用系统已安装的 `libmpv.so.2` / `libmpv.so`，不捆绑 GPL-3.0 的聚合
+ * `mediamp-mpv-runtime` 制品。
+ */
+internal class LinuxMediampMediaPlayerFactory(
+    internal val libmpvFile: File,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val cacheSettings: PlayerCacheSettings = desktopDefaultCacheSettings(),
+    private val engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
+    private val engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
+    private val logSink: MpvLogSink = MpvLogSink.Noop,
+    private val prepareSystemLibmpv: (File) -> Unit = ::loadLinuxSystemLibmpv,
+) : MediaPlayerFactory {
+    override val capabilities = mediampLinuxCapabilities()
+
+    override suspend fun createPlayer(): MediaPlayer = createDesktopMediampPlayer(
+        capabilities = capabilities,
+        mainDispatcher = mainDispatcher,
+        cacheSettings = cacheSettings,
+        engineSettings = engineSettings,
+        engineSettingsFlow = engineSettingsFlow,
+        logSink = logSink,
+        beforeCreateNativePlayer = { prepareSystemLibmpv(libmpvFile) },
+    )
+}
+
+private fun loadLinuxSystemLibmpv(libmpvFile: File) {
+    val parentDir = libmpvFile.parentFile?.absolutePath
+    if (!parentDir.isNullOrBlank()) {
+        // 指向系统 libmpv 所在目录且不从 classpath 解包，避免查找未捆绑的 GPL-3.0 runtime manifest。
+        MPVHandle.setRuntimeLibraryDirectory(parentDir, false)
     }
+    System.load(libmpvFile.absolutePath)
+}
+
+private suspend fun createDesktopMediampPlayer(
+    capabilities: PlayerCapabilities,
+    mainDispatcher: CoroutineDispatcher,
+    cacheSettings: PlayerCacheSettings,
+    engineSettings: PlayerEngineSettings,
+    engineSettingsFlow: Flow<PlayerEngineSettings>,
+    logSink: MpvLogSink,
+    beforeCreateNativePlayer: () -> Unit = {},
+): MediaPlayer {
+    installMediampLogBridge(logSink)
+    // MpvMediampPlayer 构造会加载 native runtime（Windows 零配置从 classpath 解包 DLL；Linux 走系统
+    // libmpv）并执行 mpv_create/initialize，属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
+    val mediampPlayer = withContext(Dispatchers.IO) {
+        beforeCreateNativePlayer()
+        val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
+        // hook 内只记录必需配置的 false 返回，不直接抛出：false 不会中止构造，需等构造返回、
+        // 拿到 player 引用后再 close 并报错（见下方 requiredFailure 分支）。
+        // 若 hook 自身抛 Throwable，则由上游 JvmMpvMediampPlayer 构造的 try/catch 关闭该实例句柄
+        // 后原样重抛（已核 0.5.1 发布实现）；本处不承诺 factory 取消或其它清理失败路径同样零泄漏。
+        var requiredFailure: String? = null
+        // context 参数仅 Android 使用（native 层只对其做 global ref），桌面端传占位对象。
+        val player = MpvMediampPlayer(
+            context = Any(),
+            parentCoroutineContext = EmptyCoroutineContext,
+            mainDispatcher = mainDispatcher,
+            // 上游在自身默认 options 之后、mpv_initialize 之前调用本 hook，这是写入初始化专用
+            // 选项的唯一时机：这类选项（例如 config-dir 决定去哪个目录读配置文件）只在
+            // initialize 阶段生效，构造后再写为时已晚——本轮实测运行期写 config/config-dir 会被
+            // mpv 接受并如实回读，但配置文件不会再被加载。
+            configureOptions = { handle ->
+                mediampRequiredColorOptions().forEach { (name, value) ->
+                    if (!handle.option(name, value) && requiredFailure == null) {
+                        requiredFailure = "MediaMP runtime rejected $name=$value."
+                    }
+                }
+                // MediaMP 其余 PGS profile 已与已验证的 Windows mpv 路径一致，只有
+                // blend-subtitles 默认为 no；video 会在视频坐标/色彩路径中合成图形字幕。
+                if (!handle.option("blend-subtitles", "video") && requiredFailure == null) {
+                    requiredFailure = "MediaMP runtime rejected blend-subtitles=video."
+                }
+                applyCacheSettings(handle, cacheSettings, handle::option)
+                // 用户有效项最后写入，覆盖上游默认与上面的项目必需项（含重复键原顺序）。
+                applyCustomMpvOptions(handle, customOptions)
+            },
+        )
+        requiredFailure?.let { message ->
+            player.close()
+            error(message)
+        }
+        // 上游在 initialize 之后又固定写了四个键，会覆盖 hook 内已生效的用户值；
+        // 按用户原顺序只重放这四个（见 [mediampPostInitializeOverrideKeys]）。
+        applyCustomMpvOptions(
+            player.impl as MPVHandle,
+            mpvOptionsReappliedAfterInitialize(customOptions),
+        )
+        player
+    }
+    return DesktopMediampMediaPlayer(
+        mediamp = mediampPlayer,
+        capabilities = capabilities,
+        enhancementMode = engineSettings.videoEnhancementMode,
+        enhancementSettings = engineSettingsFlow,
+        // 上限判定只在磁盘模式下存在；内存模式传 null 即整条判定短路。
+        diskCacheFileSizeLimitBytes =
+            (cacheSettings.storage as? PlayerCacheStorage.TempFile)?.fileSizeLimitBytes,
+        diskCacheDir = cacheSettings.diskCacheDir,
+        logSink = logSink,
+    )
 }
 
 internal fun applyCustomMpvOptions(handle: MPVHandle, options: List<MpvOption>) {

@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -179,13 +181,17 @@ fun MediaItemFilterSheet(
                 text = optionsLoadingMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+                modifier = Modifier
+                    .padding(horizontal = spacingL, vertical = spacingM)
+                    .statusLiveRegion(StatusLiveRegionRole.Progress),
             )
             optionsErrorMessage != null -> Text(
                 text = optionsErrorMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+                modifier = Modifier
+                    .padding(horizontal = spacingL, vertical = spacingM)
+                    .statusLiveRegion(StatusLiveRegionRole.Status),
             )
             else -> {
                 MediaFilterPickerRow(
