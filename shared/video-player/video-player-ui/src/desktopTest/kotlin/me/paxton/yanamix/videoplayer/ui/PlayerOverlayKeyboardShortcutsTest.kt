@@ -13,7 +13,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
@@ -22,17 +26,21 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutRegistry
 import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
 import me.paxton.yanamix.ui.foundation.shortcut.ShortcutKeyEvent
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 @OptIn(ExperimentalTestApi::class)
 class PlayerOverlayKeyboardShortcutsTest {
@@ -267,5 +275,84 @@ class PlayerOverlayKeyboardShortcutsTest {
         assertEquals(0, playPauseCount)
         assertEquals(0, fullscreenCount)
         assertEquals(0, seekCount)
+    }
+
+    @Test
+    fun pointerModeDismissesVideoEnhancementMenuFirstAndIsolatesRemotePreviewKeyHandler() = runComposeUiTest {
+        val registry = DesktopShortcutRegistry()
+        var isFullscreen by mutableStateOf(true)
+        var playPauseCount = 0
+        var exitCount = 0
+        var backStackHandled = 0
+        val selectedModes = mutableListOf<VideoEnhancementMode>()
+        val language = AppLanguageSettings.lockedDisplayLanguage
+        val anime4kLabel = resolveAppString(language, AppStrings.player_anime4k_enhancement)
+        val qualityLabel = resolveAppString(language, AppStrings.player_enhancement_quality)
+
+        registry.registerHandler(me.paxton.yanamix.ui.foundation.shortcut.ShortcutScope.BackStack) { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                backStackHandled++
+                true
+            } else {
+                false
+            }
+        }
+
+        setContent {
+            CompositionLocalProvider(
+                LocalInputMode provides InputMode.Pointer,
+                LocalDesktopShortcutRegistry provides registry,
+            ) {
+                Box(Modifier.background(Color.Black).size(900.dp, 600.dp)) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Paused,
+                        positionProvider = { PlayerPosition(position = 20.seconds, duration = 100.seconds) },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = { playPauseCount++ },
+                        onSeek = {},
+                        onStop = {},
+                        onExit = { exitCount++ },
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        isFullscreen = isFullscreen,
+                        onToggleFullscreen = { isFullscreen = !isFullscreen },
+                        videoEnhancementMode = VideoEnhancementMode.Off,
+                        onVideoEnhancementModeSelected = { selectedModes += it },
+                        pageLock = PlayerPageLockState(),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // Opening the Anime4K quality menu and pressing Escape via registry closes only the menu.
+        onNodeWithContentDescription(anime4kLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText(qualityLabel).assertExists()
+
+        assertTrue(pressAndRelease(registry, Key.Escape))
+        waitForIdle()
+
+        onNodeWithText(qualityLabel).assertDoesNotExist()
+        assertTrue(isFullscreen, "Escape should close video enhancement menu before exiting fullscreen")
+        assertEquals(0, backStackHandled)
+        assertEquals(0, exitCount)
+        assertEquals(emptyList(), selectedModes)
+
+        // Under Pointer mode, the root Remote onPreviewKeyEvent handler must not trigger playback keys.
+        onNodeWithTag(PlayerOverlayRootTestTag).performKeyInput { pressKey(Key.MediaPlayPause) }
+        waitForIdle()
+        assertEquals(0, playPauseCount)
+
+        // Registry-dispatched Space triggers play/pause exactly once.
+        assertTrue(pressAndRelease(registry, Key.Spacebar))
+        waitForIdle()
+        assertEquals(1, playPauseCount)
     }
 }
