@@ -37,6 +37,7 @@ import kotlinx.coroutines.sync.withLock
 class MpvLogStore(
     scope: CoroutineScope,
     private val maxEntries: Int = 5000,
+    private val redactor: (String) -> String = { it },
 ) : MpvLogSink {
 
     private sealed interface Signal {
@@ -136,7 +137,11 @@ class MpvLogStore(
             is Signal.Begin -> {
                 currentSessionId = ++sessionCounter
                 sessions.addLast(
-                    MpvLogSession(id = currentSessionId, label = signal.label, startedAt = signal.at),
+                    MpvLogSession(
+                        id = currentSessionId,
+                        label = signal.label?.let(redactor),
+                        startedAt = signal.at,
+                    ),
                 )
             }
             is Signal.Line -> {
@@ -151,7 +156,7 @@ class MpvLogStore(
                         level = MpvLogLevels.normalize(signal.rawLevel),
                         rawLevel = signal.rawLevel,
                         prefix = signal.prefix,
-                        line = signal.line,
+                        line = redactor(signal.line),
                         instanceHandle = signal.instanceHandle,
                     ),
                 )
