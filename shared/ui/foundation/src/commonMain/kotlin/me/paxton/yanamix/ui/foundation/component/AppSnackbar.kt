@@ -492,7 +492,7 @@ fun resolveSnackbarIconColor(
     }
 }
 
-private fun AppSnackbarSeverity.icon(): ImageVector = when (this) {
+internal fun AppSnackbarSeverity.icon(): ImageVector = when (this) {
     AppSnackbarSeverity.Info -> Icons.Filled.Info
     AppSnackbarSeverity.Success -> Icons.Filled.CheckCircle
     AppSnackbarSeverity.Warning -> Icons.Filled.Warning

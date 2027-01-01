@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -39,8 +38,6 @@ import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
-import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
-import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
@@ -177,6 +174,10 @@ internal fun AppPlayerOverlayHost(
     // 仍非空 → visible 恒 true）与全屏切换（仅改 playerFullscreen，route 引用不变 → visible 恒 true）
     // 均**不触发过渡**，PlayerRoute 留原 slot 不重建——ADR-0029 原地换源与 ADR-0033 v1.4 单一稳定调用点
     // 约束均不破。动画为纯 UI 呈现，时长为呈现参数、非功能限制/超时（与 ADR-0031/§4 定性一致）。
+    var danmakuFeedbackNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.active, state.presentedRoute?.mediaRef) {
+        danmakuFeedbackNotice = null
+    }
     AnimatedVisibility(
         visibleState = state.overlayVisibility,
         // 进入：从右滑入（与栈内 push 同向）；退出：向右滑出（与 pop 同向）。
@@ -242,20 +243,13 @@ internal fun AppPlayerOverlayHost(
                             reportPlayerDanmakuSettingsWriteFailure(
                                 operation = operation,
                                 error = error,
-                                settingsWriteErrors = dependencies.settingsWriteErrors,
                                 appLogger = dependencies.appLogger,
-                                onShowSafeSnackbar = { text ->
-                                    dependencies.appScope.launch {
-                                        dependencies.snackbarManager.show(
-                                            AppSnackbarMessage(
-                                                text = text,
-                                                severity = AppSnackbarSeverity.Error,
-                                            ),
-                                        )
-                                    }
-                                },
+                                isPlayerLocked = state.lockState.isLocked,
+                                onShowPlayerFeedback = { text -> danmakuFeedbackNotice = text },
                             )
                         },
+                        danmakuFeedbackNotice = danmakuFeedbackNotice,
+                        onDismissDanmakuFeedback = { danmakuFeedbackNotice = null },
                         onExit = { state.activeRoute?.let(state.requestExit) },
                         isExiting = state.exitInProgress,
                         colorScheme = presentation.playerColorScheme,
