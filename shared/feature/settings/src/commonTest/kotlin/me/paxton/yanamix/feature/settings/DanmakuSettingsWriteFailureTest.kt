@@ -219,6 +219,84 @@ class DanmakuSettingsWriteFailureTest {
         }
     }
 
+    @Test
+    fun reloadAfterInitialReadFailureRestoresStoredSettingsWithoutOverwritingStorage() = runTest {
+        val storedSource = DanmakuSourceEntry("dandanplay-compatible", "Stored Source", enabled = true, address = "https://stored.example")
+        val storedFont = DanmakuFontEntry("stored-font", "Stored Font", "stored.ttf")
+        val storedBlocklist = listOf(BlocklistEntry("spoiler", isRegex = false, enabled = true))
+        val storedConfig = DanmakuConfig(enabled = false, fontId = storedFont.id)
+        val delegate = FakeDanmakuSettingsRepository(
+            initialSources = listOf(storedSource),
+            initialBlocklist = storedBlocklist,
+            initialFonts = listOf(storedFont),
+            initialConfig = storedConfig,
+        )
+        var failReads = true
+        var writeCount = 0
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getSources(): List<DanmakuSourceEntry> {
+                if (failReads) throw IllegalStateException("transient storage read error")
+                return delegate.getSources()
+            }
+            override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig {
+                writeCount++
+                return delegate.updateConfig(transform)
+            }
+            override suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry> {
+                writeCount++
+                return delegate.updateSources(transform)
+            }
+            override suspend fun updateBlocklist(transform: (List<BlocklistEntry>) -> List<BlocklistEntry>): List<BlocklistEntry> {
+                writeCount++
+                return delegate.updateBlocklist(transform)
+            }
+            override suspend fun updateFonts(transform: (List<DanmakuFontEntry>) -> List<DanmakuFontEntry>): List<DanmakuFontEntry> {
+                writeCount++
+                return delegate.updateFonts(transform)
+            }
+        }
+        val tokens = mutableMapOf(
+            "dandanplay.appId" to "stored-app-id",
+            "dandanplay.appSecret" to "stored-app-secret",
+        )
+        val tokenStore = object : TokenStore {
+            override suspend fun read(key: String): String? = tokens[key]
+            override suspend fun write(key: String, value: String?) {
+                writeCount++
+                if (value == null) tokens.remove(key) else tokens[key] = value
+            }
+        }
+        val holder = holder(repository, this, tokens = tokenStore)
+        advanceUntilIdle()
+
+        assertNotNull(holder.state.value.loadError)
+        assertNotNull(holder.state.value.loadErrorText)
+        assertEquals(0, writeCount, "读取失败不得写回持久化设置")
+
+        failReads = false
+        holder.reload()
+        advanceUntilIdle()
+
+        val ui = holder.state.value
+        assertNull(ui.loadError)
+        assertNull(ui.loadErrorText)
+        assertFalse(ui.enabled)
+        assertTrue(storedSource in ui.sources, "期望恢复持久化弹幕源，实际: ${ui.sources}")
+        assertEquals(storedBlocklist, ui.blocklist)
+        assertEquals(listOf(storedFont), ui.fonts)
+        assertEquals(storedFont.id, ui.fontId)
+        assertEquals("stored-app-id", ui.dandanplayAppId)
+        assertEquals("stored-app-secret", ui.dandanplayAppSecret)
+        assertEquals(0, writeCount, "重新加载本身不得改写持久化设置")
+
+        // Verify sourceTargets were rebuilt so subsequent toggles persist cleanly.
+        val storedSourceIndex = ui.sources.indexOf(storedSource)
+        assertTrue(storedSourceIndex >= 0)
+        holder.toggleSource(storedSourceIndex, false)
+        advanceUntilIdle()
+        assertFalse(delegate.getSources().single { it.name == storedSource.name }.enabled)
+    }
+
     private fun holder(
         repository: DanmakuSettingsRepository,
         scope: CoroutineScope,
