@@ -24,9 +24,12 @@ import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
+import me.paxton.yanamix.data.player.PlayerInteractionConfig
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.TempFileCacheLimit
 import me.paxton.yanamix.data.player.playerCacheSettingsModule
 import me.paxton.yanamix.data.player.playerEngineSettingsModule
+import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
@@ -34,6 +37,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
@@ -55,15 +59,16 @@ class SettingsDrivenMediaPlayerModuleTest {
                 module { single<SettingsStore> { store } },
                 playerCacheSettingsModule(PlayerCacheOptions.Desktop),
                 playerEngineSettingsModule,
+                playerInteractionModule,
                 settingsDrivenMediaPlayerModule(
                     diskCacheDir = "test-player-cache",
                     logSink = logStore,
-                    mediampFactoryFor = { cache, engine, flow, sink ->
+                    mediampFactoryFor = { cache, engine, flow, sink, volume ->
                         object : MediaPlayerFactory {
                             override val capabilities = expectedCapabilities
                             override suspend fun createPlayer(): MediaPlayer {
                                 val player = playerIdentity()
-                                creations += Creation(cache, engine, flow, sink, player)
+                                creations += Creation(cache, engine, flow, sink, volume, player)
                                 sink.beginSession("player-${creations.size}")
                                 sink.write(40, "factory", "player-${creations.size}", creations.size.toLong())
                                 return player
@@ -78,12 +83,17 @@ class SettingsDrivenMediaPlayerModuleTest {
             assertSame(factory, application.koin.get<SettingsDrivenMediaPlayerFactory>())
             val cacheRepository = application.koin.get<PlayerCacheSettingsRepository>()
             val engineRepository = application.koin.get<PlayerEngineSettingsRepository>()
+            val interactionRepository = application.koin.get<PlayerInteractionSettingsRepository>()
             val initialEngine = PlayerEngineSettings(mpvOptionsText = "hwdec=auto-safe")
             engineRepository.setSettings(initialEngine)
+            interactionRepository.setConfig(
+                PlayerInteractionConfig(desktopVolumePercent = 65, desktopMuted = true),
+            )
 
             assertEquals(expectedCapabilities, factory.capabilities)
             val firstPlayer = factory.createPlayer()
             val first = creations.single()
+            assertEquals(PlayerVolumeState(volumePercent = 65, isMuted = true), first.initialVolume)
             val defaults = PlayerCacheOptions.Desktop.defaults
             assertEquals(
                 PlayerCacheSettings(
@@ -188,6 +198,7 @@ class SettingsDrivenMediaPlayerModuleTest {
         val engine: PlayerEngineSettings,
         val engineFlow: Flow<PlayerEngineSettings>,
         val logSink: MpvLogSink,
+        val initialVolume: PlayerVolumeState?,
         val player: MediaPlayer,
     )
 

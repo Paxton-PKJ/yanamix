@@ -27,6 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import me.paxton.yanamix.videoplayer.api.CachedRange
@@ -50,6 +51,11 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import me.paxton.yanamix.videoplayer.api.PlayerSurfacePlatform
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeDefaultPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeSupport
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
@@ -143,7 +149,8 @@ internal class DesktopMediampMediaPlayer(
      * 只区分播放器实例、跨集不变。故只有这里知道「一次新的播放开始了」。
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
-) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport, PlayerSessionSnapshotSupport {
+    initialVolumeState: PlayerVolumeState = PlayerVolumeState(),
+) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport, PlayerSessionSnapshotSupport, PlayerVolumeSupport {
     private val handle: DesktopMpvHandle =
         (mediamp.impl as? DesktopMpvHandle) ?: MpvHandleAdapter(mediamp.impl as MPVHandle)
     private val enhancementController = MpvVideoEnhancementController(handle) { line ->
@@ -281,6 +288,26 @@ internal class DesktopMediampMediaPlayer(
      * 的窗口里仍有 writer 写已拆除的 handle。见 [release]。
      */
     private var statsOverlayClosed = false
+
+    /**
+     * 保护桌面音量/静音属性读写与释放门 [volumeClosed]。
+     *
+     * 与 [statsOverlayMutex] 同口径：绝不与 [commandMutex] 合并，保证 [load] 在途期间音量与静音调节
+     * 不被慢网 open 阻塞；锁序唯一为 `commandMutex → volumeMutex`（仅 [release] 在持命令锁时立起
+     * [volumeClosed]），[setVolumePercent] / [setMuted] 只取本锁，绝不取 [commandMutex]。
+     */
+    private val volumeMutex = Mutex()
+    private var volumeClosed = false
+    private val _volumeState = MutableStateFlow(
+        PlayerVolumeState(
+            volumePercent = initialVolumeState.volumePercent.coerceIn(
+                PlayerVolumeMinPercent,
+                PlayerVolumeMaxPercent,
+            ),
+            isMuted = initialVolumeState.isMuted,
+        ),
+    )
+    override val volumeState: StateFlow<PlayerVolumeState> = _volumeState.asStateFlow()
 
     private fun launchEnhancementCommand(
         operation: String,
@@ -998,6 +1025,67 @@ internal class DesktopMediampMediaPlayer(
             if (visible) MEDIAMP_STATS_OVERLAY_OSD_TEMPLATE else MEDIAMP_STATS_OVERLAY_OSD_CLEARED,
         )
 
+    // ---------------------------------------------------------------- volume
+
+    override suspend fun setVolumePercent(percent: Int): PlayerResult<Unit> {
+        val clamped = percent.coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent)
+        return volumeMutex.withLock {
+            if (volumeClosed || isReleased()) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.InvalidState("Cannot change volume after the player was released."),
+                )
+            }
+            val applied = try {
+                handle.setPropertyString("volume", clamped.toString())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.BackendFailure(
+                        message = "mpv failed to update volume to $clamped.",
+                        cause = error.message ?: error::class.simpleName,
+                    ),
+                )
+            }
+            if (!applied) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.BackendFailure("mpv rejected volume update to $clamped."),
+                )
+            }
+            _volumeState.value = _volumeState.value.copy(volumePercent = clamped)
+            PlayerResult.Success(Unit)
+        }
+    }
+
+    override suspend fun setMuted(muted: Boolean): PlayerResult<Unit> =
+        volumeMutex.withLock {
+            if (volumeClosed || isReleased()) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.InvalidState("Cannot change mute state after the player was released."),
+                )
+            }
+            val mpvValue = if (muted) "yes" else "no"
+            val applied = try {
+                handle.setPropertyString("mute", mpvValue)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.BackendFailure(
+                        message = "mpv failed to update mute state to $mpvValue.",
+                        cause = error.message ?: error::class.simpleName,
+                    ),
+                )
+            }
+            if (!applied) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.BackendFailure("mpv rejected mute update to $mpvValue."),
+                )
+            }
+            _volumeState.value = _volumeState.value.copy(isMuted = muted)
+            PlayerResult.Success(Unit)
+        }
+
     // ------------------------------------------------------------ screenshot
 
     /**
@@ -1103,10 +1191,14 @@ internal class DesktopMediampMediaPlayer(
                 }
             } finally {
                 try {
-                    // 统计 OSD 关闭门：在 close 之前经 stats 锁立起显式关闭位。任何**已进入**
-                    // setStatsOverlaySuppressed 的 native 写会先完成（本 withLock 与之串行），此后新来的抑制/恢复
-                    // 一律被拒，不再触碰即将拆除的 handle。不能只依赖异步 state==Released（见字段说明）。
-                    statsOverlayMutex.withLock { statsOverlayClosed = true }
+                    // 统计 OSD 与音量关闭门：在 close 之前经各自锁立起显式关闭位。任何**已进入**
+                    // setStatsOverlaySuppressed / setVolumePercent / setMuted 的 native 写会先完成
+                    // （本 withLock 与之串行），此后新来的写入一律被拒，不再触碰即将拆除的 handle。
+                    try {
+                        statsOverlayMutex.withLock { statsOverlayClosed = true }
+                    } finally {
+                        volumeMutex.withLock { volumeClosed = true }
+                    }
                 } finally {
                     try {
                         // close 之后不得再访问 handle（native 拆除交给上游后台线程）。因此 close **之前**：

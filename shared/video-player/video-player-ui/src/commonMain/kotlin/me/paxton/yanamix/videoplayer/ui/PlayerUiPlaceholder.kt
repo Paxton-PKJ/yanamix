@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.state.EmptyState
@@ -27,6 +28,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeSupport
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
@@ -91,6 +96,10 @@ internal expect fun PlatformPlayerSurfaceContent(
     pageLock: PlayerPageLockState,
     // 锁入口回调（宿主下发），原样透传给 overlay。
     onRequestLock: (() -> Unit)?,
+    // 桌面指针档位音量能力（由 VideoPlayerUi 据 player as? PlayerVolumeSupport 门控）。
+    desktopVolumeState: PlayerVolumeState?,
+    onDesktopVolumeChange: ((Int) -> Unit)?,
+    onDesktopMuteToggle: (() -> Unit)?,
     // Anime4K 画质增强当前模式与选择回调：仅播放器实现 VideoEnhancementSupport 时非空，透传给 PlayerOverlayContent。
     videoEnhancementMode: VideoEnhancementMode?,
     onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)?,
@@ -138,9 +147,18 @@ fun VideoPlayerUi(
     pageLock: PlayerPageLockState,
     // 锁入口回调（宿主下发）；非空时工具栏显示锁定入口。见 PlayerOverlayContent 的同名参数。
     onRequestLock: (() -> Unit)? = null,
+    // 桌面音量与静音成功变更后的持久化通知回调（仅在后端支持 PlayerVolumeSupport 时触发）。
+    onVolumeChanged: ((Int) -> Unit)? = null,
+    onMutedChanged: ((Boolean) -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
+    val volumeSupport = player as? PlayerVolumeSupport
+    val desktopVolumeState by remember(volumeSupport) {
+        volumeSupport?.volumeState ?: MutableStateFlow<PlayerVolumeState?>(null)
+    }.collectAsState()
+    val currentOnVolumeChanged by rememberUpdatedState(onVolumeChanged)
+    val currentOnMutedChanged by rememberUpdatedState(onMutedChanged)
 
     // 正在播放（含缓冲）时阻止系统休眠 / 锁屏 / 熄屏；暂停、停止、错误或离开播放器时释放。
     KeepScreenAwake(
@@ -430,6 +448,35 @@ fun VideoPlayerUi(
                 screenshotEnabled = screenshotEnabled,
                 pageLock = pageLock,
                 onRequestLock = onRequestLock,
+                desktopVolumeState = desktopVolumeState,
+                onDesktopVolumeChange = volumeSupport?.let { support ->
+                    { percent ->
+                        val clamped = percent.coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent)
+                        coroutineScope.launch {
+                            when (val result = support.setVolumePercent(clamped)) {
+                                is PlayerResult.Success -> {
+                                    commandError = null
+                                    currentOnVolumeChanged?.invoke(clamped)
+                                }
+                                is PlayerResult.Failure -> commandError = result.error
+                            }
+                        }
+                    }
+                },
+                onDesktopMuteToggle = volumeSupport?.let { support ->
+                    {
+                        val nextMuted = !support.volumeState.value.isMuted
+                        coroutineScope.launch {
+                            when (val result = support.setMuted(nextMuted)) {
+                                is PlayerResult.Success -> {
+                                    commandError = null
+                                    currentOnMutedChanged?.invoke(nextMuted)
+                                }
+                                is PlayerResult.Failure -> commandError = result.error
+                            }
+                        }
+                    }
+                },
                 videoEnhancementMode = videoEnhancementMode,
                 onVideoEnhancementModeSelected = videoEnhancementSupport?.let { support ->
                     { mode ->

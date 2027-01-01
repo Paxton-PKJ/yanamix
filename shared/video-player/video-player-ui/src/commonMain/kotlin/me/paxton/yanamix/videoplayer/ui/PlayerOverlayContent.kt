@@ -69,6 +69,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
@@ -206,6 +207,12 @@ fun PlayerOverlayContent(
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
+    // 桌面指针档位专用音量状态与回调（由 PlayerVolumeSupport 能力门控；Android/TV 与不支持后端保持 null）。
+    desktopVolumeState: PlayerVolumeState? = null,
+    onDesktopVolumeChange: ((Int) -> Unit)? = null,
+    onDesktopMuteToggle: (() -> Unit)? = null,
+    // 向宿主（桌面端表面）上报当前控件可见性状态，用于同步隐藏/恢复鼠标光标。
+    onVisibilityStateChange: ((OverlayVisibilityState) -> Unit)? = null,
     // Anime4K 画质增强当前模式与选择回调：两者均非空时底栏显示画质增强菜单，默认 null 不显示。
     videoEnhancementMode: VideoEnhancementMode? = null,
     onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)? = null,
@@ -215,7 +222,12 @@ fun PlayerOverlayContent(
     // 以及其中全部 Popup/下拉菜单）在此不再组合；锁前展开的菜单随之卸载，解锁后以默认（收起）状态重建。
     // 视频 surface 与弹幕 composable 不在这棵子树内——前者由平台内容原样挂载（组合调用点不变），
     // 后者继续绘制。解除按钮由 PlayerRoute 在更外层提供，不依赖本 overlay 是否组合。
-    if (pageLock.isLocked) return
+    if (pageLock.isLocked) {
+        LaunchedEffect(onVisibilityStateChange) {
+            onVisibilityStateChange?.invoke(OverlayVisibilityState.Visible)
+        }
+        return
+    }
 
     val strings = playerOverlayStrings()
     val inputProfile = LocalInputProfile.current
@@ -244,6 +256,8 @@ fun PlayerOverlayContent(
     // 倍速胶囊收起↔展开过渡进行中标记（B-Q10）：由 PlayerSpeedColumn 经 onTransitioningChange 回传。
     // 过渡期间与 speedWheelExpanded 同口径暂停自动隐藏，避免伸展动画中途被淡出打断。
     var speedTransitioning by remember { mutableStateOf(false) }
+    // 桌面音量滑块拖动中标记：拖动期间暂停自动隐藏，松手后恢复计时。
+    var volumeDragging by remember { mutableStateOf(false) }
 
     // 移动端（Touch）手势的瞬时 HUD 状态：activeGesture 标记当前拖动种类（决定显示哪个 HUD 及其对侧半屏
     // 位置）；seekPreview 承载水平拖动的目标/总时长/带符号增量预览。二者随拖动开始出现、抬指清空，不引入
@@ -265,6 +279,8 @@ fun PlayerOverlayContent(
     val onPlayPreviousState = rememberUpdatedState(onPlayPrevious)
     val onBrightnessState = rememberUpdatedState(onBrightnessChange)
     val onVolumeState = rememberUpdatedState(onVolumeChange)
+    val desktopVolumeStateState = rememberUpdatedState(desktopVolumeState)
+    val onDesktopVolumeChangeState = rememberUpdatedState(onDesktopVolumeChange)
     val optionsState = rememberUpdatedState(interactionOptions)
     val speedBoostState = rememberUpdatedState(speedBoost)
     // 长按加速的「基准倍率」来源：pointerInput(Unit) 只捕获一次 lambda，故当前倍率经 rememberUpdatedState 取最新值，
@@ -304,9 +320,10 @@ fun PlayerOverlayContent(
         }
     }
 
-    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；倍速轮盘展开、菜单展开、键盘/遥控焦点停留在子控件上或
+    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；倍速轮盘展开、菜单展开、音量滑块拖动、键盘/遥控焦点停留在子控件上或
     // 用户关闭自动隐藏时暂停倒计时（WCAG 2.2 SC 2.2.1 / SC 2.4.7）；鼠标/触屏点击后残留的焦点不阻断自动隐藏。
-    val forceVisible = state != PlayerState.Playing || menuExpanded || speedWheelExpanded || speedTransitioning
+    val forceVisible =
+        state != PlayerState.Playing || menuExpanded || speedWheelExpanded || speedTransitioning || volumeDragging
     val shouldAutoHide = !forceVisible && !visibilityController.shouldPauseAutoHideForFocus
     OverlayAutoHideEffect(
         controller = visibilityController,
@@ -346,6 +363,15 @@ fun PlayerOverlayContent(
         if (pendingPlayPauseFocus && visibilityState != OverlayVisibilityState.Hidden) {
             runCatching { playPauseFocusRequester.requestFocus() }
             pendingPlayPauseFocus = false
+        }
+    }
+
+    LaunchedEffect(visibilityState, onVisibilityStateChange) {
+        onVisibilityStateChange?.invoke(visibilityState)
+    }
+    DisposableEffect(onVisibilityStateChange) {
+        onDispose {
+            onVisibilityStateChange?.invoke(OverlayVisibilityState.Visible)
         }
     }
 
@@ -393,6 +419,24 @@ fun PlayerOverlayContent(
 
                 val isVisible = visibilityState == OverlayVisibilityState.Visible
                 val hasOpenModal = speedWheelExpanded || menuExpanded
+                val useDesktopVolumeShortcut =
+                    inputProfile == InputProfile.Pointer &&
+                        desktopVolumeStateState.value != null &&
+                        onDesktopVolumeChangeState.value != null
+                val shortcutVolumeFraction = if (useDesktopVolumeShortcut) {
+                    desktopVolumeStateState.value!!.volumePercent / 100f
+                } else {
+                    volumeState.value
+                }
+                val shortcutOnVolumeChange: ((Float) -> Unit)? = if (useDesktopVolumeShortcut) {
+                    { fraction ->
+                        onDesktopVolumeChangeState.value?.invoke(
+                            (fraction.coerceIn(0f, 1f) * 100f).roundToInt(),
+                        )
+                    }
+                } else {
+                    onVolumeState.value
+                }
                 if (
                     handlePlayerOverlayKeyEvent(
                         event = event,
@@ -401,8 +445,8 @@ fun PlayerOverlayContent(
                         menuOrWheelOpen = hasOpenModal,
                         positionProvider = positionProviderState.value,
                         onSeek = onSeekState.value,
-                        volumeFraction = volumeState.value,
-                        onVolumeChange = onVolumeState.value,
+                        volumeFraction = shortcutVolumeFraction,
+                        onVolumeChange = shortcutOnVolumeChange,
                         currentSpeed = currentSpeedState.value,
                         onSpeedSelected = onSpeedSelectedState.value,
                         onToggleSpeedBoost = speedBoostState.value?.let { { toggleSpeedBoost() } },
@@ -786,6 +830,23 @@ fun PlayerOverlayContent(
                     },
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
+                    desktopVolumeState = desktopVolumeState,
+                    onDesktopVolumeChange = onDesktopVolumeChange?.let { changeVolume ->
+                        { percent ->
+                            onUserInteraction()
+                            changeVolume(percent)
+                        }
+                    },
+                    onDesktopMuteToggle = onDesktopMuteToggle?.let { toggleMute ->
+                        {
+                            onUserInteraction()
+                            toggleMute()
+                        }
+                    },
+                    onVolumeDraggingChange = { dragging ->
+                        volumeDragging = dragging
+                        onUserInteraction()
+                    },
                     volumeFraction = volumeFraction,
                     onVolumeChange = onVolumeChange?.let { change ->
                         { fraction ->

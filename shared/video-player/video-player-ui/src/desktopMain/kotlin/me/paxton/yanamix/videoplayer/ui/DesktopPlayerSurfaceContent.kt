@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -18,6 +21,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
@@ -74,6 +78,9 @@ internal actual fun PlatformPlayerSurfaceContent(
     screenshotEnabled: Boolean,
     pageLock: PlayerPageLockState,
     onRequestLock: (() -> Unit)?,
+    desktopVolumeState: PlayerVolumeState?,
+    onDesktopVolumeChange: ((Int) -> Unit)?,
+    onDesktopMuteToggle: (() -> Unit)?,
     videoEnhancementMode: VideoEnhancementMode?,
     onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)?,
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
@@ -108,12 +115,24 @@ internal actual fun PlatformPlayerSurfaceContent(
         onError = onSurfaceError,
     )
 
+    var overlayVisibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
+    val effectiveOverlayVisibility = if (pageLock.isLocked) {
+        pageLock.overlayVisibilityState
+    } else {
+        overlayVisibilityState
+    }
+    val hideCursor = shouldHideDesktopCursor(
+        state = state,
+        overlayVisibilityState = effectiveOverlayVisibility,
+    )
+
     // 视频区域背景恒黑：与视频 letterbox 边一致（页面主题色只适合无视频的加载态，这里视频
     // 画布常驻，黑底避免视频比例与容器不同时露出主题色边条）。
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .desktopCursorHidden(hideCursor),
     ) {
         // 默认只对传入视频节点的 Modifier 追加独立绘制层，隔离该节点的 draw invalidation：
         // 不包裹整 Box，不把黑色 mask / 弹幕层 / 控件层纳入该 layer，不设 alpha / clip / RenderEffect / Offscreen，
@@ -184,6 +203,10 @@ internal actual fun PlatformPlayerSurfaceContent(
             screenshotEnabled = screenshotEnabled,
             pageLock = pageLock,
             onRequestLock = onRequestLock,
+            desktopVolumeState = desktopVolumeState,
+            onDesktopVolumeChange = onDesktopVolumeChange,
+            onDesktopMuteToggle = onDesktopMuteToggle,
+            onVisibilityStateChange = { overlayVisibilityState = it },
             videoEnhancementMode = videoEnhancementMode,
             onVideoEnhancementModeSelected = onVideoEnhancementModeSelected,
             modifier = Modifier.fillMaxSize(),

@@ -16,6 +16,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
@@ -78,6 +79,10 @@ internal actual fun PlatformPlayerSurfaceContent(
     screenshotEnabled: Boolean,
     pageLock: PlayerPageLockState,
     onRequestLock: (() -> Unit)?,
+    // 桌面端音量控件能力参数：Android/TV 沿用系统音量流与触摸手势，不渲染桌面音量条。
+    @Suppress("UNUSED_PARAMETER") desktopVolumeState: PlayerVolumeState?,
+    @Suppress("UNUSED_PARAMETER") onDesktopVolumeChange: ((Int) -> Unit)?,
+    @Suppress("UNUSED_PARAMETER") onDesktopMuteToggle: (() -> Unit)?,
     videoEnhancementMode: VideoEnhancementMode?,
     onVideoEnhancementModeSelected: ((VideoEnhancementMode) -> Unit)?,
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,

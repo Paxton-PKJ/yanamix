@@ -56,17 +56,27 @@ class LinuxMediampPlatformTest {
 
         val windowsFactory = mediampMediaPlayerFactoryForOs(
             osName = "Windows 11",
+            initialVolumeState = me.paxton.yanamix.videoplayer.api.PlayerVolumeState(volumePercent = 64, isMuted = true),
             findLinuxLibmpv = { error("Linux libmpv lookup must not run on Windows") },
         )
         assertIs<WindowsMediampMediaPlayerFactory>(windowsFactory)
+        assertEquals(
+            me.paxton.yanamix.videoplayer.api.PlayerVolumeState(volumePercent = 64, isMuted = true),
+            windowsFactory.initialVolumeState,
+        )
 
         val linuxFactory = mediampMediaPlayerFactoryForOs(
             osName = "Linux",
+            initialVolumeState = me.paxton.yanamix.videoplayer.api.PlayerVolumeState(volumePercent = 37, isMuted = false),
             findLinuxLibmpv = { fakeLibmpv },
         )
         assertIs<LinuxMediampMediaPlayerFactory>(linuxFactory)
         assertEquals(fakeLibmpv, linuxFactory.libmpvFile)
         assertEquals(mediampLinuxCapabilities(), linuxFactory.capabilities)
+        assertEquals(
+            me.paxton.yanamix.videoplayer.api.PlayerVolumeState(volumePercent = 37, isMuted = false),
+            linuxFactory.initialVolumeState,
+        )
 
         val missingLibmpvFactory = mediampMediaPlayerFactoryForOs(
             osName = "Linux",

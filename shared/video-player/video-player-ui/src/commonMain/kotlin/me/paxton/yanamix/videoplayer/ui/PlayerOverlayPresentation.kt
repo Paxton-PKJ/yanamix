@@ -298,7 +298,7 @@ internal data class PlayerOverlayStrings(
     val nextEpisode: String,
     val episodeList: String,
     val watchedBadge: String,
-    // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
+    // 移动端手势 HUD 与桌面音量控件的语义标签（工具提示与无障碍 contentDescription）。
     val brightness: String,
     val volume: String,
     // 单点步进与弹出调节控件的无障碍标签（快退/快进、音量/亮度增减与静音/重置、倍速加速与选中状态）。

@@ -54,4 +54,6 @@ data class PlayerInteractionConfig(
     val longPressSpeedMultiplier: Float = 2.0f,
     val longPressSlideAdjustEnabled: Boolean = false,
     val autoHideTimeout: PlayerAutoHideTimeout = PlayerAutoHideTimeout.Seconds3,
+    val desktopVolumePercent: Int = 100,
+    val desktopMuted: Boolean = false,
 )

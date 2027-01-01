@@ -36,6 +36,13 @@ class PlayerPageLockState {
     var isUnlockFocused: Boolean by mutableStateOf(false)
         internal set
 
+    /**
+     * 锁定层解除按钮的当前可见性状态，由 [PlayerPageLockOverlay] 同步更新。
+     * 供桌面端在锁定且播放中于解除按钮自动隐藏后同步隐藏鼠标光标。
+     */
+    var overlayVisibilityState: OverlayVisibilityState by mutableStateOf(OverlayVisibilityState.Visible)
+        internal set
+
     /** 锁层挂载时登记的焦点请求器，供 [requestUnlockFocus] 把焦点拉回解除按钮。 */
     private var unlockFocusRequester: FocusRequester? = null
 
@@ -79,10 +86,11 @@ class PlayerPageLockState {
         isLocked = true
     }
 
-    /** 解除锁定。同时清掉焦点标记：解锁后锁层随之卸载，避免根门控读到过期焦点。 */
+    /** 解除锁定。同时清掉焦点与可见性标记：解锁后锁层随之卸载，避免读到过期状态。 */
     fun unlock() {
         isLocked = false
         isUnlockFocused = false
+        overlayVisibilityState = OverlayVisibilityState.Visible
     }
 }
 
