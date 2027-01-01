@@ -260,10 +260,11 @@ class MpvLogStore(
  * 本模块两个 target（android / desktop）都是 JVM，故可编译。若将来引入非 JVM target，这一处改为
  * expect/actual 即可，与既有代码同一处理方式。
  */
-private fun writeRedactedSnapshotFile(
+internal fun writeRedactedSnapshotFile(
     snapshot: MpvLogSnapshot,
     directory: File,
     timestampMillis: Long,
+    renameFile: (File, File) -> Boolean = { source, target -> source.renameTo(target) },
 ): File {
     if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
         throw IllegalStateException("Cannot create mpv log snapshot directory: ${directory.absolutePath}")
@@ -276,8 +277,12 @@ private fun writeRedactedSnapshotFile(
         tempFile.writeText(content, StandardCharsets.UTF_8)
         val reserved = reserveUniqueMpvSnapshotFile(directory, timestampMillis)
         targetFile = reserved
-        if (!tempFile.renameTo(reserved)) {
-            tempFile.copyTo(reserved, overwrite = true)
+        if (!renameFile(tempFile, reserved)) {
+            tempFile.inputStream().use { input ->
+                reserved.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
             tempFile.delete()
         }
         committed = true

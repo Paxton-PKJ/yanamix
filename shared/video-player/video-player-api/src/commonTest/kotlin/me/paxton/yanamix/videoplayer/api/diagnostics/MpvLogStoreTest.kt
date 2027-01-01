@@ -1,10 +1,14 @@
 package me.paxton.yanamix.videoplayer.api.diagnostics
 
+import java.io.FileInputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -264,6 +268,157 @@ class MpvLogStoreTest {
                 assertTrue(
                     allContents.any { it.contains("marker-$index") },
                     "Expected snapshot content for marker-$index to survive concurrent flush",
+                )
+                assertTrue(allContents.none { it.contains("sampleA$index") })
+                assertTrue(allContents.none { it.contains("sampleB$index") })
+            }
+
+            val leftoverTmpFiles = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmpFiles.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmpFiles")
+        } finally {
+            storeScopes.forEach { it.cancel() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun renameFailureFallbackOverwritesReservedFileInPlaceWithoutDeletingPlaceholder() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-rename-fallback-test").toFile()
+        val fixedTimestamp = 1_700_000_001_000L
+        var pinnedStream: FileInputStream? = null
+        var reservedKey: Any? = null
+        var renameAttempted = false
+        try {
+            store.beginSession("FallbackSession")
+            store.write(
+                MpvLogLevels.INFO,
+                "ffmpeg",
+                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB",
+                1L,
+            )
+            val snapshot = store.snapshot()
+
+            val resultFile = writeRedactedSnapshotFile(
+                snapshot = snapshot,
+                directory = tempDir,
+                timestampMillis = fixedTimestamp,
+                renameFile = { _, target ->
+                    renameAttempted = true
+                    assertTrue(target.isFile, "Expected reserved placeholder to exist before rename")
+                    reservedKey = Files.readAttributes(target.toPath(), BasicFileAttributes::class.java).fileKey()
+                    pinnedStream = FileInputStream(target)
+                    false
+                },
+            )
+
+            assertTrue(renameAttempted)
+            assertTrue(resultFile.isFile)
+            val expectedContent = resultFile.readText(StandardCharsets.UTF_8)
+            assertTrue(expectedContent.contains("FallbackSession"))
+            assertFalse(expectedContent.contains("sampleA"))
+            assertFalse(expectedContent.contains("sampleB"))
+            assertTrue(
+                expectedContent.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
+            )
+
+            // If fallback deleted and recreated the target (as File.copyTo(overwrite = true) does),
+            // the stream opened on the original placeholder would read empty (EOF) and the fileKey would differ.
+            val streamContent = checkNotNull(pinnedStream).readBytes().toString(StandardCharsets.UTF_8)
+            assertEquals(expectedContent, streamContent)
+            val finalKey = Files.readAttributes(resultFile.toPath(), BasicFileAttributes::class.java).fileKey()
+            if (reservedKey != null) {
+                assertEquals(reservedKey, finalKey)
+            }
+
+            val leftoverTmpFiles = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmpFiles.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmpFiles")
+        } finally {
+            pinnedStream?.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun renameFailureFallbackCleansUpReservedAndTempFilesOnWriteError() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-rename-fallback-cleanup-test").toFile()
+        val fixedTimestamp = 1_700_000_002_000L
+        try {
+            store.beginSession("CleanupSession")
+            store.write(MpvLogLevels.INFO, "ffmpeg", "line-before-error", 1L)
+            val snapshot = store.snapshot()
+
+            assertFailsWith<IOException> {
+                writeRedactedSnapshotFile(
+                    snapshot = snapshot,
+                    directory = tempDir,
+                    timestampMillis = fixedTimestamp,
+                    renameFile = { source, _ ->
+                        // Force tempFile.inputStream() in the fallback branch to fail with FileNotFoundException.
+                        assertTrue(source.delete())
+                        false
+                    },
+                )
+            }
+
+            val remainingFiles = tempDir.listFiles().orEmpty().toList()
+            assertTrue(
+                remainingFiles.isEmpty(),
+                "Expected failed fallback write to clean up temp and reserved files, found: $remainingFiles",
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentFlushesThroughRenameFailureFallbackWithSameTimestampProduceDistinctIntactFiles() = runTest {
+        val tempDir = Files.createTempDirectory("yanamix-mpv-concurrent-fallback-test").toFile()
+        val fixedTimestamp = 1_700_000_003_000L
+        val concurrency = 8
+        val storeScopes = List(concurrency) { CoroutineScope(UnconfinedTestDispatcher(testScheduler)) }
+        try {
+            val snapshots = storeScopes.mapIndexed { index, scope ->
+                MpvLogStore(scope = scope).let { store ->
+                    store.beginSession("FallbackConcurrent-$index")
+                    store.write(
+                        MpvLogLevels.INFO,
+                        "ffmpeg",
+                        "fallback-marker-$index rtsp://host/stream?auth=sampleA$index&ticket=sampleB$index",
+                        index.toLong(),
+                    )
+                    store.snapshot()
+                }
+            }
+
+            val readyLatch = CountDownLatch(concurrency)
+            val startLatch = CountDownLatch(1)
+            val writtenFiles = withContext(Dispatchers.IO) {
+                val tasks = snapshots.map { snapshot ->
+                    async(Dispatchers.IO) {
+                        readyLatch.countDown()
+                        startLatch.await()
+                        writeRedactedSnapshotFile(
+                            snapshot = snapshot,
+                            directory = tempDir,
+                            timestampMillis = fixedTimestamp,
+                            renameFile = { _, _ -> false },
+                        )
+                    }
+                }
+                readyLatch.await()
+                startLatch.countDown()
+                tasks.awaitAll()
+            }
+
+            assertEquals(concurrency, writtenFiles.map { it.name }.toSet().size)
+            val allContents = writtenFiles.map { file ->
+                assertTrue(file.isFile)
+                file.readText(StandardCharsets.UTF_8)
+            }
+            repeat(concurrency) { index ->
+                assertTrue(
+                    allContents.any { it.contains("fallback-marker-$index") },
+                    "Expected fallback-marker-$index to survive concurrent rename-fallback flush",
                 )
                 assertTrue(allContents.none { it.contains("sampleA$index") })
                 assertTrue(allContents.none { it.contains("sampleB$index") })
