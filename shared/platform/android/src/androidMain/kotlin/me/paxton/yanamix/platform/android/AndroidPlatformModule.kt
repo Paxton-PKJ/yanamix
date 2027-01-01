@@ -2,6 +2,7 @@ package me.paxton.yanamix.platform.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -59,8 +60,11 @@ fun androidPlatformModule(context: Context): Module {
             PlatformLogResources(
                 logsDirectory = File(get<AppFileSystem>().directories.logs.value),
                 delegate = AndroidAppLogger,
+                defaultMinLevel = resolveAndroidDefaultLogLevel(appContext),
+                settingsStore = get(),
             )
         } onClose { it?.close() }
+        single { get<PlatformLogResources>().levelController }
         single { get<PlatformLogResources>().storage } bind LogStorage::class
         single<AppLogger> { get<PlatformLogResources>().logger }
         single { NoopCrashReporter } bind CrashReporter::class
@@ -80,6 +84,13 @@ fun androidPlatformModule(context: Context): Module {
             )
         } bind PlatformServices::class
     }
+}
+
+internal fun resolveAndroidDefaultLogLevel(context: Context): LogLevel {
+    val applicationInfo = context.applicationInfo
+    val isDebuggable = applicationInfo != null &&
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    return if (isDebuggable) LogLevel.Verbose else LogLevel.Info
 }
 
 class AndroidTokenStore(context: Context) : TokenStore {
