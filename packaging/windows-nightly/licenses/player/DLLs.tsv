@@ -1,0 +1,38 @@
+dll	sha256	evidence	package_or_upstream_source	package_version_or_notice
+avcodec-62.dll	8da4ee41da3d0f851ec37b25f549c78db00fdb9db2b8ab72d02f336dc63c45ac	FFmpeg 8.0.1; PE 62.11.100.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt, dav1d.txt
+avdevice-62.dll	958caffad0d35a4019249d424e0f50fcb57e29494d62dfb2f08c46fe388da4f5	FFmpeg 8.0.1; PE 62.1.100.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt
+avfilter-11.dll	55664b200beeeb066796b7477ca5eaaf1a89f434f62d47b23f449a659370592d	FFmpeg 8.0.1; PE 11.4.100.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt
+avformat-62.dll	b0124ed46e8f4f331727ffdd596a9326e29ee2c906cb0cf482afbaf69f999971	FFmpeg 8.0.1; PE 62.3.101.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt
+avutil-60.dll	d0f5f5599eb444a1b871370b5b0b35f251349793fef10b6380493af811a3b6db	FFmpeg 8.0.1; PE 60.8.100.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt
+libass-9.dll	cb2b46133b3bd9630384148bd7229e987af9703208d4329fc2215f4170b8dc6b	MSYS2 byte match	libass	0.17.5-1
+libbrotlicommon.dll	c62c08223e450dfc2fff33c752cc228505ffd9d755201958ba800d5d30481a2c	MSYS2 byte match	brotli	1.2.0-1
+libbrotlidec.dll	e270b6e576594ee8ee6e33ccc54e34a54304616dd6225652e11e49d6f17ef896	MSYS2 byte match	brotli	1.2.0-1
+libbz2-1.dll	1790bf6473c9d48db14c1f0ee8124142327556d281299ea2a72ee361118ee01a	MSYS2 byte match	bzip2	1.0.8-4
+libcrypto-3-x64.dll	97308feea369b305e562c0098638a1b02a06f52ee9fcc4b8cf3da362ff563cf4	MSYS2 byte match	openssl	3.6.5-1
+libdovi.dll	75988509f0d2166e2060ed548913bd7b34556bc16b3f9a02469de1dd2347a7fb	MSYS2 byte match	libdovi	3.4.0-1
+libexpat-1.dll	228d7458da0d55a060a982ae809503f2ea9bdfc6f88b9fa756abb98ffe04afa8	MSYS2 byte match	expat	2.8.5-1
+libfontconfig-1.dll	be30a200fa4000d0a7a1d3911391969627440148f01d0028a319bcb9fa112202	MSYS2 byte match	fontconfig	2.18.3-1
+libfreetype-6.dll	a3271784f8366b3c6412e0c35474884fa12899c392bacb08bc8eac00f4be7e64	MSYS2 byte match	freetype	2.14.3-1
+libfribidi-0.dll	14bd0ed4c24d0068434bc23cd4f39e8dc0edcf56f2c9996b6fe39b39ffc54673	MSYS2 byte match	fribidi	1.0.17-1
+libgcc_s_seh-1.dll	68ca4574b331402879dec403ba4f14491c9b8fc4aa3f4a41432008714b9bc5df	MSYS2 byte match	libgcc	16.2.0-4
+libglib-2.0-0.dll	642d4da7a378374a84b1edc30100b9e9c7b798e53347853aadd1c86691a81468	MSYS2 byte match	glib2	2.90.0-1
+libgraphite2.dll	93953e4744bcfce9a7bc439b956544bc213095cb1349c3602a58370f32b25c18	MSYS2 byte match	graphite2	1.3.15-1
+libharfbuzz-0.dll	31e54ec1ca67207afb7191ef59a517d3a7eece511594b2d4aaab904e36522f18	MSYS2 byte match	harfbuzz	14.5.1-1
+libiconv-2.dll	94ec68fb8d342b6c91b6b48a8d95092819cdcd006a7166e0b68062f946afd08a	MSYS2 byte match	libiconv	1.19-1
+libintl-8.dll	0e5a178731e6be6d115442a6ade3df7f03265cd1fc4338f8b6f86a8001cbf582	MSYS2 byte match	gettext-runtime	1.0-1
+liblcms2-2.dll	03314471fadd04cdd63c108472ff85d058903d236a0356c14eda363f0e1ccb65	MSYS2 byte match	lcms2	2.19.1-1
+libmpv-2.dll	c332625096a5c68bc35f99f5059e2ed6ef24ba08edf2c3a88506b018ed9c28d0	mpv v0.41.0; PE 2.0.0.0; -Dgpl=false	https://github.com/mpv-player/mpv/tree/41f6a645068483470267271e1d09966ca3b9f413	../mpv-Copyright.txt, ../LGPL-2.1.txt
+libpcre2-8-0.dll	1f609cde2ce432efb7d2b0c7b84a14a6dbfc9622d1ac1a3cbadf51c5b0b4dada	MSYS2 byte match	pcre2	10.49-1
+libplacebo-360.dll	8eb2c3fe24a124d9dbf0383d60ac7dde6c0dd5607b2451cad0d924271e46d5b8	MSYS2 byte match	libplacebo	7.360.1-2
+libpng16-16.dll	7f425fd2b41d83869bb31bf761b4fb315f11040d55540661f96e582e1ec79a36	MSYS2 byte match	libpng	1.6.59-1
+libshaderc_shared.dll	31a24d149f9c3f716eda4277abf6fff8023e2fe1c0f8dfa3ce9f83231fbe4bbe	MSYS2 byte match	shaderc	2026.3-1
+libspirv-cross-c-shared.dll	bc4bdcf63b9bbf60777bc10340050ae6edfbb3be3faf3fa636af53ecf7d2bbc8	MSYS2 byte match	spirv-cross	1~1.4.363.0-1
+libssl-3-x64.dll	8b71cd694f8edfbddc76674111278db6bcdcde0dcd63b99238420193848e6dbf	MSYS2 byte match	openssl	3.6.5-1
+libstdc++-6.dll	b30dbd914d903992acb28b38455947153886656beafbd91c465c31aa258f9c45	MSYS2 byte match	libstdc++	16.2.0-4
+libunibreak-7.dll	f1f4bb5b5bb3dbf8d142df3012f13e4b5b0246565496d43718a6f33321e96283	MSYS2 byte match	libunibreak	7.0-1
+libwinpthread-1.dll	76cc52adfcdb8c800813b2ae8da42a908934eb1ee54ce8e9744fc8d703c76ee1	MSYS2 byte match	libwinpthread	14.0.0.r426.g4564ee4b5-1
+mediampv.dll	fbd804f4353f978cd9e14c10126b1ced230b73a208db10c639bba190c4089a58	MediaMP JNI wrapper, JAR 0.5.1; jni.cpp, render_d3d11.cpp	https://github.com/open-ani/mediamp/tree/aef79a3d1a736cf40ecad68250a2e2f8ed92918b/mediamp-mpv/src/cpp	../Apache-2.0.txt
+swresample-6.dll	be788ead70397c58077b181bd59c3c480ad244f5a2a91c391c14ecac492a3bb4	FFmpeg 8.0.1; PE 6.1.100.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt
+swscale-9.dll	018c332d6ed0adb0c8e5527ebef08d10fe7ff656fc09a8ed05ca3c25acc03fe1	FFmpeg 8.0.1; PE 9.1.100.0; LGPL 2.1+ string	https://github.com/FFmpeg/FFmpeg/tree/449453a9713aa1af31a12e148fb0caba80ed02d7	../FFmpeg-LICENSE.txt, ../LGPL-2.1.txt
+vulkan-1.dll	31862137c4179dcdbba782760f3e401f9fb526477947079d7f63987864f9b0eb	MSYS2 byte match	vulkan-loader	1~1.4.363.0-1
+zlib1.dll	11cd91171765cd65f1c3362e3df67e5f5a618a6b88c8cdec899b802eaf1c7b0d	MSYS2 byte match	zlib	1.3.2-2
