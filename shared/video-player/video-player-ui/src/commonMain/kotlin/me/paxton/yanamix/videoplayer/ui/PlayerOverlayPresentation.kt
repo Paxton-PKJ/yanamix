@@ -221,6 +221,7 @@ internal fun PlayerIconButton(
     label: String,
     contentColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
     TooltipBox(
@@ -236,7 +237,7 @@ internal fun PlayerIconButton(
             onClick = onClick,
             contentDescription = label,
             enabled = enabled,
-            modifier = Modifier.size(PlayerIconButtonSize),
+            modifier = modifier.size(PlayerIconButtonSize),
         ) {
             Icon(
                 imageVector = icon,
