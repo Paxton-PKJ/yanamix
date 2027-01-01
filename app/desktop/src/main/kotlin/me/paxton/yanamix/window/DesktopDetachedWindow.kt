@@ -1,10 +1,21 @@
 package me.paxton.yanamix.window
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -17,6 +28,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.appshell.DetachedWindowSpec
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
+import me.paxton.yanamix.ui.foundation.theme.spacingM
 import java.awt.Dimension
 
 private val DetachedWindowMinimumSize = Dimension(420, 320)
@@ -104,7 +119,31 @@ internal fun DesktopDetachedWindow(spec: DetachedWindowSpec) {
             window.requestFocus()
         }
 
-        spec.content()
+        DesktopDetachedWindowContent(spec = spec)
+    }
+}
+
+@Composable
+internal fun DesktopDetachedWindowContent(spec: DetachedWindowSpec) {
+    val windowSnackbarManager = remember { AppSnackbarManager() }
+    CompositionLocalProvider(LocalAppSnackbarManager provides windowSnackbarManager) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onKeyEvent { event ->
+                    event.type == KeyEventType.KeyDown &&
+                        event.key == Key.Escape &&
+                        windowSnackbarManager.tryDismissCurrent()
+                },
+        ) {
+            spec.content()
+            AppSnackbarHost(
+                manager = windowSnackbarManager,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = spacingM, vertical = spacingM),
+            )
+        }
     }
 }
 
