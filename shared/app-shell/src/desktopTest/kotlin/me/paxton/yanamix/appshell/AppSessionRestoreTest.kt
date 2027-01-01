@@ -608,4 +608,179 @@ class AppSessionRestoreTest {
                 currentUserCalls.last(),
             )
         }
+
+    @Test
+    fun coldStartActiveServerTakeoverBypassesSaturatedAggregationQueueAndSurvivesAggregationDisable() =
+        runDesktopComposeUiTest {
+            val limit = DEFAULT_AGGREGATED_SESSION_RESTORE_CONCURRENCY
+            val blockingServers = List(limit) { index ->
+                ServerProfile(
+                    id = ServerId("srv-block-$index"),
+                    name = "Blocking $index",
+                    baseUrl = "https://block$index.example.com",
+                    loggedIn = true,
+                    participatesInAggregation = true,
+                )
+            }
+            val serverA = ServerProfile(
+                id = ServerId("srv-active-queued"),
+                name = "Queued Active A",
+                baseUrl = "https://a.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val blockingGates = blockingServers.associate { it.id to CompletableDeferred<Unit>() }
+            val startedIds = Collections.synchronizedList(mutableListOf<ServerId>())
+            val completedCalls = Collections.synchronizedList(mutableListOf<CurrentUserCall>())
+            val cancelledCount = AtomicInteger(0)
+            val recordedLogs = Collections.synchronizedList(mutableListOf<RecordedLog>())
+            val logger = recordingLogger(recordedLogs)
+
+            val serverRepo = object : ServerRepository by FakeServerRepository() {
+                override suspend fun servers(): DomainResult<List<ServerProfile>> =
+                    DomainResult.Success(blockingServers + serverA)
+
+                override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+                    val pageScope = currentPageScope()
+                    startedIds += serverId
+                    blockingGates[serverId]?.let { gate ->
+                        try {
+                            gate.await()
+                        } catch (cancelled: CancellationException) {
+                            cancelledCount.incrementAndGet()
+                            throw cancelled
+                        }
+                    }
+                    completedCalls += CurrentUserCall(serverId, pageScope)
+                    return DomainResult.Success(null)
+                }
+            }
+            var activeServer by mutableStateOf<ServerProfile?>(null)
+            var aggregationEnabled by mutableStateOf(true)
+
+            setContent {
+                ObserveAppSessionRestore(
+                    serverRepo = serverRepo,
+                    activeServer = activeServer,
+                    aggregationEnabled = aggregationEnabled,
+                    logger = logger,
+                )
+            }
+
+            waitUntil(timeoutMillis = 5_000L) {
+                startedIds.size == limit
+            }
+            assertTrue(
+                serverA.id !in synchronized(startedIds) { startedIds.toSet() },
+                "serverA should still be queued behind saturated concurrency permits",
+            )
+
+            // Startup navigation sets activeServer = A while all 4 aggregation permits are still held.
+            activeServer = serverA
+
+            waitUntil(timeoutMillis = 5_000L) {
+                synchronized(completedCalls) { completedCalls.any { it.serverId == serverA.id } }
+            }
+            assertEquals(
+                listOf(CurrentUserCall(serverA.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE)),
+                synchronized(completedCalls) { completedCalls.toList() },
+                "active path must restore queued serverA immediately without waiting for blocked permits",
+            )
+
+            // Disabling aggregation cancels the blocked/queued tasks without losing serverA's restore.
+            aggregationEnabled = false
+            waitUntil(timeoutMillis = 5_000L) {
+                cancelledCount.get() == limit
+            }
+            waitForIdle()
+
+            assertEquals(
+                1,
+                synchronized(completedCalls) { completedCalls.count { it.serverId == serverA.id } },
+                "serverA should remain restored once after aggregation is disabled",
+            )
+            assertEquals(
+                listOf(CurrentUserCall(serverA.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE)),
+                synchronized(completedCalls) { completedCalls.toList() },
+            )
+            assertTrue(recordedLogs.isEmpty(), "cancelling blocked aggregation tasks must not log restore failures")
+        }
+
+    @Test
+    fun coldStartActiveServerTakeoverPreventsDuplicateRestoreWhenQueuedAggregationTaskGetsPermit() =
+        runDesktopComposeUiTest {
+            val limit = DEFAULT_AGGREGATED_SESSION_RESTORE_CONCURRENCY
+            val blockingServers = List(limit) { index ->
+                ServerProfile(
+                    id = ServerId("srv-block-$index"),
+                    name = "Blocking $index",
+                    baseUrl = "https://block$index.example.com",
+                    loggedIn = true,
+                    participatesInAggregation = true,
+                )
+            }
+            val serverA = ServerProfile(
+                id = ServerId("srv-active-queued"),
+                name = "Queued Active A",
+                baseUrl = "https://a.example.com",
+                loggedIn = true,
+                participatesInAggregation = true,
+            )
+            val blockingGates = blockingServers.associate { it.id to CompletableDeferred<Unit>() }
+            val startedIds = Collections.synchronizedList(mutableListOf<ServerId>())
+            val completedCalls = Collections.synchronizedList(mutableListOf<CurrentUserCall>())
+
+            val serverRepo = object : ServerRepository by FakeServerRepository() {
+                override suspend fun servers(): DomainResult<List<ServerProfile>> =
+                    DomainResult.Success(blockingServers + serverA)
+
+                override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+                    val pageScope = currentPageScope()
+                    startedIds += serverId
+                    blockingGates[serverId]?.await()
+                    completedCalls += CurrentUserCall(serverId, pageScope)
+                    return DomainResult.Success(null)
+                }
+            }
+            var activeServer by mutableStateOf<ServerProfile?>(null)
+
+            setContent {
+                ObserveAppSessionRestore(
+                    serverRepo = serverRepo,
+                    activeServer = activeServer,
+                    aggregationEnabled = true,
+                )
+            }
+
+            waitUntil(timeoutMillis = 5_000L) {
+                startedIds.size == limit
+            }
+            assertTrue(
+                serverA.id !in synchronized(startedIds) { startedIds.toSet() },
+                "serverA should still be queued behind saturated concurrency permits",
+            )
+
+            // Active path takes over serverA immediately without releasing the 4 blocked permits.
+            activeServer = serverA
+            waitUntil(timeoutMillis = 5_000L) {
+                synchronized(completedCalls) { completedCalls.any { it.serverId == serverA.id } }
+            }
+
+            // Now release the 4 blocked permits so the queued aggregation task for serverA acquires a permit.
+            blockingGates.values.forEach { it.complete(Unit) }
+            waitForIdle()
+
+            assertEquals(
+                1,
+                synchronized(completedCalls) { completedCalls.count { it.serverId == serverA.id } },
+                "queued aggregation task must skip serverA after active path already took over",
+            )
+            assertEquals(limit + 1, completedCalls.size)
+            assertEquals(
+                (blockingServers + serverA).map {
+                    CurrentUserCall(it.id, LogEntry.PAGE_SCOPE_SESSION_RESTORE)
+                }.toSet(),
+                synchronized(completedCalls) { completedCalls.toSet() },
+            )
+        }
 }

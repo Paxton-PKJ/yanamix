@@ -36,13 +36,17 @@ private const val SessionRestoreLogTag = "AppSessionRestore"
 /**
  * 协调冷启动期间活动服务器与聚合列表两条会话恢复路径，防止实际启动顺序下
  * （`activeServer` 初始为 `null`、`servers()` 先返回、随后 `rememberAppStartupNavigation`
- * 再把 `activeServer` 设为同一台服务器 A）对 A 重复触发 `currentUser(A)`，
- * 同时保留后续切服、重新登录以及无活动服务器时的正常恢复。
+ * 再把 `activeServer` 设为同一台服务器 A）对 A 重复触发 `currentUser(A)`，同时区分
+ * 「已排队等待并发许可」与「实际已开始恢复」：若 A 尚在并发队列中等待，活动路径可直接
+ * 接管并立即恢复 A，聚合任务取得许可后再核对是否已被活动路径接管，避免重复调用或
+ * 关闭聚合后丢失活动服务器恢复；并保留后续切服、重新登录以及无活动服务器时的正常恢复。
  */
 private class SessionRestoreCoordinator {
     private val mutex = Mutex()
     private var initialActiveServerHandled = false
-    private val startupAggregatedServerIds = mutableSetOf<ServerId>()
+    private var aggregationBatchActive = false
+    private val startedStartupAggregatedServerIds = mutableSetOf<ServerId>()
+    private val activeClaimedInCurrentBatch = mutableSetOf<ServerId>()
 
     suspend fun claimActiveServerRestore(server: ServerProfile?): Boolean = mutex.withLock {
         if (server == null) {
@@ -51,16 +55,22 @@ private class SessionRestoreCoordinator {
         val isInitialActiveServer = !initialActiveServerHandled
         initialActiveServerHandled = true
         if (!server.loggedIn) {
-            startupAggregatedServerIds.clear()
+            startedStartupAggregatedServerIds.clear()
             return@withLock false
         }
-        val alreadyRestoredInStartupAggregation =
-            isInitialActiveServer && server.id in startupAggregatedServerIds
-        startupAggregatedServerIds.clear()
-        !alreadyRestoredInStartupAggregation
+        val alreadyStartedInStartupAggregation =
+            isInitialActiveServer && server.id in startedStartupAggregatedServerIds
+        startedStartupAggregatedServerIds.clear()
+        if (alreadyStartedInStartupAggregation) {
+            return@withLock false
+        }
+        if (aggregationBatchActive) {
+            activeClaimedInCurrentBatch.add(server.id)
+        }
+        true
     }
 
-    suspend fun filterAndClaimAggregatedRestore(
+    suspend fun prepareAggregatedRestoreBatch(
         servers: List<ServerProfile>,
         currentActiveServer: ServerProfile?,
     ): List<ServerProfile> = mutex.withLock {
@@ -70,15 +80,37 @@ private class SessionRestoreCoordinator {
                 it.loggedIn &&
                 it.id != excludedActiveServerId
         }
-        if (!initialActiveServerHandled && currentActiveServer == null) {
-            startupAggregatedServerIds.clear()
-            startupAggregatedServerIds.addAll(serversToRestore.map { it.id })
-        }
+        activeClaimedInCurrentBatch.clear()
+        startedStartupAggregatedServerIds.clear()
+        aggregationBatchActive = serversToRestore.isNotEmpty()
         serversToRestore
     }
 
+    suspend fun claimAggregatedServerRestore(
+        serverId: ServerId,
+        currentActiveServer: ServerProfile?,
+    ): Boolean = mutex.withLock {
+        if (serverId in activeClaimedInCurrentBatch) {
+            return@withLock false
+        }
+        if (currentActiveServer?.takeIf { it.loggedIn }?.id == serverId) {
+            return@withLock false
+        }
+        if (!initialActiveServerHandled && currentActiveServer == null) {
+            startedStartupAggregatedServerIds.add(serverId)
+        }
+        true
+    }
+
+    suspend fun onAggregationBatchFinished() = mutex.withLock {
+        aggregationBatchActive = false
+        activeClaimedInCurrentBatch.clear()
+    }
+
     suspend fun onAggregationDisabled() = mutex.withLock {
-        startupAggregatedServerIds.clear()
+        aggregationBatchActive = false
+        activeClaimedInCurrentBatch.clear()
+        startedStartupAggregatedServerIds.clear()
     }
 }
 
@@ -124,7 +156,7 @@ internal fun ObserveAppSessionRestore(
             }
             when (val result = serverRepo.servers()) {
                 is DomainResult.Success -> {
-                    val serversToRestore = coordinator.filterAndClaimAggregatedRestore(
+                    val serversToRestore = coordinator.prepareAggregatedRestoreBatch(
                         servers = result.value,
                         currentActiveServer = currentActiveServer,
                     )
@@ -134,6 +166,13 @@ internal fun ObserveAppSessionRestore(
                             serversToRestore.forEach { server ->
                                 launch {
                                     semaphore.withPermit {
+                                        if (!coordinator.claimAggregatedServerRestore(
+                                                serverId = server.id,
+                                                currentActiveServer = currentActiveServer,
+                                            )
+                                        ) {
+                                            return@withPermit
+                                        }
                                         try {
                                             serverRepo.currentUser(server.id)
                                         } catch (cancelled: CancellationException) {
@@ -157,6 +196,7 @@ internal fun ObserveAppSessionRestore(
                                 }
                             }
                         }
+                        coordinator.onAggregationBatchFinished()
                     }
                 }
                 is DomainResult.Failure -> Unit
