@@ -847,6 +847,7 @@
     <string name="server_order_save_failed">伺服器順序儲存失敗：%1$s</string>
     <string name="server_sidebar_pin_save_failed">側邊欄釘選設定儲存失敗：%1$s</string>
     <string name="server_signed_out_message">已登出</string>
+    <string name="server_tag_editor_duplicate_tag">標籤「%1$s」已存在</string>
     <string name="server_tag_editor_input_placeholder">新標籤</string>
     <string name="server_tag_editor_remove_tag">刪除標籤 %1$s</string>
     <string name="server_tag_editor_title">編輯標籤 · %1$s</string>

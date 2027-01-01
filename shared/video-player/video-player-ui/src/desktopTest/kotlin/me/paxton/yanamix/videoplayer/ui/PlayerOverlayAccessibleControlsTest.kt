@@ -419,11 +419,19 @@ class PlayerOverlayAccessibleControlsTest {
         var volume by mutableFloatStateOf(0.5f)
         val volumeChanges = mutableListOf<Float>()
         val unhandledDirectionalKeys = mutableListOf<Key>()
+        val timelineObservedKeyDowns = mutableListOf<Key>()
 
         runComposeUiTest {
             setContent {
                 val focusManager = LocalFocusManager.current
-                CompositionLocalProvider(LocalInputProfile provides InputProfile.Remote) {
+                CompositionLocalProvider(
+                    LocalInputProfile provides InputProfile.Remote,
+                    LocalTimelineKeyEventObserver provides { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            timelineObservedKeyDowns += event.key
+                        }
+                    },
+                ) {
                     // Simulate Android TV host D-pad focus traversal for directional keys not consumed
                     // by PlayerOverlayContent or its focused child controls.
                     Box(
@@ -498,20 +506,31 @@ class PlayerOverlayAccessibleControlsTest {
             onNode(timelineSlider).assertIsFocused()
             assertEquals(0.5f, volume)
             assertEquals(emptyList(), volumeChanges)
+            assertEquals(emptyList(), timelineObservedKeyDowns)
 
-            // Directional Left/Right while timeline is focused must pass past the root to the timeline Slider
-            // (consumed by Slider itself rather than intercepted by root's 10s shortcut).
-            val unhandledBeforeTimelineKey = unhandledDirectionalKeys.size
+            // Directional Left/Right while timeline is focused must pass past the root to the timeline child
+            // rather than being intercepted by root's onPreviewKeyEvent (regardless of whether the timeline
+            // itself seeks by 10s as in #121 or steps via Slider).
+            val unhandledBeforeTimelineKeys = unhandledDirectionalKeys.size
             onNode(timelineSlider).performKeyInput { pressKey(Key.DirectionRight) }
             waitForIdle()
-            assertEquals(unhandledBeforeTimelineKey, unhandledDirectionalKeys.size)
-            assertEquals(false, seeks.contains(40.seconds))
+            onNode(timelineSlider).performKeyInput { pressKey(Key.DirectionLeft) }
+            waitForIdle()
+            assertEquals(
+                listOf(Key.DirectionRight, Key.DirectionLeft),
+                timelineObservedKeyDowns,
+            )
+            assertEquals(unhandledBeforeTimelineKeys, unhandledDirectionalKeys.size)
 
             onNode(timelineSlider).performKeyInput { pressKey(Key.DirectionDown) }
             waitForIdle()
             onNode(timelineSlider).assertIsNotFocused()
             assertEquals(0.5f, volume)
             assertEquals(emptyList(), volumeChanges)
+            assertEquals(
+                listOf(Key.DirectionRight, Key.DirectionLeft, Key.DirectionDown),
+                timelineObservedKeyDowns,
+            )
             assertEquals(
                 listOf(
                     Key.DirectionLeft,

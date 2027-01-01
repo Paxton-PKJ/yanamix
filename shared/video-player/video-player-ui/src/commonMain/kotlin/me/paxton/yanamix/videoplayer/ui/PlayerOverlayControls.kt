@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,10 +27,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -53,6 +57,9 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 internal val PlayerSeekStep: Duration = 10.seconds
+
+// 仅用于测试观测按键是否绕过根层 onPreviewKeyEvent 真正到达时间轴子控件，生产环境默认为 null（零开销）。
+internal val LocalTimelineKeyEventObserver = staticCompositionLocalOf<((KeyEvent) -> Unit)?> { null }
 
 internal fun clampedSeekTarget(position: PlayerPosition, delta: Duration): Duration? {
     val duration = position.duration ?: return null
@@ -131,14 +138,33 @@ internal fun PlayerOverlayControls(
                 modifier = Modifier.padding(start = spacingS, bottom = spacingS),
             )
         }
-        TimelineControl(
-            positionProvider = positionProvider,
-            cachedRanges = cachedRanges,
-            onSeek = onSeek,
-            contentColor = contentColor,
-            seekPreviewImageUrl = seekPreviewImageUrl,
-            showSeekPreviewThumbnails = showSeekPreviewThumbnails,
-        )
+        val timelineKeyObserver = LocalTimelineKeyEventObserver.current
+        if (timelineKeyObserver != null) {
+            Box(
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    timelineKeyObserver(event)
+                    false
+                },
+            ) {
+                TimelineControl(
+                    positionProvider = positionProvider,
+                    cachedRanges = cachedRanges,
+                    onSeek = onSeek,
+                    contentColor = contentColor,
+                    seekPreviewImageUrl = seekPreviewImageUrl,
+                    showSeekPreviewThumbnails = showSeekPreviewThumbnails,
+                )
+            }
+        } else {
+            TimelineControl(
+                positionProvider = positionProvider,
+                cachedRanges = cachedRanges,
+                onSeek = onSeek,
+                contentColor = contentColor,
+                seekPreviewImageUrl = seekPreviewImageUrl,
+                showSeekPreviewThumbnails = showSeekPreviewThumbnails,
+            )
+        }
         if (commandError != null) {
             Spacer(modifier = Modifier.height(spacingS))
             Text(
