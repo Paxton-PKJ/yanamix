@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.component.SeverityBadge
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
+import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.theme.semanticColors
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogEntry
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevel
@@ -82,6 +83,7 @@ fun MpvLogViewerScreen(
     onMinLevelSelected: (MpvLogLevel?) -> Unit,
     onToggleModule: (String) -> Unit,
     onClearModuleSelection: () -> Unit,
+    onRetry: (() -> Unit)? = null,
 ) {
     // 搜索框文本同步保存在 UI 层：筛选结果要经后台建树才回到 state，若输入框直接显示 state.filter.query，
     // 两次按键之间旧值会把输入框打回去，快速输入时丢字。放在 when 之外，使 Loading/Error 往返也不丢输入。
@@ -105,27 +107,10 @@ fun MpvLogViewerScreen(
                 CircularProgressIndicator()
             }
 
-            is MpvLogViewerUiState.Error -> Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Error,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                    Text(
-                        text = state.message,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
+            is MpvLogViewerUiState.Error -> ErrorState(
+                message = state.message,
+                onRetry = onRetry,
+            )
 
             is MpvLogViewerUiState.Content -> {
                 MpvLogFilterBar(

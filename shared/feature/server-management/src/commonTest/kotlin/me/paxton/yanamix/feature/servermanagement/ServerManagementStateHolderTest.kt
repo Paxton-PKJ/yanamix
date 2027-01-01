@@ -706,6 +706,46 @@ class ServerManagementStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun retryCategoryManagerRecoversFromErrorToReadyWithoutClosingDialog() = runTest {
+        val target = server("s1", "第一台")
+        val libraries = listOf(
+            librarySummary("lib-a", "电影"),
+            librarySummary("lib-b", "剧集"),
+        )
+        val mediaRepo = FakeMediaRepository(
+            librariesByServer = mapOf(target.id to libraries),
+            librariesError = DomainError.NetworkFailure("timeout"),
+        )
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(listOf(target)),
+            mediaRepo = mediaRepo,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+        advanceUntilIdle()
+
+        holder.openCategoryManager(target)
+        advanceUntilIdle()
+        val failedManager = assertIs<ServerManagementUiState.Content>(holder.state.value).categoryManager
+        assertIs<ServerCategoryManagerPhase.Error>(failedManager?.phase)
+
+        mediaRepo.librariesError = null
+        holder.retryCategoryManager()
+        advanceUntilIdle()
+
+        val recoveredManager = assertIs<ServerManagementUiState.Content>(holder.state.value).categoryManager
+        assertEquals(target.id, recoveredManager?.serverId)
+        val ready = assertIs<ServerCategoryManagerPhase.Ready>(recoveredManager?.phase)
+        assertEquals(listOf("电影", "剧集"), ready.categories.map { it.library.name })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun setCategoryVisibleUpdatesUiImmediatelyAndPersists() = runTest {
         val target = server("s1", "第一台")
         val libraries = listOf(
@@ -1897,7 +1937,7 @@ class ServerManagementStateHolderTest {
     /** 仅实现分类管理链路需要的 [MediaRepository.libraries]，其余操作不参与本测试。 */
     private class FakeMediaRepository(
         private val librariesByServer: Map<ServerId, List<LibrarySummary>> = emptyMap(),
-        private val librariesError: DomainError? = null,
+        var librariesError: DomainError? = null,
         initialCountsByServer: Map<ServerId, DomainResult<MediaCollectionCounts>> = emptyMap(),
         initialLastPlayedByServer: Map<ServerId, DomainResult<kotlin.time.Instant?>> = emptyMap(),
         private val onLastPlayedDate: (suspend (ServerId) -> DomainResult<kotlin.time.Instant?>)? = null,

@@ -51,6 +51,12 @@ data class LogEntry(
      * 序号只由日志存储在条目进入内存视图时分配，不写入磁盘格式，也不要求跨进程持久化。
      */
     val sequence: Long = 0L,
+    /**
+     * Bounded formatted stack trace captured by [StorageBackedLogger] for [LogLevel.Warning] and
+     * [LogLevel.Error] entries when a [Throwable] cause is supplied. Null for lower levels,
+     * entries without a cause, and legacy persisted log lines that predate key `s`.
+     */
+    val stackTrace: String? = null,
 ) {
     companion object {
         /**

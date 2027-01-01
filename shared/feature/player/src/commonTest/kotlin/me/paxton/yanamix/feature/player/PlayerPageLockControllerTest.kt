@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerResult
@@ -65,7 +66,11 @@ class PlayerPageLockControllerTest {
         advanceUntilIdle()
 
         assertFalse(lock.isLocked, "抑制失败不得把用户锁进仍显示统计的页面")
-        assertNotNull(controller.notice.value, "抑制失败必须给出局部提示")
+        assertEquals(
+            PlayerFeedbackNotice(lockSuppressFailedText(), AppSnackbarSeverity.Error),
+            controller.notice.value,
+            "抑制失败必须给出 Error 语义的局部提示",
+        )
         assertFalse(controller.transitioning.value)
     }
 
@@ -181,7 +186,11 @@ class PlayerPageLockControllerTest {
         advanceUntilIdle()
 
         assertFalse(lock.isLocked, "恢复 native 统计失败不得把用户困在锁定态")
-        assertNotNull(controller.notice.value)
+        assertEquals(
+            PlayerFeedbackNotice(unlockRestoreFailedText(), AppSnackbarSeverity.Warning),
+            controller.notice.value,
+            "恢复统计失败必须给出 Warning 语义的局部提示",
+        )
     }
 
     @Test

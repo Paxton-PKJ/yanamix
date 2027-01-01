@@ -33,6 +33,7 @@ internal object LogEntryLineCodec {
     private const val TAG = "g"
     private const val MESSAGE = "m"
     private const val THROWABLE = "e"
+    private const val STACK_TRACE = "s"
     private const val DOMAIN = "d"
     private const val OPERATION = "o"
     private const val TRACE_ID = "r"
@@ -43,12 +44,13 @@ internal object LogEntryLineCodec {
     private const val EXTRA_KEY_PREFIX = "x."
 
     fun encode(entry: LogEntry): String {
-        val parts = ArrayList<String>(10)
+        val parts = ArrayList<String>(11)
         parts += field(TIMESTAMP, entry.timestamp.toString())
         parts += field(LEVEL, entry.level.name)
         parts += field(TAG, entry.tag)
         parts += field(MESSAGE, entry.message)
         entry.throwableMessage?.let { parts += field(THROWABLE, it) }
+        entry.stackTrace?.let { parts += field(STACK_TRACE, it) }
         entry.context?.domain?.let { parts += field(DOMAIN, it.name) }
         entry.context?.operation?.let { parts += field(OPERATION, it) }
         entry.traceId?.let { parts += field(TRACE_ID, it) }
@@ -103,6 +105,7 @@ internal object LogEntryLineCodec {
             traceId = values[TRACE_ID],
             requestId = values[REQUEST_ID],
             pageScope = values[PAGE_SCOPE],
+            stackTrace = values[STACK_TRACE],
         )
     }
 

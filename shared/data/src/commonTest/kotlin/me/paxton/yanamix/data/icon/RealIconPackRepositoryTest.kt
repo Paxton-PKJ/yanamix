@@ -256,6 +256,158 @@ class RealIconPackRepositoryTest {
     }
 
     @Test
+    fun verifyPackLifecycleReadFailurePropagatesAsLocalStorageFailureAndLogs() = runTest {
+        val logger = RecordingLogger()
+        val settings = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl) },
+            imageBytes = mapOf(firstIconUrl to byteArrayOf(1)),
+        )
+        try {
+            val repository = repository(settings, fileSystem, client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            var moveFailed = false
+            fileSystem.onBeforeMoveAtomically = { _, _ ->
+                moveFailed = true
+                error("injected promotion move failure")
+            }
+            settings.onBeforeReadString = {
+                if (moveFailed) {
+                    error("injected lifecycle verify read failure")
+                }
+            }
+
+            val failure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            assertIs<DomainError.ExternalFailure>(failure.error)
+            assertTrue(
+                logger.entries.any {
+                    it.level == LogLevel.Warning &&
+                        it.message.contains("verify_pack_lifecycle_read; status=failed; exception_type=IllegalStateException")
+                },
+            )
+            logger.assertPrivate("injected lifecycle verify read failure", "/cache")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun verifyPackLifecycleReadCancellationPropagatesWithoutFailureLog() = runTest {
+        val logger = RecordingLogger()
+        val settings = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl) },
+            imageBytes = mapOf(firstIconUrl to byteArrayOf(1)),
+        )
+        try {
+            val repository = repository(settings, fileSystem, client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            var moveFailed = false
+            fileSystem.onBeforeMoveAtomically = { _, _ ->
+                moveFailed = true
+                error("injected promotion move failure")
+            }
+            settings.onBeforeReadString = {
+                if (moveFailed) {
+                    throw CancellationException("cancelled during lifecycle verify read")
+                }
+            }
+
+            assertFailsWith<CancellationException> {
+                repository.cacheIcons(pack.id, listOf(firstIconUrl))
+            }
+            assertFalse(
+                logger.entries.any { it.message.contains("verify_pack_lifecycle_read; status=failed") },
+            )
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun persistRecordsLifecycleBumpReadFailureLogsWarningBeforeConservativeBump() = runTest {
+        val logger = RecordingLogger()
+        val settings = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl) },
+            imageBytes = mapOf(firstIconUrl to byteArrayOf(1)),
+        )
+        try {
+            val repository = repository(settings, fileSystem, client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            var failVerifyRead = false
+            settings.failNextStringWrite = true
+            var readsAfterSetup = 0
+            settings.onBeforeReadString = {
+                readsAfterSetup += 1
+                if (failVerifyRead) {
+                    error("injected persist verify read failure")
+                }
+                if (readsAfterSetup == 1) {
+                    // The next read after deletePack's initial readRecords() is the post-write failure verification read.
+                    failVerifyRead = true
+                }
+            }
+
+            val failure = assertIs<DomainResult.Failure>(repository.delete(pack.id, clearServerIcons = false))
+            assertIs<DomainError.ExternalFailure>(failure.error)
+            assertTrue(
+                logger.entries.any {
+                    it.level == LogLevel.Warning &&
+                        it.message.contains("persist_records_verify_read; status=failed; exception_type=IllegalStateException")
+                },
+            )
+            logger.assertPrivate("injected persist verify read failure", "/cache")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun retireUnreferencedPromotedPathsReadFailureLogsAndReturnsLocalStorageFailure() = runTest {
+        val logger = RecordingLogger()
+        val settings = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl) },
+            imageBytes = mapOf(firstIconUrl to byteArrayOf(1)),
+        )
+        try {
+            val repository = repository(settings, fileSystem, client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            var promotedFilePath: String? = null
+            fileSystem.onBeforeMoveAtomically = { _, target ->
+                promotedFilePath = target
+                // Cause commitCachedIconsLocked's metadata read to fail, triggering rollback -> retireUnreferencedPromotedPathsLocked.
+                settings.onBeforeReadString = {
+                    error("injected rollback retire read failure")
+                }
+            }
+
+            val failure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            assertIs<DomainError.ExternalFailure>(failure.error)
+            assertTrue(
+                logger.entries.any {
+                    it.level == LogLevel.Warning &&
+                        it.message.contains("retire_unreferenced_promoted_paths_read; status=failed; exception_type=IllegalStateException")
+                },
+            )
+            val finalPath = assertNotNull(promotedFilePath)
+            assertTrue(finalPath in fileSystem.filePaths(), "Expected promoted file to be preserved conservatively when retire read fails")
+            logger.assertPrivate("injected rollback retire read failure", "/cache")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun pickFailureLogsResultWithoutServerIdentityOrCachedPath() = runTest {
         val logger = RecordingLogger()
         val client = iconPackHttpClient(packJson = { packJson("private-icon" to firstIconUrl) }, imageBytes = emptyMap())

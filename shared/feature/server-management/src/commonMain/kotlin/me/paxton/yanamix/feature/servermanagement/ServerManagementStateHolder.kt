@@ -62,6 +62,7 @@ class ServerManagementStateHolder(
     // 仅在弹窗打开期间有效；关闭或切换服务器时重置。与 LibraryStateHolder 同思路：
     // 改动即时反映到弹窗 UI，随后异步持久化。
     private var categoryManagerServerId: ServerId? = null
+    private var categoryManagerGeneration: Long = 0L
     private var cachedCategoryLibraries: List<LibrarySummary> = emptyList()
     private var cachedCategoryPreference: LibraryCategoryPreference = LibraryCategoryPreference.Empty
     private val usernameVisibilityWriteMutex = Mutex()
@@ -231,7 +232,10 @@ class ServerManagementStateHolder(
                 is DomainResult.Success -> {
                     invalidateCardRefresh(server.id)
                     deleteCardDetailsCacheSafely(server.id)
-                    load(message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message))
+                    load(
+                        message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message),
+                        messageSeverity = ServerManagementMessageSeverity.Success,
+                    )
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {
@@ -239,9 +243,11 @@ class ServerManagementStateHolder(
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
                         message = logoutFailedMessage(result.error),
+                        messageSeverity = ServerManagementMessageSeverity.Error,
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
                         message = logoutFailedMessage(result.error),
+                        messageSeverity = ServerManagementMessageSeverity.Error,
                     )
                 }
             }
@@ -514,28 +520,41 @@ class ServerManagementStateHolder(
      * 暴露真实错误信息。
      */
     fun openCategoryManager(server: ServerProfile) {
+        loadCategoryManager(serverId = server.id, serverName = server.name)
+    }
+
+    /** 重试当前「管理分类」弹窗的分类拉取（保持弹窗打开）。 */
+    fun retryCategoryManager() {
+        val manager = currentContent()?.categoryManager ?: return
+        loadCategoryManager(serverId = manager.serverId, serverName = manager.serverName)
+    }
+
+    private fun loadCategoryManager(serverId: ServerId, serverName: String) {
         val content = currentContent() ?: return
-        categoryManagerServerId = server.id
+        val generation = ++categoryManagerGeneration
+        categoryManagerServerId = serverId
         cachedCategoryLibraries = emptyList()
         cachedCategoryPreference = LibraryCategoryPreference.Empty
         _state.value = content.copy(
             categoryManager = ServerCategoryManagerUiState(
-                serverId = server.id,
-                serverName = server.name,
+                serverId = serverId,
+                serverName = serverName,
                 phase = ServerCategoryManagerPhase.Loading,
             ),
         )
         scope.launch {
-            val librariesResult = mediaRepo.libraries(LibraryQuery(server.id))
+            val librariesResult = mediaRepo.libraries(LibraryQuery(serverId))
+            if (categoryManagerServerId != serverId || generation != categoryManagerGeneration) return@launch
             val libraries = when (librariesResult) {
                 is DomainResult.Success -> librariesResult.value
                 is DomainResult.Failure -> {
-                    updateCategoryPhase(server.id, ServerCategoryManagerPhase.Error(librariesResult.error.toDisplayMessage()))
+                    updateCategoryPhase(serverId, ServerCategoryManagerPhase.Error(librariesResult.error.toDisplayMessage()))
                     return@launch
                 }
             }
             // 读取偏好失败不阻断分类管理：退回空偏好，reconcile 时全部默认可见。
-            val prefResult = categoryPreferenceRepo.get(server.id)
+            val prefResult = categoryPreferenceRepo.get(serverId)
+            if (categoryManagerServerId != serverId || generation != categoryManagerGeneration) return@launch
             val preference = when (prefResult) {
                 is DomainResult.Success -> prefResult.value
                 is DomainResult.Failure -> LibraryCategoryPreference.Empty
@@ -546,18 +565,19 @@ class ServerManagementStateHolder(
             // 对齐后若与存储不一致（剔除失效分类 / 落地新分类默认可见），回写清理后的偏好。
             // 只有读取成功才回写：读失败时的空偏好不是存储真值，写回会覆盖用户的隐藏与排序。
             if (prefResult is DomainResult.Success && reconciled.changed) {
-                categoryPreferenceRepo.set(server.id, reconciled.preference)
+                categoryPreferenceRepo.set(serverId, reconciled.preference)
             }
-            // 弹窗打开期间用户可能已关闭或切换到别的服务器；仅当仍在管理同一服务器时落地。
-            if (categoryManagerServerId != server.id) return@launch
+            // 弹窗打开期间用户可能已关闭或切换到别的服务器；仅当仍在管理同一服务器且代次最新时落地。
+            if (categoryManagerServerId != serverId || generation != categoryManagerGeneration) return@launch
             cachedCategoryLibraries = reconciled.orderedLibraries
             cachedCategoryPreference = reconciled.preference
-            updateCategoryPhase(server.id, ServerCategoryManagerPhase.Ready(buildServerCategories()))
+            updateCategoryPhase(serverId, ServerCategoryManagerPhase.Ready(buildServerCategories()))
         }
     }
 
     /** 关闭「管理分类」弹窗并重置缓存。 */
     fun closeCategoryManager() {
+        ++categoryManagerGeneration
         categoryManagerServerId = null
         cachedCategoryLibraries = emptyList()
         cachedCategoryPreference = LibraryCategoryPreference.Empty
@@ -753,7 +773,10 @@ class ServerManagementStateHolder(
         _state.value = content.copy(categoryManager = manager.copy(phase = phase))
     }
 
-    private suspend fun load(message: String? = null) {
+    private suspend fun load(
+        message: String? = null,
+        messageSeverity: ServerManagementMessageSeverity = ServerManagementMessageSeverity.Error,
+    ) {
         val previous = currentContent()
         val iconPresentation = previous?.iconPresentation ?: readIconPresentationSafely()
         val displayMode = previous?.displayMode ?: readDisplayModeSafely()
@@ -787,10 +810,17 @@ class ServerManagementStateHolder(
                 }
                 val visibilityFailureMessage = (usernameVisibility as? ServerUsernameVisibilityState.Failure)?.message
                     ?: (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Failure)?.message
+                val resolvedMessage = message ?: visibilityFailureMessage
+                val resolvedSeverity = if (message != null) {
+                    messageSeverity
+                } else {
+                    ServerManagementMessageSeverity.Error
+                }
                 _state.value = latest?.copy(
                     servers = loadedServers,
                     operation = ServerManagementOperation.Idle,
-                    message = message ?: visibilityFailureMessage,
+                    message = resolvedMessage,
+                    messageSeverity = resolvedSeverity,
                     displayMode = displayMode,
                     iconPresentation = iconPresentation,
                     cardDetails = cardDetails,
@@ -798,7 +828,8 @@ class ServerManagementStateHolder(
                     lastPlayedVisibility = lastPlayedVisibility,
                 ) ?: ServerManagementUiState.Content(
                     servers = loadedServers,
-                    message = message ?: visibilityFailureMessage,
+                    message = resolvedMessage,
+                    messageSeverity = resolvedSeverity,
                     displayMode = displayMode,
                     iconPresentation = iconPresentation,
                     cardDetails = cardDetails,
@@ -816,6 +847,7 @@ class ServerManagementStateHolder(
                 _state.value = latest?.copy(
                     operation = ServerManagementOperation.Idle,
                     message = result.error.toDisplayMessage(),
+                    messageSeverity = ServerManagementMessageSeverity.Error,
                     usernameVisibility = usernameVisibility,
                     lastPlayedVisibility = lastPlayedVisibility,
                 ) ?: ServerManagementUiState.Error(result.error.toDisplayMessage())
