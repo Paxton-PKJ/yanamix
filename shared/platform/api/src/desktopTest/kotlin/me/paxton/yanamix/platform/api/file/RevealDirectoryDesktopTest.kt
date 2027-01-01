@@ -22,6 +22,7 @@ class RevealDirectoryDesktopTest {
 
     @Test
     fun linuxWithExecutableXdgOpenOnPathCanRevealWithoutDesktopOpen() {
+        val emptyDir = Files.createTempDirectory("reveal-dir-empty-prefix").toFile()
         val tempDir = Files.createTempDirectory("reveal-dir-xdg-test").toFile()
         try {
             val xdgOpen = File(tempDir, "xdg-open").apply {
@@ -30,12 +31,19 @@ class RevealDirectoryDesktopTest {
             }
             assertTrue(xdgOpen.canExecute())
 
+            val multiEntryPath = "${emptyDir.absolutePath}${File.pathSeparator}${tempDir.absolutePath}"
             assertTrue(
                 resolveCanRevealDirectory(
                     desktopOpenSupported = false,
                     osName = "Linux",
                     pathEnv = tempDir.absolutePath,
-                    pathSeparator = ":",
+                ),
+            )
+            assertTrue(
+                resolveCanRevealDirectory(
+                    desktopOpenSupported = false,
+                    osName = "Linux",
+                    pathEnv = multiEntryPath,
                 ),
             )
             // Non-Linux platforms must not rely on xdg-open fallback.
@@ -44,7 +52,6 @@ class RevealDirectoryDesktopTest {
                     desktopOpenSupported = false,
                     osName = "Windows 11",
                     pathEnv = tempDir.absolutePath,
-                    pathSeparator = ":",
                 ),
             )
             assertFalse(
@@ -52,10 +59,10 @@ class RevealDirectoryDesktopTest {
                     desktopOpenSupported = false,
                     osName = "Mac OS X",
                     pathEnv = tempDir.absolutePath,
-                    pathSeparator = ":",
                 ),
             )
         } finally {
+            emptyDir.deleteRecursively()
             tempDir.deleteRecursively()
         }
     }
@@ -69,7 +76,6 @@ class RevealDirectoryDesktopTest {
                     desktopOpenSupported = false,
                     osName = "Linux",
                     pathEnv = emptyDir.absolutePath,
-                    pathSeparator = ":",
                 ),
             )
             assertFalse(
@@ -77,7 +83,6 @@ class RevealDirectoryDesktopTest {
                     desktopOpenSupported = false,
                     osName = "Linux",
                     pathEnv = "",
-                    pathSeparator = ":",
                 ),
             )
             assertFalse(
@@ -85,7 +90,6 @@ class RevealDirectoryDesktopTest {
                     desktopOpenSupported = false,
                     osName = "Linux",
                     pathEnv = null,
-                    pathSeparator = ":",
                 ),
             )
         } finally {
@@ -100,7 +104,6 @@ class RevealDirectoryDesktopTest {
                 desktopOpenSupported = true,
                 osName = "Linux",
                 pathEnv = null,
-                pathSeparator = ":",
             ),
         )
     }
