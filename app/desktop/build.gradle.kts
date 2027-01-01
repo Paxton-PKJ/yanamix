@@ -11,6 +11,7 @@ plugins {
 
 dependencies {
     implementation(project(":shared:app-shell"))
+    implementation(project(":shared:ui:foundation"))
     implementation(project(":shared:data"))
     implementation(project(":shared:platform:api"))
     implementation(project(":shared:platform:desktop"))
@@ -33,6 +34,7 @@ dependencies {
     runtimeOnly(libs.mediamp.mpv.runtime.windows.x64)
 
     testImplementation(kotlin("test"))
+    testImplementation(libs.compose.material3)
     testImplementation(project(":shared:data-testing"))
     // B3a 真实 PlayerRoute 生命周期集成测试（MediampPlayerRouteLifecycleTest）：组合生产 PlayerRoute，
     // 需要直接引用 feature:player 的公开 Composable，以及其签名里出现的 domain / platform-api 类型。
