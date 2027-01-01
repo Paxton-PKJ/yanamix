@@ -7,16 +7,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -111,12 +108,13 @@ private fun PageBackTopBar(
     val barModifier = if (isPortrait) {
         Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
             .padding(start = startInset + spacingS, end = endInset + spacingS, top = spacingS)
             .zIndex(1f)
     } else {
         Modifier
             .fillMaxWidth()
+            .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
             .padding(start = startInset + spacingS, end = endInset + spacingS, top = contentTopInset + spacingS)
             .zIndex(1f)
     }
@@ -191,13 +189,13 @@ fun pageBackAvoidanceTop(
     compact: Boolean = false,
 ): Dp {
     val isPortrait = layout == YanamixNavigationLayout.Bottom
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topSafeInset = yanamixSafeDrawingTopInset()
     val buttonTerm = if (compact) PortraitNavigationActionSize / 2 else PortraitNavigationActionSize
     val portraitStatusBarButtonTerm =
         if (compact) PortraitNavigationActionSize / 4 else PortraitNavigationActionSize / 2
     return if (isPortrait) {
-        if (statusBarTop > 0.dp) {
-            statusBarTop + spacingS + portraitStatusBarButtonTerm
+        if (topSafeInset > 0.dp) {
+            topSafeInset + spacingS + portraitStatusBarButtonTerm
         } else {
             spacingS + buttonTerm
         }
@@ -224,11 +222,12 @@ fun PageBackButton(
     val startInset = contentPadding.calculateStartPadding(LayoutDirection.Ltr)
     val buttonModifier = if (isPortrait) {
         modifier
-            .statusBarsPadding()
+            .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Start)
             .padding(start = startInset + spacingS, top = spacingS)
             .zIndex(1f)
     } else {
         modifier
+            .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Start)
             .padding(start = startInset + spacingS, top = contentTopInset + spacingS)
             .zIndex(1f)
     }

@@ -10,6 +10,16 @@ import kotlin.test.assertTrue
 
 class ResolveColorSchemeTest {
     @Test
+    fun resolveIsDarkThemeCoversAllModesAndSystemStates() {
+        assertEquals(false, resolveIsDarkTheme(ThemeMode.Light, systemInDark = false))
+        assertEquals(false, resolveIsDarkTheme(ThemeMode.Light, systemInDark = true))
+        assertEquals(true, resolveIsDarkTheme(ThemeMode.Dark, systemInDark = false))
+        assertEquals(true, resolveIsDarkTheme(ThemeMode.Dark, systemInDark = true))
+        assertEquals(false, resolveIsDarkTheme(ThemeMode.Auto, systemInDark = false))
+        assertEquals(true, resolveIsDarkTheme(ThemeMode.Auto, systemInDark = true))
+    }
+
+    @Test
     fun lightModeUsesAdjustedLightSchemeRegardlessOfSystem() {
         // 显式 Light 只看 mode：systemInDark 取值不影响结果（逐角色比较，不比对象相等）。
         val systemDark = resolveColorScheme(ThemeMode.Light, systemInDark = true, seed = null, amoled = false)

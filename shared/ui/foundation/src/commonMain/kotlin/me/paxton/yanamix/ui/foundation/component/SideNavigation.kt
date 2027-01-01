@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -148,7 +147,7 @@ internal fun SideNavigation(
     onBackgroundTap: () -> Unit = {},
     onItemSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
-    applyStatusBarPadding: Boolean = false,
+    applySafeDrawingPadding: Boolean = false,
     animateWidth: Boolean = false,
     contentOverlap: Dp = 0.dp,
     maxExpandedWidth: Dp = SideNavigationExpandedMaxWidth,
@@ -288,7 +287,7 @@ internal fun SideNavigation(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .then(if (applySafeDrawingPadding) Modifier.yanamixSafeDrawingPadding() else Modifier)
                 .padding(vertical = animatedColumnVerticalPadding.value),
         ) {
             if (backLabel != null && onBack != null) {

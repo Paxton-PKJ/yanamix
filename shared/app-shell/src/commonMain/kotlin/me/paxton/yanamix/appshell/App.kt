@@ -2,11 +2,8 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +91,7 @@ import me.paxton.yanamix.ui.foundation.component.LocalNavigationWorkObserver
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.component.yanamixSafeDrawingTopInset
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
@@ -132,6 +130,7 @@ fun YanamixApp(
     windowContentTopPadding: Dp = 0.dp,
     onPortraitPlayerNavigationRequested: () -> Unit = {},
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onDarkThemeChanged: (Boolean) -> Unit = {},
     onPlayerFullscreenChanged: (Boolean) -> Unit = {},
     // 后端注入的播放器视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。
     // 与 playerBackendModule 在同一装配点（应用入口）下发，保持后端选择的单一事实源；
@@ -170,7 +169,7 @@ fun YanamixApp(
                 inputMode = inputMode,
                 uiFormFactor = uiFormFactor,
             ) {
-                ResolvedYanamixTheme { globalTheme ->
+                ResolvedYanamixTheme(onDarkThemeChanged = onDarkThemeChanged) { globalTheme ->
                     AppShell(
                         globalTheme = globalTheme,
                         platformDiagnosticsConfig = platformDiagnosticsConfig,
@@ -208,6 +207,7 @@ fun YanamixApp(
     windowContentTopPadding: Dp = 0.dp,
     onPortraitPlayerNavigationRequested: () -> Unit = {},
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onDarkThemeChanged: (Boolean) -> Unit = {},
     onPlayerFullscreenChanged: (Boolean) -> Unit = {},
     playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
     retainPlayerContentOnExit: Boolean = false,
@@ -238,6 +238,7 @@ fun YanamixApp(
         windowContentTopPadding = windowContentTopPadding,
         onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
         systemBackHandler = systemBackHandler,
+        onDarkThemeChanged = onDarkThemeChanged,
         onPlayerFullscreenChanged = onPlayerFullscreenChanged,
         playerVideoSurface = playerVideoSurface,
         retainPlayerContentOnExit = retainPlayerContentOnExit,
@@ -644,10 +645,10 @@ private fun AppShell(
     } else {
         0.dp
     }
-    // 竖屏悬浮导航按钮顶部相对内容区原点的偏移：statusBar + spacingS（无状态栏时为 spacingS）。
+    // 竖屏悬浮导航按钮顶部相对内容区原点的偏移：topSafeInset + spacingS（无系统栏与刘海时为 spacingS）。
     // 用于把媒体库页服务器标识的顶部对齐到按钮顶部，使两者视觉同行。
     val libraryNavButtonTopAnchor = if (navigationLayout == YanamixNavigationLayout.Bottom) {
-        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + spacingS
+        yanamixSafeDrawingTopInset() + spacingS
     } else {
         0.dp
     }
