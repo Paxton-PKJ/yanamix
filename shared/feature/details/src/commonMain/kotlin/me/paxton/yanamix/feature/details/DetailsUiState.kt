@@ -26,6 +26,7 @@ import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.data.sync.PendingOperationRecord
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.ui.strings.AppStrings
 
 sealed interface DetailsUiState {
@@ -60,6 +61,8 @@ sealed interface DetailsUiState {
         val tracksError: String? = null,
         /** Durable Failed queue rows for this detail and its loaded seasons/episodes. */
         val failedOperations: List<PendingOperationRecord> = emptyList(),
+        /** Sanitized storage error from reading or acting on failed operations for this detail. */
+        val failedOperationsError: DomainError? = null,
         val favoriteError: String? = null,
         val watchedError: String? = null,
         /** Season watched 写入成功、但随后详情真值重读失败。与写入失败共用一个 UI 错误区域。 */

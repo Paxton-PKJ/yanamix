@@ -111,6 +111,8 @@ class UiErrorPresenterTest {
             DomainErrorCode.DanmakuProviderBusinessFailure,
             DomainErrorCode.DanmakuProviderRequestFailure,
             DomainErrorCode.DanmakuBindingSaveFailed,
+            DomainErrorCode.SyncQueueReadFailed,
+            DomainErrorCode.SyncQueueActionFailed,
         )
 
         codes.forEach { code ->
