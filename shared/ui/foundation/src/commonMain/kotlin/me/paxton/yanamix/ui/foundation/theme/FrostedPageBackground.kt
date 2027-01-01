@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -13,8 +14,11 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
@@ -27,6 +31,11 @@ import androidx.compose.ui.graphics.luminance
  * [readableColorOnBackground] 是否**启动**变色，不截断内容、不改变任何正常成功路径。
  */
 const val MinReadableContrastRatio: Float = 4.5f
+
+/**
+ * WCAG 2.2 AA 非文本与 UI 组件最小对比度（SC 1.4.11）。
+ */
+const val MinNonTextContrastRatio: Float = 3.0f
 
 /**
  * 前景色明暗切换的过渡时长。与详情页顶部返回 / 刷新按钮 tint 共用本常量
@@ -66,6 +75,21 @@ fun contrastRatio(a: Color, b: Color): Float {
 fun readableColorOnBackground(preferred: Color, background: Color): Color {
     val currentRatio = contrastRatio(preferred.compositeOver(background), background)
     if (currentRatio >= MinReadableContrastRatio) return preferred
+
+    val alpha = preferred.alpha
+    val white = Color.White.copy(alpha = alpha)
+    val black = Color.Black.copy(alpha = alpha)
+    val whiteRatio = contrastRatio(white.compositeOver(background), background)
+    val blackRatio = contrastRatio(black.compositeOver(background), background)
+    return if (whiteRatio >= blackRatio) white else black
+}
+
+/**
+ * 非文本/图标/描边版本的对比度校正（WCAG 2.2 SC 1.4.11，门槛 3.0:1）。
+ */
+fun readableNonTextColorOnBackground(preferred: Color, background: Color): Color {
+    val currentRatio = contrastRatio(preferred.compositeOver(background), background)
+    if (currentRatio >= MinNonTextContrastRatio) return preferred
 
     val alpha = preferred.alpha
     val white = Color.White.copy(alpha = alpha)
@@ -211,6 +235,17 @@ fun readableOnOverlayBackground(
     return animateForegroundCorrection(preferred = preferred, corrected = readable)
 }
 
+/** 非文本/边框版本的页面背景对比度校正（SC 1.4.11 >= 3.0:1）。 */
+@Composable
+fun readableNonTextOnPageBackground(preferred: Color): Color {
+    val frosted = LocalFrostedPageBackground.current
+    if (!frosted.active) return preferred
+    val readable by remember(frosted, preferred) {
+        derivedStateOf { readableNonTextColorOnBackground(preferred, frosted.contentBackground()) }
+    }
+    return animateForegroundCorrection(preferred = preferred, corrected = readable)
+}
+
 /**
  * 只对「对比度校正引入的差量」做缓动，**不**对 [preferred] 自身做缓动。
  *
@@ -321,6 +356,50 @@ fun pageOverlayTextShadow(): Shadow = Shadow(
     offset = Offset(0f, 1f),
     blurRadius = 6f,
 )
+
+/**
+ * 共享 Hero 底边对比度遮罩（LibraryScreen / DetailsHero / PersonDetailsScreen 共用）：
+ * 无论毛玻璃还是纯色模式，都在底部文本区域保持连续的高对比度遮罩，避免底部文字直接压在亮/暗封面细节上。
+ */
+@Composable
+fun HeroEdgeScrim(
+    gradientColor: Color,
+    frostedPageBackgroundEnabled: Boolean,
+    modifier: Modifier = Modifier,
+    startFraction: Float = 0.35f,
+) {
+    val scrimColor = if (frostedPageBackgroundEnabled) {
+        pageForegroundPairColor(
+            whenForegroundLight = Color.Black,
+            whenForegroundDark = Color.White,
+        )
+    } else {
+        gradientColor
+    }
+    Box(
+        modifier = modifier.drawWithCache {
+            val brush = if (frostedPageBackgroundEnabled) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        startFraction to Color.Transparent,
+                        0.62f to scrimColor.copy(alpha = 0.56f),
+                        0.84f to scrimColor.copy(alpha = 0.78f),
+                        1.0f to scrimColor.copy(alpha = 0.84f),
+                    ),
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        startFraction to Color.Transparent,
+                        0.68f to scrimColor.copy(alpha = 0.74f),
+                        1.0f to scrimColor,
+                    ),
+                )
+            }
+            onDrawBehind { drawRect(brush) }
+        },
+    )
+}
 
 /** 前景色缓动：与详情页顶部按钮 tint 同一 spec（[PageForegroundTransitionMillis] + FastOutSlowIn）。 */
 @Composable

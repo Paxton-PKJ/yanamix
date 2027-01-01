@@ -1,11 +1,13 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -14,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -38,22 +39,33 @@ fun YanamixToggleTag(
     deleteContentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = if (accented) {
-        MaterialTheme.colorScheme.tertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
+    val containerColor = when {
+        !checked -> MaterialTheme.colorScheme.surface
+        accented -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
     }
-    val contentColor = if (accented) {
-        MaterialTheme.colorScheme.onTertiaryContainer
+    val contentColor = when {
+        !checked -> MaterialTheme.colorScheme.onSurface
+        accented -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    val badgeColor = if (checked) {
+        contentColor
     } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val border = if (checked) {
+        null
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     }
 
     Surface(
-        modifier = modifier.alpha(if (checked) 1f else 0.45f),
+        modifier = modifier,
         shape = MaterialTheme.shapes.medium,
         color = containerColor,
         contentColor = contentColor,
+        border = border,
     ) {
         Row(
             modifier = Modifier
@@ -72,14 +84,23 @@ fun YanamixToggleTag(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacingS),
             ) {
+                if (checked) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
                 Text(
                     text = badge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = contentColor.copy(alpha = 0.8f),
+                    color = badgeColor,
                 )
                 Text(
                     text = text,
                     style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
                 )
             }
             YanamixIconButton(

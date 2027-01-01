@@ -54,9 +54,11 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
+import me.paxton.yanamix.ui.foundation.component.SeverityBadge
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.image.logPageLabel
 import me.paxton.yanamix.ui.foundation.image.imageLogKindLabel
+import me.paxton.yanamix.ui.foundation.theme.semanticColors
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appPluralStringResource
@@ -264,10 +266,10 @@ private fun OperationCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .background(node.maxLevel.color, CircleShape),
+                    SeverityBadge(
+                        label = node.maxLevel.displayName,
+                        icon = node.maxLevel.icon,
+                        color = node.maxLevel.color,
                     )
                     Text(
                         text = node.title,
@@ -443,10 +445,11 @@ private fun RequestGroupCard(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(group.maxLevel.color, CircleShape),
+                SeverityBadge(
+                    label = group.maxLevel.displayName,
+                    icon = group.maxLevel.icon,
+                    color = group.maxLevel.color,
+                    compact = true,
                 )
                 // 不再挂「请求」chip（ADR-0048）：它不携带新信息（展开箭头 + 等宽的 `METHOD url → status`
                 // 已充分表明这是一次请求），且原先与服务器名 chip 同为 secondaryContainer，语义无关却
@@ -520,10 +523,11 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .background(log.level.color, CircleShape),
+            SeverityBadge(
+                label = log.level.displayName,
+                icon = log.level.icon,
+                color = log.level.color,
+                compact = true,
             )
             // 首位 chip 与操作节点同口径：页面归属优先，域兜底（见 OperationCard 处说明）。
             // 散日志无父节点可冒泡，故只能取本条自身携带的值；两者皆无（如启动期日志）时不显示。
@@ -552,7 +556,6 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
             log.context?.extras?.get(LogContext.EXTRA_SERVER_NAME)?.let { serverName ->
                 TintedChip(text = serverName, color = MaterialTheme.colorScheme.secondary)
             }
-            SubtleLabel(log.level.displayName)
             SubtleLabel(formatTimestamp(log.timestamp))
             Spacer(Modifier.weight(1f))
             SubtleLabel(log.tag)
@@ -761,11 +764,12 @@ private fun backgroundOriginColor(): Color =
 @Composable
 private fun httpStatusColor(statusText: String): Color {
     val statusCode = statusText.toIntOrNull()
+    val semantic = MaterialTheme.colorScheme.semanticColors
     return when {
         statusCode == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        statusCode in 200..299 -> Color(0xFF2E7D32) // Green
-        statusCode in 300..399 -> Color(0xFFFFA726) // Orange
-        else -> MaterialTheme.colorScheme.error
+        statusCode in 200..299 -> semantic.success
+        statusCode in 300..399 -> semantic.warning
+        else -> semantic.error
     }
 }
 
@@ -841,9 +845,9 @@ private val LogLevel.color: Color
     @Composable get() = when (this) {
         LogLevel.Verbose -> MaterialTheme.colorScheme.onSurfaceVariant
         LogLevel.Debug -> MaterialTheme.colorScheme.primary
-        LogLevel.Info -> MaterialTheme.colorScheme.tertiary
-        LogLevel.Warning -> Color(0xFFFFA726) // Orange
-        LogLevel.Error -> MaterialTheme.colorScheme.error
+        LogLevel.Info -> MaterialTheme.colorScheme.semanticColors.info
+        LogLevel.Warning -> MaterialTheme.colorScheme.semanticColors.warning
+        LogLevel.Error -> MaterialTheme.colorScheme.semanticColors.error
     }
 
 /**

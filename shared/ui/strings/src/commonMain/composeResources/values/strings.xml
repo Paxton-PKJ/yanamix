@@ -677,6 +677,9 @@
     <string name="player_danmaku_rematch">Re-match</string>
     <string name="player_danmaku_reset">Reset</string>
     <string name="player_danmaku_search_label">Search anime</string>
+    <string name="player_danmaku_high_contrast_summary">Add a dark pill backdrop and enforce minimum outline and opacity</string>
+    <string name="player_danmaku_high_contrast_title">High-contrast backdrop</string>
+    <string name="player_danmaku_low_readability_warning">Low opacity or thin stroke may make danmaku hard to read over bright scenes. Enable high-contrast backdrop or raise values.</string>
     <string name="player_danmaku_search_prompt">Enter a title to start searching</string>
     <string name="player_danmaku_searching">Searching…</string>
     <string name="player_danmaku_settings_title">Danmaku settings</string>
