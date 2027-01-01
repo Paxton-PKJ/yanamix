@@ -12,10 +12,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -58,6 +63,7 @@ internal class StopConfirmationCoordinator(
     private val blockedScopes: StateFlow<Set<BlockedScope>>,
     private val isScopeBlocked: (serverId: String, userId: String) -> Boolean,
     private val sessionGenerationFor: (serverId: String) -> Long,
+    private val logger: AppLogger? = null,
 ) {
     // Lock-free atomic state for stop confirmation waiters, early-arrival outcomes, and
     // unawaited manual stop operation IDs. Using MutableStateFlow avoids tryLock() failure
@@ -67,6 +73,33 @@ internal class StopConfirmationCoordinator(
 
     internal fun activeAuthIdentity(serverId: String): ServerAuthIdentity? =
         stopConfirmationState.value.activeAuthByServer[serverId]
+
+    private fun decodeClientPlaybackSessionIdOrNull(
+        operation: PendingOperationRecord,
+        stage: String,
+    ): String? = try {
+        decodePendingStopPayload(operation.payload).clientPlaybackSessionId
+    } catch (error: SerializationException) {
+        logCorruptStopPayload(operation, stage, error)
+        null
+    } catch (error: IllegalArgumentException) {
+        logCorruptStopPayload(operation, stage, error)
+        null
+    }
+
+    private fun logCorruptStopPayload(
+        operation: PendingOperationRecord,
+        stage: String,
+        error: Throwable,
+    ) {
+        logger?.log(
+            level = LogLevel.Warning,
+            tag = SYNC_LOG_TAG,
+            message = "Corrupt pending stop payload during $stage (operationId=${operation.id}, exceptionType=${error::class.simpleName ?: "Throwable"})",
+            cause = null,
+            context = LogContext(domain = LogDomain.Playback),
+        )
+    }
 
     /**
      * Registers an explicit confirmation-wait intent for a queued [PendingOperationKind.ReportStop]
@@ -341,11 +374,7 @@ internal class StopConfirmationCoordinator(
         outcome: StopConfirmationOutcome,
         terminalForOperation: Boolean = false,
     ) {
-        val clientPlaybackSessionId = try {
-            decodePendingStopPayload(operation.payload).clientPlaybackSessionId
-        } catch (_: Throwable) {
-            null
-        }
+        val clientPlaybackSessionId = decodeClientPlaybackSessionIdOrNull(operation, "publishStopOutcome")
         val recorded = RecordedStopOutcome(
             serverId = operation.serverId,
             userId = operation.userId,
@@ -415,11 +444,7 @@ internal class StopConfirmationCoordinator(
         expectedSessionGeneration: Long,
         storedSessionStillMatches: Boolean,
     ): StopCommitDisposition {
-        val clientPlaybackSessionId = try {
-            decodePendingStopPayload(operation.payload).clientPlaybackSessionId
-        } catch (_: Throwable) {
-            null
-        }
+        val clientPlaybackSessionId = decodeClientPlaybackSessionIdOrNull(operation, "publishStopCommitOutcome")
         var waitersToNotify: List<StopConfirmationWaiter> = emptyList()
         var effectiveOutcome: StopConfirmationOutcome = StopConfirmationOutcome.Confirmed
         var disposition = StopCommitDisposition(

@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.player
 
+import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -65,4 +66,26 @@ internal suspend fun logDanmakuAutoLoadSkipped(logger: AppLogger?) {
             )
         }
     }
+}
+
+internal fun compileBlocklistRegexes(
+    entries: List<BlocklistEntry>,
+    logger: AppLogger?,
+): List<Regex> {
+    val compiled = mutableListOf<Regex>()
+    entries.forEachIndexed { index, entry ->
+        if (!entry.enabled || !entry.isRegex) return@forEachIndexed
+        try {
+            compiled += Regex(entry.pattern)
+        } catch (error: IllegalArgumentException) {
+            logger?.log(
+                level = LogLevel.Warning,
+                tag = PlayerDanmakuLogTag,
+                message = "Skipped invalid danmaku blocklist regex at index=$index (type=${error::class.simpleName ?: "IllegalArgumentException"})",
+                cause = null,
+                context = LogContext(domain = LogDomain.Danmaku),
+            )
+        }
+    }
+    return compiled
 }
