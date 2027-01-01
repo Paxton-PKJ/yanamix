@@ -39,6 +39,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -994,11 +997,13 @@ internal fun <T> TypeOrderEditorDialog(
                     }
                 }
                 if (!complete) {
-                    Text(
-                        text = strings.incompleteOrder,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = spacingS),
+                    AppBanner(
+                        message = strings.incompleteOrder,
+                        severity = AppBannerSeverity.Warning,
+                        density = AppBannerDensity.Compact,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = spacingS),
                     )
                 }
             }

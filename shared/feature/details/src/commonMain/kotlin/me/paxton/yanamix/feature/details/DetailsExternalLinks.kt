@@ -49,6 +49,9 @@ import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableNonTextOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -96,11 +99,12 @@ internal fun ExternalLinksSection(
         // 打开失败显式展示错误信息，不伪装成功（与 person-details 外部链接一致）。
         linkError?.let { message ->
             Spacer(Modifier.height(spacingS))
-            Text(
-                text = message.asString(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
+            AppBanner(
+                message = message.asString(),
+                severity = AppBannerSeverity.Error,
+                density = AppBannerDensity.Compact,
+                onDismiss = { linkError = null },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

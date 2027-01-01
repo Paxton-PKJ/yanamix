@@ -23,6 +23,9 @@ import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -90,50 +93,32 @@ fun SyncCenterContent(
                 SyncCenterUiState.Loading -> StatusText(tag = SyncCenterLoadingTestTag, text = loadingText)
 
                 is SyncCenterUiState.Error -> {
-                    Column(
+                    AppBanner(
+                        message = presentDomainError(state.error, displayLanguage),
+                        severity = AppBannerSeverity.Error,
+                        actionLabel = retryText,
+                        onAction = onRetryLoad,
+                        actionTestTag = SyncCenterRetryLoadTestTag,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = spacingS)
                             .testTag(SyncCenterErrorTestTag),
-                    ) {
-                        Text(
-                            text = presentDomainError(state.error, displayLanguage),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
-                        )
-                        TextButton(
-                            onClick = onRetryLoad,
-                            modifier = Modifier
-                                .padding(top = spacingXS)
-                                .testTag(SyncCenterRetryLoadTestTag),
-                        ) {
-                            Text(retryText)
-                        }
-                    }
+                    )
                 }
 
                 is SyncCenterUiState.Content -> {
                     state.actionError?.let { actionError ->
-                        Row(
+                        AppBanner(
+                            message = presentDomainError(actionError, displayLanguage),
+                            severity = AppBannerSeverity.Error,
+                            density = AppBannerDensity.Compact,
+                            dismissLabel = closeText,
+                            onDismiss = onDismissActionError,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = spacingS)
                                 .testTag(SyncCenterActionErrorTestTag),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = presentDomainError(actionError, displayLanguage),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .statusLiveRegion(StatusLiveRegionRole.Status),
-                            )
-                            TextButton(onClick = onDismissActionError) {
-                                Text(closeText)
-                            }
-                        }
+                        )
                     }
                     if (state.groups.isEmpty()) {
                         StatusText(tag = SyncCenterEmptyTestTag, text = emptyQueueText)
@@ -220,19 +205,17 @@ private fun ServerGroupSection(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
-            if (group.blocked) {
-                Text(
-                    text = blockedServerText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(
-                    onClick = { onReLogin(group.serverId) },
-                    modifier = Modifier.testTag(syncGroupReLoginTestTag(group.serverId)),
-                ) {
-                    Text(reLoginText)
-                }
-            }
+        }
+        if (group.blocked) {
+            AppBanner(
+                message = blockedServerText,
+                severity = AppBannerSeverity.Error,
+                density = AppBannerDensity.Compact,
+                actionLabel = reLoginText,
+                onAction = { onReLogin(group.serverId) },
+                actionTestTag = syncGroupReLoginTestTag(group.serverId),
+                modifier = Modifier.fillMaxWidth().padding(vertical = spacingXS),
+            )
         }
         group.rows.forEach { row ->
             RowItem(row = row, onCancel = onCancel, onRetry = onRetry, onDiscard = onDiscard)

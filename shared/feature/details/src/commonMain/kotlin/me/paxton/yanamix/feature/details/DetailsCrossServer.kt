@@ -74,6 +74,8 @@ import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -136,20 +138,13 @@ internal fun CrossServerSection(
         }
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
-            // 深 / 浅成对错误色不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
-            val errorColor = pageForegroundPairColor(
-                whenForegroundLight = Color(0xFFFFB4AB),
-                whenForegroundDark = Color(0xFFB3261E),
+            AppBanner(
+                message = appStringResource(AppStrings.details_cross_server_error, state.message),
+                severity = AppBannerSeverity.Error,
+                actionLabel = strings.retry,
+                onAction = onFindSameMedia,
+                modifier = titleModifier.fillMaxWidth(),
             )
-            Column(modifier = titleModifier) {
-                Text(
-                    text = appStringResource(AppStrings.details_cross_server_error, state.message),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = errorColor,
-                )
-                Spacer(Modifier.height(spacingS))
-                CrossServerLookupButton(label = strings.retry, onClick = onFindSameMedia)
-            }
         }
         is CrossServerMatchState.Ready -> {
             if (state.singleServerFallback) {

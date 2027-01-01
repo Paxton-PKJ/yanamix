@@ -5,12 +5,19 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.server.ServerProfile
 
+enum class ServerManagementMessageSeverity {
+    Info,
+    Success,
+    Error,
+}
+
 sealed interface ServerManagementUiState {
     data object Loading : ServerManagementUiState
     data class Content(
         val servers: List<ServerProfile>,
         val operation: ServerManagementOperation = ServerManagementOperation.Idle,
         val message: String? = null,
+        val messageSeverity: ServerManagementMessageSeverity = ServerManagementMessageSeverity.Error,
         val dialogMessage: ServerManagementDialogMessage? = null,
         val displayMode: ServerDisplayMode = ServerDisplayMode.List,
         val iconPresentation: ServerIconPresentation = ServerIconPresentation.Leading,

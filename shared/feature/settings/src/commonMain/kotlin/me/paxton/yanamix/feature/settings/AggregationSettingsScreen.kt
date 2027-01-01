@@ -48,6 +48,9 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
@@ -164,18 +167,16 @@ fun AggregationSettingsScreen(
 
         state.writeError?.let { error ->
             item("write-error") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = spacingM, vertical = spacingS),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${strings.saveFailed}: $error",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onDismissError) { Text(strings.dismiss) }
-                }
+                AppBanner(
+                    message = "${strings.saveFailed}: $error",
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    onDismiss = onDismissError,
+                    dismissContentDescription = strings.dismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = spacingM, vertical = spacingS),
+                )
             }
         }
 

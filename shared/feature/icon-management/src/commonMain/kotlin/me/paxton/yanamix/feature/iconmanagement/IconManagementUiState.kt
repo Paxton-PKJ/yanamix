@@ -12,9 +12,16 @@ sealed interface IconManagementUiState {
         /** 正在单独更新的图标包 id；用于把「更新中」加载态限定在该标签自身页面/标签内（不全页覆盖）。 */
         val updatingPackId: String? = null,
         val message: String? = null,
+        val messageSeverity: IconManagementMessageSeverity = IconManagementMessageSeverity.Info,
         val dialogMessage: String? = null,
     ) : IconManagementUiState
     data class Error(val message: String) : IconManagementUiState
+}
+
+enum class IconManagementMessageSeverity {
+    Info,
+    Success,
+    Error,
 }
 
 enum class IconManagementOperation {

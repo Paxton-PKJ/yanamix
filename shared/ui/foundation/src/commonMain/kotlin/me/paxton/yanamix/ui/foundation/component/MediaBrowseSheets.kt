@@ -197,13 +197,13 @@ fun MediaItemFilterSheet(
                     .padding(horizontal = spacingL, vertical = spacingM)
                     .statusLiveRegion(StatusLiveRegionRole.Progress),
             )
-            optionsErrorMessage != null -> Text(
-                text = optionsErrorMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
+            optionsErrorMessage != null -> AppBanner(
+                message = optionsErrorMessage,
+                severity = AppBannerSeverity.Error,
+                liveRegionRole = StatusLiveRegionRole.Status,
                 modifier = Modifier
-                    .padding(horizontal = spacingL, vertical = spacingM)
-                    .statusLiveRegion(StatusLiveRegionRole.Status),
+                    .fillMaxWidth()
+                    .padding(horizontal = spacingL, vertical = spacingM),
             )
             else -> {
                 MediaFilterPickerRow(

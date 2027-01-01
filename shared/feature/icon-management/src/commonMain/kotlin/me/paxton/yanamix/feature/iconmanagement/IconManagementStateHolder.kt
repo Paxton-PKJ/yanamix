@@ -59,6 +59,7 @@ class IconManagementStateHolder(
                 is DomainResult.Success -> refreshPacks(
                     operationId = operationId,
                     message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_imported, result.value.name),
+                    messageSeverity = IconManagementMessageSeverity.Success,
                     selectedPackId = result.value.id.value,
                 )
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
@@ -86,6 +87,7 @@ class IconManagementStateHolder(
                         operation = if (finishOperation) IconManagementOperation.Idle else latest.operation,
                         updatingPackId = if (finishOperation) null else latest.updatingPackId,
                         message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_updated, result.value.name),
+                        messageSeverity = IconManagementMessageSeverity.Success,
                     )
                 }
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
@@ -120,6 +122,7 @@ class IconManagementStateHolder(
                 is DomainResult.Success -> refreshPacks(
                     operationId = operationId,
                     message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_updated_all),
+                    messageSeverity = IconManagementMessageSeverity.Success,
                 )
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
             }
@@ -135,6 +138,7 @@ class IconManagementStateHolder(
                 is DomainResult.Success -> refreshPacks(
                     operationId = operationId,
                     message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_deleted),
+                    messageSeverity = IconManagementMessageSeverity.Success,
                 )
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
             }
@@ -208,6 +212,7 @@ class IconManagementStateHolder(
     private suspend fun refreshPacks(
         operationId: Long? = null,
         message: String? = null,
+        messageSeverity: IconManagementMessageSeverity? = null,
         selectedPackId: String? = null,
     ) {
         var version = ++nextListVersion
@@ -247,6 +252,11 @@ class IconManagementStateHolder(
                     },
                     updatingPackId = if (finishOperation) null else latest?.updatingPackId,
                     message = message ?: latest?.message,
+                    messageSeverity = if (message != null) {
+                        messageSeverity ?: IconManagementMessageSeverity.Info
+                    } else {
+                        latest?.messageSeverity ?: IconManagementMessageSeverity.Info
+                    },
                 )
             }
             is DomainResult.Failure -> showError(finalResult.error, operationId = operationId)
@@ -297,6 +307,7 @@ class IconManagementStateHolder(
             operation = if (finishOperation) IconManagementOperation.Idle else latest.operation,
             updatingPackId = if (finishOperation) null else latest.updatingPackId,
             message = error.toDisplayMessage(),
+            messageSeverity = IconManagementMessageSeverity.Error,
         ) ?: IconManagementUiState.Error(error.toDisplayMessage())
     }
 }

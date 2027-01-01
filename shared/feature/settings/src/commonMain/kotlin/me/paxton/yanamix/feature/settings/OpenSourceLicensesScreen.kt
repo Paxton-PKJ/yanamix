@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -69,11 +72,14 @@ fun OpenSourceLicensesScreen() {
 
         // 打开失败显式展示错误信息，不伪装成功。
         linkError?.let { message ->
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingXS),
+            AppBanner(
+                message = message,
+                severity = AppBannerSeverity.Error,
+                density = AppBannerDensity.Compact,
+                onDismiss = { linkError = null },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacingM, vertical = spacingXS),
             )
         }
 

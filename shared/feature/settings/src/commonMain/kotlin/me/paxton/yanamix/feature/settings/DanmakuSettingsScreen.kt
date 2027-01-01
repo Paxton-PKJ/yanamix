@@ -43,6 +43,7 @@ import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
 import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -427,7 +428,11 @@ private fun DanmakuFontManagerPanel(
                     AppBanner(
                         message = fontError.asString(),
                         severity = AppBannerSeverity.Error,
+                        density = AppBannerDensity.Compact,
                         onDismiss = onDismissFontError,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
                     )
                 }
             }

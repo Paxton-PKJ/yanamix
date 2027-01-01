@@ -85,7 +85,7 @@ fun LogViewerScreen(
     onQueryChange: (String) -> Unit = {},
     onToggleDomain: (LogDomain) -> Unit = {},
     onClearDomainSelection: () -> Unit = {},
-    onRetry: () -> Unit = {},
+    onRetry: (() -> Unit)? = null,
 ) {
     // 渲染顶栏按钮（清空日志的确认对话框随清空按钮一起在 LogViewerTrailingActions 内）
     trailingActions()
