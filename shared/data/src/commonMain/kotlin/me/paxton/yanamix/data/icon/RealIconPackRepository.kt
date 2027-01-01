@@ -70,7 +70,7 @@ class RealIconPackRepository(
         if (ownsHttpClient) httpClient.close()
     }
 
-    // 保护元数据短临界区、在途提升路径计数与已失去所有权目录的原子改名退场，绝不跨网络下载、文件提升或递归删除持锁，避免滚动缓存阻塞重排与选图标，同时防止删除/更新清理误删并发重建的新缓存。
+    // 保护元数据短临界区、在途提升路径计数、已失去所有权目录与回滚未落盘文件的原子改名退场，绝不跨网络下载、文件提升或删除持锁，避免滚动缓存阻塞重排与选图标，同时防止删除/更新/回滚清理误删并发重建或后续批次的新缓存。
     private val cacheMutationMutex = Mutex()
     private var nextBatchId: Long = 0L
     private var nextRetireId: Long = 0L
@@ -493,11 +493,13 @@ class RealIconPackRepository(
         // Phase 2.5 + Phase 3:
         // 1) Short lock to verify lifecycle and register in-flight promoted final paths.
         // 2) Lock-free atomic move of staged files into cacheDir (no rewrite or second fsync).
-        // 3) Short lock to verify lifecycle again, persist metadata, and release in-flight claims.
-        // 4) Lock-free cleanup of staging files/directory and any unreferenced rollback paths.
+        // 3) Short lock to verify lifecycle again, persist metadata, release in-flight claims,
+        //    and atomically isolate any unreferenced rollback files to batch-unique retiring paths.
+        // 4) Lock-free cleanup of staging files/directory and any isolated rollback paths.
         val remainingStagedPaths = currentStagedPaths().toMutableSet()
         val deleteStagingDir = stagingDirTouched || remainingStagedPaths.isNotEmpty()
         val promotedFinalPaths = linkedSetOf<String>()
+        val isolatedRollbackPaths = linkedSetOf<String>()
         var registeredInFlightPaths: Set<String> = emptySet()
         var inFlightReleased = false
         var metadataPersisted = false
@@ -509,10 +511,11 @@ class RealIconPackRepository(
             }
         }
 
-        suspend fun releaseInFlightAndResolveRollbackLocked(): Set<String> {
+        suspend fun releaseInFlightAndIsolateRollbackLocked(): DomainResult<Unit> {
             releaseInFlightLocked()
-            return resolveUnreferencedPromotedPathsLocked(
+            return retireUnreferencedPromotedPathsLocked(
                 promotedFinalPaths = promotedFinalPaths,
+                isolatedRollbackPaths = isolatedRollbackPaths,
                 metadataPersisted = metadataPersisted,
             )
         }
@@ -558,16 +561,16 @@ class RealIconPackRepository(
                 DomainResult.Success(Unit)
             }
             if (promoted is DomainResult.Failure) {
-                val (errorToReport, unreferencedFinalPaths) = cacheMutationMutex.withLock {
+                val (errorToReport, isolationResult) = cacheMutationMutex.withLock {
                     val lifecycleError = verifyPackLifecycleErrorLocked(packId, snapshot)
-                    val unreferenced = releaseInFlightAndResolveRollbackLocked()
-                    (lifecycleError ?: promoted.error) to unreferenced
+                    val isolated = releaseInFlightAndIsolateRollbackLocked()
+                    (lifecycleError ?: promoted.error) to isolated
                 }
                 return rollbackBatch(
                     stagedPaths = remainingStagedPaths,
                     stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = unreferencedFinalPaths,
-                    originalError = errorToReport,
+                    committedFinalPaths = isolatedRollbackPaths,
+                    originalError = (isolationResult as? DomainResult.Failure)?.error ?: errorToReport,
                     deleteStagingDir = deleteStagingDir,
                 )
             }
@@ -579,7 +582,7 @@ class RealIconPackRepository(
                     stagedByUrl = stagedByUrl,
                     onMetadataPersisted = { metadataPersisted = true },
                     releaseInFlight = ::releaseInFlightLocked,
-                    releaseInFlightAndResolveRollback = ::releaseInFlightAndResolveRollbackLocked,
+                    releaseInFlightAndIsolateRollback = ::releaseInFlightAndIsolateRollbackLocked,
                 )
             }
             when (commitOutcome) {
@@ -592,37 +595,33 @@ class RealIconPackRepository(
                 is CommitOutcome.Rollback -> rollbackBatch(
                     stagedPaths = remainingStagedPaths,
                     stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = commitOutcome.unreferencedFinalPaths,
+                    committedFinalPaths = isolatedRollbackPaths,
                     originalError = commitOutcome.error,
                     deleteStagingDir = deleteStagingDir,
                 )
             }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
-                val unreferencedFinalPaths = if ((!inFlightReleased && registeredInFlightPaths.isNotEmpty()) || promotedFinalPaths.isNotEmpty()) {
-                    cacheMutationMutex.withLock { releaseInFlightAndResolveRollbackLocked() }
-                } else {
-                    emptySet()
+                if ((!inFlightReleased && registeredInFlightPaths.isNotEmpty()) || promotedFinalPaths.isNotEmpty()) {
+                    cacheMutationMutex.withLock { releaseInFlightAndIsolateRollbackLocked() }
                 }
                 cleanupBatchFiles(
                     stagedPaths = remainingStagedPaths,
                     stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = unreferencedFinalPaths,
+                    committedFinalPaths = isolatedRollbackPaths,
                     deleteStagingDir = deleteStagingDir,
                 )
             }
             throw cancelled
         } catch (error: Throwable) {
             withContext(NonCancellable) {
-                val unreferencedFinalPaths = if ((!inFlightReleased && registeredInFlightPaths.isNotEmpty()) || promotedFinalPaths.isNotEmpty()) {
-                    cacheMutationMutex.withLock { releaseInFlightAndResolveRollbackLocked() }
-                } else {
-                    emptySet()
+                if ((!inFlightReleased && registeredInFlightPaths.isNotEmpty()) || promotedFinalPaths.isNotEmpty()) {
+                    cacheMutationMutex.withLock { releaseInFlightAndIsolateRollbackLocked() }
                 }
                 cleanupBatchFiles(
                     stagedPaths = remainingStagedPaths,
                     stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = unreferencedFinalPaths,
+                    committedFinalPaths = isolatedRollbackPaths,
                     deleteStagingDir = deleteStagingDir,
                 )
             }
@@ -745,30 +744,32 @@ class RealIconPackRepository(
         stagedByUrl: Map<String, StagedIcon>,
         onMetadataPersisted: () -> Unit,
         releaseInFlight: () -> Unit,
-        releaseInFlightAndResolveRollback: suspend () -> Set<String>,
+        releaseInFlightAndIsolateRollback: suspend () -> DomainResult<Unit>,
     ): CommitOutcome {
-        val records = when (val result = readRecordsResult()) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return CommitOutcome.Rollback(
-                error = result.error,
-                unreferencedFinalPaths = releaseInFlightAndResolveRollback(),
+        suspend fun rollback(originalError: DomainError): CommitOutcome.Rollback {
+            val isolationResult = releaseInFlightAndIsolateRollback()
+            return CommitOutcome.Rollback(
+                error = (isolationResult as? DomainResult.Failure)?.error ?: originalError,
             )
         }
+
+        val records = when (val result = readRecordsResult()) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return rollback(result.error)
+        }
         val latest = records.find { it.id == packId.value }
-            ?: return CommitOutcome.Rollback(
-                error = DomainError.NotFound(
+            ?: return rollback(
+                DomainError.NotFound(
                     message = "Icon pack not found: ${packId.value}",
                     code = DomainErrorCode.IconPackNotFound(packId.value),
                 ),
-                unreferencedFinalPaths = releaseInFlightAndResolveRollback(),
             )
         if (currentPackRevisionLocked(latest.id) != snapshot.packRevision || cacheGeneration(latest) != snapshot.cacheGeneration) {
-            return CommitOutcome.Rollback(
-                error = DomainError.Validation(
+            return rollback(
+                DomainError.Validation(
                     message = "Icon pack changed while caching icons. Please try again.",
                     code = DomainErrorCode.IconPackChangedDuringCaching,
                 ),
-                unreferencedFinalPaths = releaseInFlightAndResolveRollback(),
             )
         }
         var anyMerged = false
@@ -798,10 +799,7 @@ class RealIconPackRepository(
                 releaseInFlight()
                 CommitOutcome.Committed(mergedRecord.toDomain())
             }
-            is DomainResult.Failure -> CommitOutcome.Rollback(
-                error = persisted.error,
-                unreferencedFinalPaths = releaseInFlightAndResolveRollback(),
-            )
+            is DomainResult.Failure -> rollback(persisted.error)
         }
     }
 
@@ -1342,17 +1340,34 @@ class RealIconPackRepository(
         }
     }
 
-    private suspend fun resolveUnreferencedPromotedPathsLocked(
-        promotedFinalPaths: Set<String>,
+    private suspend fun retireUnreferencedPromotedPathsLocked(
+        promotedFinalPaths: MutableSet<String>,
+        isolatedRollbackPaths: MutableSet<String>,
         metadataPersisted: Boolean,
-    ): Set<String> {
-        if (promotedFinalPaths.isEmpty() || metadataPersisted) return emptySet()
-        // 回读已持久化元数据，仅清理可确定未被任何已持久化记录引用且未被其他并发批次在途提交的最终文件；
+    ): DomainResult<Unit> {
+        if (promotedFinalPaths.isEmpty() || metadataPersisted) return DomainResult.Success(Unit)
+        // 回读已持久化元数据，仅隔离可确定未被任何已持久化记录引用且未被其他并发批次在途提交的最终文件；
+        // 在锁内将其原子改名到本批次独有的退场路径，再在锁外删除隔离路径，避免回滚误删后续复用同一路径的批次文件；
         // 若回读失败则保守不删最终文件。
         val persistedRecords = runCatching {
             withContext(NonCancellable) { readRecords() }
-        }.getOrNull() ?: return emptySet()
-        return promotedFinalPaths - allOwnedPaths(persistedRecords) - inFlightPromotedPaths.keys
+        }.getOrNull() ?: return DomainResult.Success(Unit)
+        val unreferencedPaths = promotedFinalPaths - allOwnedPaths(persistedRecords) - inFlightPromotedPaths.keys
+        if (unreferencedPaths.isEmpty()) return DomainResult.Success(Unit)
+        return withStorageErrorMapping {
+            unreferencedPaths.forEach { path ->
+                val source = FileRef(path)
+                if (!fileSystem.exists(source)) {
+                    promotedFinalPaths -= path
+                    return@forEach
+                }
+                val retiredPath = joinPath(iconPackCacheRoot(), ".retiring-file-${++nextRetireId}")
+                fileSystem.moveAtomically(source, FileRef(retiredPath))
+                promotedFinalPaths -= path
+                isolatedRollbackPaths += retiredPath
+            }
+            DomainResult.Success(Unit)
+        }
     }
 
     private suspend fun <T> rollbackBatch(
@@ -1392,7 +1407,7 @@ class RealIconPackRepository(
     ): DomainResult<Unit> {
         if (stagedPaths.isEmpty() && committedFinalPaths.isEmpty() && !deleteStagingDir) return DomainResult.Success(Unit)
         return withStorageErrorMapping {
-            // 仅删除当前批次自己的暂存文件与本次未落盘的提交文件，绝不递归删除共享 generation 目录。
+            // 仅删除当前批次自己的暂存文件与已隔离到独有退场路径的未落盘文件，绝不按共享最终路径删除或递归删除共享 generation 目录。
             committedFinalPaths.forEach { path -> fileSystem.delete(FileRef(path)) }
             stagedPaths.forEach { path -> fileSystem.delete(FileRef(path)) }
             if ((stagedPaths.isNotEmpty() || deleteStagingDir) && stagingDir.isNotBlank()) {
@@ -1582,10 +1597,7 @@ private sealed interface PromotionPreparation {
 
 private sealed interface CommitOutcome {
     data class Committed(val pack: IconPack) : CommitOutcome
-    data class Rollback(
-        val error: DomainError,
-        val unreferencedFinalPaths: Set<String>,
-    ) : CommitOutcome
+    data class Rollback(val error: DomainError) : CommitOutcome
 }
 
 private data class StagedIcon(

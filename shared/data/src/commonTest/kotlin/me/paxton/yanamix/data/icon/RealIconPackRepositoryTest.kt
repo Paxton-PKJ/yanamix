@@ -3276,6 +3276,105 @@ class RealIconPackRepositoryTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun overlappingBatchRollbackAfterUnregisterDoesNotDeleteSubsequentBatchFile() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val batchABytes = byteArrayOf(11, 22, 33)
+        val batchBBytes = byteArrayOf(77, 88, 99)
+        val secondBytes = byteArrayOf(44, 55, 66)
+        var firstIconRequests = 0
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = schedulerDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = packJson("first" to firstIconUrl, "second" to secondIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> {
+                            firstIconRequests += 1
+                            val payload = if (firstIconRequests == 1) batchABytes else batchBBytes
+                            respond(payload, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        }
+                        secondIconUrl -> respond(secondBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val batchAFailSecondMove = CompletableDeferred<Unit>()
+            val batchARollbackDeleteEntered = CompletableDeferred<Unit>()
+            val releaseBatchARollbackDelete = CompletableDeferred<Unit>()
+            var batchAMoveCount = 0
+            fileSystem.onBeforeMoveAtomically = { source, _ ->
+                if (source.contains("/staging-1/")) {
+                    // Batch A promotes firstIconUrl, then fails when promoting secondIconUrl.
+                    batchAMoveCount += 1
+                    if (batchAMoveCount == 2) {
+                        batchAFailSecondMove.complete(Unit)
+                        error("injected move failure on second icon")
+                    }
+                }
+            }
+            fileSystem.onBeforeDelete = { path ->
+                // Pause Batch A after it releases cacheMutationMutex and right before deleting the rolled-back final file.
+                if (!path.contains("/staging-") && batchARollbackDeleteEntered.complete(Unit)) {
+                    releaseBatchARollbackDelete.await()
+                }
+            }
+
+            // Batch A promotes firstIconUrl, fails on secondIconUrl, unregisters in-flight claim, and pauses before delete.
+            val batchA = async(schedulerDispatcher) {
+                repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl))
+            }
+            runCurrent()
+            batchAFailSecondMove.await()
+            batchARollbackDeleteEntered.await()
+
+            // While Batch A is suspended right before its out-of-lock delete, Batch B caches and commits firstIconUrl.
+            val batchBCommitted = assertSuccess<IconPack>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            val committedFirstPath = batchBCommitted.icons.single { it.name == "first" }.localFilePath
+            assertTrue(committedFirstPath.isNotBlank())
+            assertTrue(fileSystem.exists(FileRef(committedFirstPath)))
+            assertContentEquals(batchBBytes, fileSystem.readBytesSync(committedFirstPath))
+            assertFalse(batchA.isCompleted)
+
+            // Resume Batch A rollback delete; it must only delete its own isolated path and never touch Batch B's file.
+            releaseBatchARollbackDelete.complete(Unit)
+            val batchAResult = batchA.await()
+            assertIs<DomainResult.Failure>(batchAResult)
+
+            assertTrue(
+                fileSystem.exists(FileRef(committedFirstPath)),
+                "Batch A rollback must not delete file committed by subsequent Batch B",
+            )
+            assertContentEquals(batchBBytes, fileSystem.readBytesSync(committedFirstPath))
+            val persistedPack = assertSuccess<List<IconPack>>(repository.iconPacks()).single { it.id == pack.id }
+            assertEquals(committedFirstPath, persistedPack.icons.single { it.name == "first" }.localFilePath)
+            assertTrue(fileSystem.filePaths().none { it.contains(".retiring-") || it.contains("/staging-") })
+
+            // Subsequent cacheIcons call sees the intact cached file without re-downloading.
+            val cachedAgain = assertSuccess<IconPack>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            assertEquals(committedFirstPath, cachedAgain.icons.single { it.name == "first" }.localFilePath)
+            assertEquals(2, firstIconRequests)
+            assertContentEquals(batchBBytes, fileSystem.readBytesSync(committedFirstPath))
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun cacheIconsPromotionPerformsZeroReadOrExtraWriteAndKeepsMutexWaitConstantAcrossBatchSizes() = runTest {
         val schedulerDispatcher = StandardTestDispatcher(testScheduler)
 
