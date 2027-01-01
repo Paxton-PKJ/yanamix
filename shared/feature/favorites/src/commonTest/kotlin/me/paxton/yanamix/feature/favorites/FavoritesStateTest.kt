@@ -4,7 +4,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
@@ -156,6 +158,33 @@ class FavoritesStateTest {
             listOf("Watched"),
             applyFavoritesResultView(all, MediaItemFilterState(playback = MediaPlaybackFilter.Watched)).mapTitle(),
         )
+    }
+
+    @Test
+    fun defaultFilterReturnsSameFavoritesListInstanceWhileActiveFiltersStillExcludePeople() {
+        val person = SearchResult.Person(
+            PersonSearchItem(
+                ref = PersonRef(serverId, PersonId("actor-1"), "Bryan Cranston"),
+                name = "Bryan Cranston",
+            ),
+        )
+        val mixed = sampleMediaResults() + person
+
+        val unfiltered = applyFavoritesResultView(mixed, MediaItemFilterState())
+        assertSame(mixed, unfiltered)
+
+        val unwatched = applyFavoritesResultView(
+            mixed,
+            MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched),
+        )
+        assertNotSame(mixed, unwatched)
+        assertTrue(unwatched.any { it is SearchResult.Person })
+
+        val genreFiltered = applyFavoritesResultView(
+            mixed,
+            MediaItemFilterState(selectedGenres = setOf("Crime")),
+        )
+        assertEquals(listOf("Breaking Bad"), genreFiltered.mapTitle())
     }
 
     @Test

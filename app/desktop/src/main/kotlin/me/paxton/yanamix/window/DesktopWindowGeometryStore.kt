@@ -7,6 +7,7 @@ import me.paxton.yanamix.platform.api.file.AtomicFileWriter
 import me.paxton.yanamix.platform.desktop.DesktopAppPaths
 import java.io.File
 import java.util.Properties
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 桌面端窗口几何持久化：记录窗口上一次的浮动几何（尺寸，以及按需记录的位置），下次启动时恢复。
@@ -59,9 +60,9 @@ internal class DesktopWindowGeometryFileStore(
     private val atomicFileWriter: AtomicFileWriter = AtomicFileWriter.Default,
 ) {
     fun loadSize(minimum: DpSize, key: String = DesktopWindowGeometryStore.MainWindowKey): DpSize? {
-        val properties = readProperties() ?: return null
-        val width = properties.getProperty("${key}widthDp")?.toFloatOrNull() ?: return null
-        val height = properties.getProperty("${key}heightDp")?.toFloatOrNull() ?: return null
+        val properties = readProperties()
+        val width = properties["${key}widthDp"]?.toFloatOrNull() ?: return null
+        val height = properties["${key}heightDp"]?.toFloatOrNull() ?: return null
         if (!width.isFinite() || !height.isFinite()) return null
         if (width < minimum.width.value || height < minimum.height.value) return null
         return DpSize(width.dp, height.dp)
@@ -73,8 +74,8 @@ internal class DesktopWindowGeometryFileStore(
         if (!width.isFinite() || !height.isFinite()) return
         if (width <= 0f || height <= 0f) return
         writeProperties(key) { properties ->
-            properties.setProperty("${key}widthDp", width.toString())
-            properties.setProperty("${key}heightDp", height.toString())
+            properties["${key}widthDp"] = width.toString()
+            properties["${key}heightDp"] = height.toString()
         }
     }
 
@@ -87,20 +88,20 @@ internal class DesktopWindowGeometryFileStore(
         if (!hasSize && (x == null || y == null)) return
         writeProperties(key) { properties ->
             if (hasSize) {
-                properties.setProperty("${key}widthDp", width.toString())
-                properties.setProperty("${key}heightDp", height.toString())
+                properties["${key}widthDp"] = width.toString()
+                properties["${key}heightDp"] = height.toString()
             }
             if (x != null && y != null) {
-                properties.setProperty("${key}xDp", x.toString())
-                properties.setProperty("${key}yDp", y.toString())
+                properties["${key}xDp"] = x.toString()
+                properties["${key}yDp"] = y.toString()
             }
         }
     }
 
     fun loadGeometry(minimum: DpSize, key: String): Pair<DpSize?, Pair<Float, Float>?> {
-        val properties = readProperties() ?: return null to null
-        val width = properties.getProperty("${key}widthDp")?.toFloatOrNull()
-        val height = properties.getProperty("${key}heightDp")?.toFloatOrNull()
+        val properties = readProperties()
+        val width = properties["${key}widthDp"]?.toFloatOrNull()
+        val height = properties["${key}heightDp"]?.toFloatOrNull()
         val size = if (
             width != null && height != null &&
             width.isFinite() && height.isFinite() &&
@@ -110,44 +111,63 @@ internal class DesktopWindowGeometryFileStore(
         } else {
             null
         }
-        val x = properties.getProperty("${key}xDp")?.toFloatOrNull()?.takeIf { it.isFinite() }
-        val y = properties.getProperty("${key}yDp")?.toFloatOrNull()?.takeIf { it.isFinite() }
+        val x = properties["${key}xDp"]?.toFloatOrNull()?.takeIf { it.isFinite() }
+        val y = properties["${key}yDp"]?.toFloatOrNull()?.takeIf { it.isFinite() }
         val position = if (x != null && y != null) x to y else null
         return size to position
     }
 
-    private fun readProperties(): Properties? = synchronized(writeLock) {
-        // 与写入同锁：保持进程内读改写串行，避免读到未提交的并发更新。
-        val file = storeFileProvider()
-        if (!file.isFile) return@synchronized null
-        runCatching {
-            Properties().also { properties ->
-                file.inputStream().use(properties::load)
+    private fun readProperties(): Map<String, String> {
+        cachedSnapshot.get()?.let { return it }
+        return synchronized(writeLock) {
+            cachedSnapshot.get()?.let { return@synchronized it }
+            val file = storeFileProvider()
+            val loaded = if (!file.isFile) {
+                emptyMap()
+            } else {
+                runCatching { loadSnapshotFromFile(file) }.getOrNull() ?: return@synchronized emptyMap()
             }
-        }.getOrNull()
+            cachedSnapshot.set(loaded)
+            loaded
+        }
     }
 
-    private fun writeProperties(key: String, mutate: (Properties) -> Unit) {
-        // 整个「读 → 改 → 写」必须串行：本文件现在有多个写入方（主窗口在 EDT 上写、独立日志窗口在
-        // Dispatchers.IO 上写，且后者有防抖、关窗、离开组合三个触发点）。写入通过 AtomicFileWriter
-        // 先落同目录临时文件、flush + sync 后原子替换目标，避免崩溃或 I/O 异常截断已有配置。
+    private fun writeProperties(key: String, mutate: (MutableMap<String, String>) -> Unit) {
+        // 整个「读 → 改 → 写」必须串行：本文件有多个写入方（主窗口与独立日志窗口各自的防抖与关窗落盘）。
+        // 写入通过 AtomicFileWriter 先落同目录临时文件、flush + sync 后原子替换目标，避免崩溃或 I/O 异常
+        // 截断已有配置；仅在磁盘原子替换成功后才发布新的不可变内存快照，读路径因此无需抢写锁或重复读盘。
         synchronized(writeLock) {
             runCatching {
                 val file = storeFileProvider()
                 file.parentFile?.mkdirs()
-                val properties = Properties()
-                if (file.isFile) {
-                    file.inputStream().use(properties::load)
+                val base = cachedSnapshot.get() ?: run {
+                    val loaded = if (file.isFile) loadSnapshotFromFile(file) else emptyMap()
+                    cachedSnapshot.compareAndSet(null, loaded)
+                    loaded
                 }
-                mutate(properties)
+                val updated = base.toMutableMap()
+                mutate(updated)
+                val properties = Properties().apply {
+                    updated.forEach { (propertyKey, propertyValue) ->
+                        setProperty(propertyKey, propertyValue)
+                    }
+                }
                 atomicFileWriter.write(file) { output ->
                     properties.store(output, "Yanamix desktop window geometry")
                 }
+                cachedSnapshot.set(updated.toMap())
             }.onFailure { error ->
                 System.err.println("保存桌面窗口几何失败（key=${key.ifEmpty { "main" }}）：${error.message}")
             }
         }
     }
 
+    private fun loadSnapshotFromFile(file: File): Map<String, String> {
+        val properties = Properties()
+        file.inputStream().use(properties::load)
+        return properties.stringPropertyNames().associateWith { name -> properties.getProperty(name) }
+    }
+
+    private val cachedSnapshot = AtomicReference<Map<String, String>?>(null)
     private val writeLock = Any()
 }

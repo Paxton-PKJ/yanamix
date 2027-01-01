@@ -60,6 +60,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -318,6 +321,7 @@ private fun ServerStatusChip(
 private data class ServerTagEditorStrings(
     val title: (String) -> String,
     val inputPlaceholder: String,
+    val duplicateTag: (String) -> String,
     val close: String,
     val removeTag: (String) -> String,
 )
@@ -327,10 +331,12 @@ internal const val ServerTagEditorDialogTestTag = "server-tag-editor-dialog"
 @Composable
 private fun serverTagEditorStrings(): ServerTagEditorStrings {
     val titleTemplate = appStringResource(AppStrings.server_tag_editor_title, "__NAME__")
+    val duplicateTagTemplate = appStringResource(AppStrings.server_tag_editor_duplicate_tag, "__TAG__")
     val removeTagTemplate = appStringResource(AppStrings.server_tag_editor_remove_tag, "__TAG__")
     return ServerTagEditorStrings(
         title = { titleTemplate.replace("__NAME__", it) },
         inputPlaceholder = appStringResource(AppStrings.server_tag_editor_input_placeholder),
+        duplicateTag = { duplicateTagTemplate.replace("__TAG__", it) },
         close = appStringResource(AppStrings.common_close),
         removeTag = { removeTagTemplate.replace("__TAG__", it) },
     )
@@ -346,8 +352,10 @@ internal fun ServerTagEditorPanel(
     val strings = serverTagEditorStrings()
     var draft by remember(editor.serverId) { mutableStateOf("") }
     var duplicateIndex by remember(editor.serverId) { mutableStateOf<Int?>(null) }
+    var duplicateTag by remember(editor.serverId) { mutableStateOf<String?>(null) }
     var duplicatePulseGeneration by remember(editor.serverId) { mutableStateOf(0) }
     var submittedDraft by remember(editor.serverId) { mutableStateOf<String?>(null) }
+    val duplicateError = duplicateTag?.let(strings.duplicateTag)
     val duplicatePulse = remember(editor.serverId) { Animatable(0f) }
     val focusRequester = remember(editor.serverId) { FocusRequester() }
     val inputTextStyle = MaterialTheme.typography.labelMedium
@@ -389,12 +397,14 @@ internal fun ServerTagEditorPanel(
             TagSubmission.Empty -> Unit
             is TagSubmission.Duplicate -> {
                 duplicateIndex = submission.index
+                duplicateTag = editor.tags.getOrNull(submission.index) ?: draft.trim()
                 duplicatePulseGeneration += 1
             }
             is TagSubmission.Added -> {
                 submittedDraft = submission.tags.last()
                 draft = ""
                 duplicateIndex = null
+                duplicateTag = null
                 onTagsChanged(submission.tags)
                 focusRequester.requestFocus()
             }
@@ -419,7 +429,20 @@ internal fun ServerTagEditorPanel(
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
             editor.message?.let { message ->
-                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            duplicateError?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
             ReorderableTagFlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -435,7 +458,10 @@ internal fun ServerTagEditorPanel(
                     ) {
                         BasicTextField(
                             value = draft,
-                            onValueChange = { draft = it },
+                            onValueChange = {
+                                draft = it
+                                duplicateTag = null
+                            },
                             enabled = !editor.saving,
                             singleLine = true,
                             textStyle = inputTextStyle.copy(
@@ -469,7 +495,11 @@ internal fun ServerTagEditorPanel(
                 duplicateIndex = duplicateIndex,
                 duplicatePulse = duplicatePulse.value,
                 removeContentDescription = strings.removeTag,
-                onRemove = { index -> onTagsChanged(editor.tags.filterIndexed { itemIndex, _ -> itemIndex != index }) },
+                onRemove = { index ->
+                    duplicateIndex = null
+                    duplicateTag = null
+                    onTagsChanged(editor.tags.filterIndexed { itemIndex, _ -> itemIndex != index })
+                },
                 onReorder = onTagsChanged,
             )
         }

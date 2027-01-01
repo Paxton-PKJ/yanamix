@@ -110,9 +110,6 @@ class PendingOperationStore(
     // 4. Immediately reclaimed as soon as !stopRowActive && producerReleased && inFlight == 0,
     //    or immediately removed for a server on deleteByServer(serverId).
     private val terminatedPlaybackSessions = mutableMapOf<TerminatedPlaybackSession, TerminatedSessionRecord>()
-    // Guarded by writeMutex: highest confirmed playback/watched intent id per bucket so a stale
-    // late-completing stop/progress cannot overwrite a newer confirmed session or watched state.
-    private val maxConfirmedPlaybackOrWatchedId = mutableMapOf<PendingOperationBucket, Long>()
     private val serverDeletionEpochs = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     /**
@@ -330,23 +327,48 @@ class PendingOperationStore(
     ): PendingOperationRecord {
         val now = clock()
         val coalesceKey = input.coalesceKey()
+        val isPlaybackOrWatchedFamily = input.kind.isPlaybackOrWatchedFamily()
         var result: PendingOperationRecord? = null
         var coalesced = false
         var replacedPendingId: Long? = null
+        var prunedFailedIds: List<Long> = emptyList()
         var admission: LocalMembershipAdmission? = null
         cache.transaction {
             val queries = cache.pendingOperationQueries
             beforeEnqueueInTransaction(queries)
-            val existing = queries.selectPendingAndFailedByCoalesceKey(coalesceKey).executeAsList()
+            val existing = if (isPlaybackOrWatchedFamily) {
+                queries.selectPendingByCoalesceKeyOrFailedPlaybackOrWatchedByBucket(
+                    coalesce_key = coalesceKey,
+                    server_id = input.serverId,
+                    user_id = input.userId,
+                    entity_id = input.entityId,
+                ).executeAsList()
+            } else {
+                queries.selectPendingAndFailedByCoalesceKey(coalesceKey).executeAsList()
+            }
             val pending = existing.firstOrNull { it.state == PendingOperationState.Pending.name }
-            val hasFailed = existing.any { it.state == PendingOperationState.Failed.name }
+            prunedFailedIds = existing.filter { it.state == PendingOperationState.Failed.name }.map { it.id }
+            val hasFailed = prunedFailedIds.isNotEmpty()
             if (pending != null) {
                 // Coalescing is a new user intent. Reinsert the row so AUTOINCREMENT id order remains
                 // the single ordering source for overlay precedence and FIFO replay. Preserve the
                 // original creation time and accumulated attempts so repeated progress updates do not
                 // reset backoff; retain a durable Blocked marker until session recovery clears it.
                 replacedPendingId = pending.id
-                queries.deletePendingAndFailedByCoalesceKey(coalesceKey)
+                if (isPlaybackOrWatchedFamily) {
+                    if (hasFailed) {
+                        queries.deleteCoalescedPendingAndFailedPlaybackOrWatchedByBucket(
+                            id = pending.id,
+                            server_id = input.serverId,
+                            user_id = input.userId,
+                            entity_id = input.entityId,
+                        )
+                    } else {
+                        queries.deleteCoalescedPending(pending.id)
+                    }
+                } else {
+                    queries.deletePendingAndFailedByCoalesceKey(coalesceKey)
+                }
                 queries.insertReplacement(
                     server_id = pending.server_id,
                     user_id = pending.user_id,
@@ -366,7 +388,15 @@ class PendingOperationStore(
                 coalesced = true
             } else {
                 if (hasFailed) {
-                    queries.deleteFailedByCoalesceKey(coalesceKey)
+                    if (isPlaybackOrWatchedFamily) {
+                        queries.deleteFailedPlaybackOrWatchedByBucket(
+                            server_id = input.serverId,
+                            user_id = input.userId,
+                            entity_id = input.entityId,
+                        )
+                    } else {
+                        queries.deleteFailedByCoalesceKey(coalesceKey)
+                    }
                 }
                 queries.insert(
                     server_id = input.serverId,
@@ -388,6 +418,7 @@ class PendingOperationStore(
                 detailSummaryMaterializer,
             )
             afterCommit {
+                prunedFailedIds.forEach(::markTerminatedStopRowInactiveLocked)
                 result?.let { committedRecord ->
                     afterCommitInTransaction(committedRecord, replacedPendingId)
                 }
@@ -635,6 +666,7 @@ class PendingOperationStore(
         withSqlCacheWriteLock {
             withContext(storageContext) {
                 var completed = false
+                var prunedOlderFailed = false
                 cache.transaction {
                     val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
                     if (operation == null || operation.state != PendingOperationState.InFlight.name ||
@@ -643,10 +675,31 @@ class PendingOperationStore(
                         return@transaction
                     }
                     if (isWriteEpochAllowed(operation.server_id, operation.user_id, expectedWriteEpoch)) {
+                        val hasNewerActiveIntent = cache.pendingOperationQueries
+                            .selectNewerActivePlaybackOrWatchedIntentId(
+                                operation.server_id,
+                                operation.user_id,
+                                operation.entity_id,
+                                operation.id,
+                            )
+                            .executeAsOneOrNull() != null
+                        val maxConfirmedId = cache.pendingOperationWatermarkQueries
+                            .selectMaxConfirmedPlaybackOrWatchedId(
+                                operation.server_id,
+                                operation.user_id,
+                                operation.entity_id,
+                            )
+                            .executeAsOneOrNull()
+                        val newerConfirmedAlreadyApplied =
+                            maxConfirmedId != null && maxConfirmedId > operation.id
                         val existing = cache.cachedMediaUserStateQueries
                             .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
                             .executeAsOneOrNull()
-                        val shouldApply = existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms
+                        val staleByCacheTimestamp =
+                            existing != null && responseReceivedAtEpochMs < existing.cached_at_epoch_ms
+                        val shouldApply = !hasNewerActiveIntent &&
+                            !newerConfirmedAlreadyApplied &&
+                            !staleByCacheTimestamp
                         if (shouldApply) {
                             // Explicit mark operations carry no playback metadata. Keep those three columns NULL
                             // rather than fabricating a position/duration/date; the status itself is authoritative.
@@ -662,12 +715,36 @@ class PendingOperationStore(
                                 unplayed_item_count = existing?.unplayed_item_count,
                                 cached_at_epoch_ms = responseReceivedAtEpochMs,
                             )
-                            val bucket = PendingOperationBucket(operation.server_id, operation.user_id, operation.entity_id)
-                            afterCommit { recordConfirmedPlaybackOrWatchedId(bucket, operation.id) }
                         }
                     }
+                    cache.pendingOperationWatermarkQueries.upsertMaxConfirmedPlaybackOrWatchedId(
+                        serverId = operation.server_id,
+                        userId = operation.user_id,
+                        entityId = operation.entity_id,
+                        operationId = operation.id,
+                    )
+                    cache.pendingOperationQueries.deleteOlderFailedPlaybackOrWatchedByBucket(
+                        server_id = operation.server_id,
+                        user_id = operation.user_id,
+                        entity_id = operation.entity_id,
+                        id = operation.id,
+                    )
+                    prunedOlderFailed = cache.pendingOperationQueries.selectChanges().executeAsOne() > 0
                     cache.pendingOperationQueries.markSucceeded(id)
                     completed = true
+                    if (prunedOlderFailed) {
+                        afterCommit {
+                            reconcileTerminatedStopRowsForBucketLocked(
+                                serverId = operation.server_id,
+                                userId = operation.user_id,
+                                entityId = operation.entity_id,
+                                confirmedOperationId = operation.id,
+                            )
+                        }
+                    }
+                }
+                if (prunedOlderFailed) {
+                    stateChangeFlow.tryEmit(Unit)
                 }
                 completed
             }
@@ -757,6 +834,7 @@ class PendingOperationStore(
         withSqlCacheWriteLock {
             withContext(storageContext) {
                 var completed = false
+                var prunedOlderFailed = false
                 cache.transaction {
                     val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
                     if (operation == null || operation.state != PendingOperationState.InFlight.name ||
@@ -765,7 +843,6 @@ class PendingOperationStore(
                         return@transaction
                     }
                     if (isWriteEpochAllowed(operation.server_id, operation.user_id, expectedWriteEpoch)) {
-                        val bucket = PendingOperationBucket(operation.server_id, operation.user_id, operation.entity_id)
                         val hasNewerActiveIntent = cache.pendingOperationQueries
                             .selectNewerActivePlaybackOrWatchedIntentId(
                                 operation.server_id,
@@ -774,8 +851,15 @@ class PendingOperationStore(
                                 operation.id,
                             )
                             .executeAsOneOrNull() != null
+                        val maxConfirmedId = cache.pendingOperationWatermarkQueries
+                            .selectMaxConfirmedPlaybackOrWatchedId(
+                                operation.server_id,
+                                operation.user_id,
+                                operation.entity_id,
+                            )
+                            .executeAsOneOrNull()
                         val newerConfirmedAlreadyApplied =
-                            (maxConfirmedPlaybackOrWatchedId[bucket] ?: Long.MIN_VALUE) > operation.id
+                            maxConfirmedId != null && maxConfirmedId > operation.id
                         val existing = cache.cachedMediaUserStateQueries
                             .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
                             .executeAsOneOrNull()
@@ -800,17 +884,40 @@ class PendingOperationStore(
                                 unplayed_item_count = existing?.unplayed_item_count,
                                 cached_at_epoch_ms = responseReceivedAtEpochMs,
                             )
-                            afterCommit { recordConfirmedPlaybackOrWatchedId(bucket, operation.id) }
                         }
                     }
+                    cache.pendingOperationWatermarkQueries.upsertMaxConfirmedPlaybackOrWatchedId(
+                        serverId = operation.server_id,
+                        userId = operation.user_id,
+                        entityId = operation.entity_id,
+                        operationId = operation.id,
+                    )
+                    cache.pendingOperationQueries.deleteOlderFailedPlaybackOrWatchedByBucket(
+                        server_id = operation.server_id,
+                        user_id = operation.user_id,
+                        entity_id = operation.entity_id,
+                        id = operation.id,
+                    )
+                    prunedOlderFailed = cache.pendingOperationQueries.selectChanges().executeAsOne() > 0
                     cache.pendingOperationQueries.markSucceeded(id)
                     completed = true
                     afterCommit {
                         if (expectedKind == PendingOperationKind.ReportStop) {
                             markTerminatedStopRowInactiveLocked(id)
                         }
+                        if (prunedOlderFailed) {
+                            reconcileTerminatedStopRowsForBucketLocked(
+                                serverId = operation.server_id,
+                                userId = operation.user_id,
+                                entityId = operation.entity_id,
+                                confirmedOperationId = operation.id,
+                            )
+                        }
                         onCommitted()
                     }
+                }
+                if (prunedOlderFailed) {
+                    stateChangeFlow.tryEmit(Unit)
                 }
                 completed
             }
@@ -876,9 +983,11 @@ class PendingOperationStore(
 
     /**
      * Requeue one Failed row without violating the partial unique index.
-     * If a newer Pending/InFlight intent already owns the coalesce key, the Failed row is obsolete and
-     * is deleted inside the same transaction. Otherwise the row keeps its id, created_at_epoch_ms,
-     * and attempt count in place and is made immediately eligible by clearing next_attempt_at_epoch_ms,
+     * If a newer Pending/InFlight intent already owns the coalesce key — or, for the
+     * SetWatched/SetProgress/ReportStop family, a newer active or durably confirmed playback/watched
+     * operation exists in the same bucket — the Failed row is obsolete and is deleted inside the
+     * same transaction. Otherwise the row keeps its id, created_at_epoch_ms, and attempt count in
+     * place and is made immediately eligible by clearing next_attempt_at_epoch_ms,
      * response_received_at_epoch_ms, last_error_kind, and last_error_detail.
      */
     suspend fun retryFailed(id: Long): FailedRetryResult = writeMutex.withLock {
@@ -889,9 +998,30 @@ class PendingOperationStore(
                 val queries = cache.pendingOperationQueries
                 val failed = queries.selectById(id).executeAsOneOrNull()
                 if (failed == null || failed.state != PendingOperationState.Failed.name) return@transaction
-                val active = queries.selectActiveByCoalesceKeyExcept(failed.coalesce_key, id).executeAsOneOrNull()
-                if (active != null) {
+                val activeSameKind = queries.selectActiveByCoalesceKeyExcept(failed.coalesce_key, id).executeAsOneOrNull()
+                val superseded = if (activeSameKind != null) {
+                    true
+                } else if (isPlaybackOrWatchedKindName(failed.op_kind)) {
+                    val hasNewerActiveCrossKind = queries.selectNewerActivePlaybackOrWatchedIntentId(
+                        failed.server_id,
+                        failed.user_id,
+                        failed.entity_id,
+                        failed.id,
+                    ).executeAsOneOrNull() != null
+                    val maxConfirmedId = cache.pendingOperationWatermarkQueries
+                        .selectMaxConfirmedPlaybackOrWatchedId(
+                            failed.server_id,
+                            failed.user_id,
+                            failed.entity_id,
+                        )
+                        .executeAsOneOrNull()
+                    hasNewerActiveCrossKind || (maxConfirmedId != null && maxConfirmedId > failed.id)
+                } else {
+                    false
+                }
+                if (superseded) {
                     queries.deleteFailed(id)
+                    afterCommit { markTerminatedStopRowInactiveLocked(id) }
                     result = FailedRetryResult.Superseded
                 } else {
                     queries.retryFailed(now, id)
@@ -1014,9 +1144,11 @@ class PendingOperationStore(
 
     suspend fun deleteByServer(serverId: String) = writeMutex.withLock {
         withContext(storageContext) {
-            cache.pendingOperationQueries.deleteByServer(serverId)
+            cache.transaction {
+                cache.pendingOperationQueries.deleteByServer(serverId)
+                cache.pendingOperationWatermarkQueries.deleteByServer(serverId)
+            }
             terminatedPlaybackSessions.keys.removeAll { it.serverId == serverId }
-            maxConfirmedPlaybackOrWatchedId.keys.removeAll { it.serverId == serverId }
             serverDeletionEpochs.update { epochs ->
                 epochs + (serverId to ((epochs[serverId] ?: 0L) + 1L))
             }
@@ -1032,9 +1164,11 @@ class PendingOperationStore(
             if (currentDeletionEpoch(serverId) != expectedDeletionEpoch) {
                 return@withContext false
             }
-            cache.pendingOperationQueries.deleteByServer(serverId)
+            cache.transaction {
+                cache.pendingOperationQueries.deleteByServer(serverId)
+                cache.pendingOperationWatermarkQueries.deleteByServer(serverId)
+            }
             terminatedPlaybackSessions.keys.removeAll { it.serverId == serverId }
-            maxConfirmedPlaybackOrWatchedId.keys.removeAll { it.serverId == serverId }
             serverDeletionEpochs.update { epochs ->
                 epochs + (serverId to (expectedDeletionEpoch + 1L))
             }
@@ -1211,10 +1345,27 @@ class PendingOperationStore(
         }
     }
 
-    private fun recordConfirmedPlaybackOrWatchedId(bucket: PendingOperationBucket, operationId: Long) {
-        val currentMax = maxConfirmedPlaybackOrWatchedId[bucket] ?: Long.MIN_VALUE
-        if (operationId > currentMax) {
-            maxConfirmedPlaybackOrWatchedId[bucket] = operationId
+    private fun reconcileTerminatedStopRowsForBucketLocked(
+        serverId: String,
+        userId: String,
+        entityId: String,
+        confirmedOperationId: Long,
+    ) {
+        var changed = false
+        terminatedPlaybackSessions.forEach { (session, record) ->
+            if (session.serverId == serverId &&
+                session.userId == userId &&
+                session.entityId == entityId &&
+                record.stopRowActive &&
+                record.stopOperationId < confirmedOperationId &&
+                cache.pendingOperationQueries.selectById(record.stopOperationId).executeAsOneOrNull() == null
+            ) {
+                record.stopRowActive = false
+                changed = true
+            }
+        }
+        if (changed) {
+            reclaimAllSafeTerminatedSessionsLocked()
         }
     }
 
@@ -1347,6 +1498,19 @@ private data class TerminatedSessionRecord(
     var stopRowActive: Boolean,
     var producerReleased: Boolean = false,
 )
+
+private fun PendingOperationKind.isPlaybackOrWatchedFamily(): Boolean = when (this) {
+    PendingOperationKind.SetWatched,
+    PendingOperationKind.SetProgress,
+    PendingOperationKind.ReportStop,
+    -> true
+    PendingOperationKind.SetFavorite -> false
+}
+
+private fun isPlaybackOrWatchedKindName(opKind: String): Boolean =
+    opKind == PendingOperationKind.SetWatched.name ||
+        opKind == PendingOperationKind.SetProgress.name ||
+        opKind == PendingOperationKind.ReportStop.name
 
 private fun coalesceKeyFor(
     serverId: String,

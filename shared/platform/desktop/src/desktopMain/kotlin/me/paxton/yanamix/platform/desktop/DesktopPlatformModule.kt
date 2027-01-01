@@ -60,7 +60,7 @@ import org.koin.dsl.onClose
 
 fun desktopPlatformModule(): Module = module {
 	single { DesktopAppPaths() }
-	single { DesktopSystemSecureStorage() } bind SecureStorage::class
+	single { DesktopSystemSecureStorage(get()) } bind SecureStorage::class
 	single { CachingTokenStore(DesktopTokenStore(get())) }.onClose { it?.close() } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
@@ -122,9 +122,9 @@ class DesktopSettingsStore private constructor(
 	override suspend fun writeBoolean(key: String, value: Boolean?) = store.write(key, value?.toString())
 }
 
-class DesktopSystemSecureStorage : SecureStorage {
+class DesktopSystemSecureStorage(paths: DesktopAppPaths = DesktopAppPaths()) : SecureStorage {
 	private val backend: DesktopSecureStorageBackend = when {
-		isWindows() -> WindowsCredentialManagerStorage
+		isWindows() -> WindowsCredentialManagerStorage(paths.credentialPrefix)
 		isLinux() -> LinuxSecretServiceStorage
 		else -> UnsupportedDesktopSecureStorage
 	}
@@ -395,16 +395,19 @@ class DesktopPlatformServices(
 	override val crashReporter: CrashReporter,
 ) : PlatformServices
 
-private interface DesktopSecureStorageBackend {
+internal interface DesktopSecureStorageBackend {
 	suspend fun read(key: SecureStorageKey): String?
 	suspend fun write(key: SecureStorageKey, value: String)
 	suspend fun remove(key: SecureStorageKey)
 }
 
-private object WindowsCredentialManagerStorage : DesktopSecureStorageBackend {
+internal class WindowsCredentialManagerStorage(
+	private val prefix: String = "Yanamix/",
+	private val api: () -> Advapi32 = { Advapi32.INSTANCE },
+) : DesktopSecureStorageBackend {
 	override suspend fun read(key: SecureStorageKey): String? = withContext(Dispatchers.IO) {
 		val credentialPointer = PointerByReference()
-		val exists = Advapi32.INSTANCE.CredReadW(WString(windowsTargetName(key)), CRED_TYPE_GENERIC, 0, credentialPointer)
+		val exists = api().CredReadW(WString(windowsTargetName(key)), CRED_TYPE_GENERIC, 0, credentialPointer)
 		if (!exists) {
 			val error = Native.getLastError()
 			if (error == ERROR_NOT_FOUND) return@withContext null
@@ -415,7 +418,7 @@ private object WindowsCredentialManagerStorage : DesktopSecureStorageBackend {
 			credential.read()
 			credential.CredentialBlob?.getByteArray(0, credential.CredentialBlobSize)?.decodeToString()
 		} finally {
-			Advapi32.INSTANCE.CredFree(credentialPointer.value)
+			api().CredFree(credentialPointer.value)
 		}
 	}
 
@@ -434,14 +437,14 @@ private object WindowsCredentialManagerStorage : DesktopSecureStorageBackend {
 				UserName = WString("Yanamix")
 			}
 			credential.write()
-			if (!Advapi32.INSTANCE.CredWriteW(credential, 0)) {
+			if (!api().CredWriteW(credential, 0)) {
 				error("Failed to write Windows credential ${key.value}: Win32 error ${Native.getLastError()}")
 			}
 		}
 	}
 
 	override suspend fun remove(key: SecureStorageKey) = withContext(Dispatchers.IO) {
-		if (!Advapi32.INSTANCE.CredDeleteW(WString(windowsTargetName(key)), CRED_TYPE_GENERIC, 0)) {
+		if (!api().CredDeleteW(WString(windowsTargetName(key)), CRED_TYPE_GENERIC, 0)) {
 			val error = Native.getLastError()
 			if (error != ERROR_NOT_FOUND) {
 				error("Failed to delete Windows credential ${key.value}: Win32 error $error")
@@ -449,11 +452,46 @@ private object WindowsCredentialManagerStorage : DesktopSecureStorageBackend {
 		}
 	}
 
-	private fun windowsTargetName(key: SecureStorageKey): String = "Yanamix/${key.value}"
+	private fun windowsTargetName(key: SecureStorageKey): String = "$prefix${key.value}"
+}
 
-	private const val CRED_TYPE_GENERIC = 1
-	private const val CRED_PERSIST_LOCAL_MACHINE = 2
-	private const val ERROR_NOT_FOUND = 1168
+private const val CRED_TYPE_GENERIC = 1
+private const val CRED_PERSIST_LOCAL_MACHINE = 2
+private const val ERROR_NOT_FOUND = 1168
+
+/** Enumerates only the confirmed portable namespace, never the installed or another UUID's keys. */
+internal fun removeWindowsPortableCredentials(prefix: String, api: Advapi32 = Advapi32.INSTANCE) {
+	require(Regex("Yanamix/portable/(stable|preview|nightly)/[0-9a-f-]{36}/").matches(prefix))
+	val count = com.sun.jna.ptr.IntByReference()
+	val credentials = PointerByReference()
+	if (!api.CredEnumerateW(WString("$prefix*"), 0, count, credentials)) {
+		val error = Native.getLastError()
+		if (error == ERROR_NOT_FOUND) return
+		error("Failed to enumerate portable Windows credentials: Win32 error $error")
+	}
+	try {
+		val targets = (0 until count.value).map { index ->
+			val pointer = credentials.value.getPointer(index.toLong() * Native.POINTER_SIZE)
+			val credential = CREDENTIAL(pointer).apply { read() }
+			require(credential.Type == CRED_TYPE_GENERIC) { "Unexpected credential type in portable namespace" }
+			val target = requireNotNull(credential.TargetName).toString()
+			require(target.startsWith(prefix)) { "Credential enumeration escaped the portable namespace" }
+			target
+		}
+		var failure: IllegalStateException? = null
+		for (target in targets) {
+			if (!api.CredDeleteW(WString(target), CRED_TYPE_GENERIC, 0)) {
+				val error = Native.getLastError()
+				if (error != ERROR_NOT_FOUND) {
+					val deletionFailure = IllegalStateException("Failed to delete portable Windows credential: Win32 error $error")
+					if (failure == null) failure = deletionFailure else failure.addSuppressed(deletionFailure)
+				}
+			}
+		}
+		failure?.let { throw it }
+	} finally {
+		api.CredFree(credentials.value)
+	}
 }
 
 private object LinuxSecretServiceStorage : DesktopSecureStorageBackend {
@@ -556,6 +594,7 @@ internal interface Advapi32 : StdCallLibrary {
 	fun CredReadW(targetName: WString, type: Int, flags: Int, credential: PointerByReference): Boolean
 	fun CredWriteW(credential: CREDENTIAL, flags: Int): Boolean
 	fun CredDeleteW(targetName: WString, type: Int, flags: Int): Boolean
+	fun CredEnumerateW(filter: WString, flags: Int, count: com.sun.jna.ptr.IntByReference, credentials: PointerByReference): Boolean
 	fun CredFree(buffer: Pointer)
 
 	companion object {
@@ -563,11 +602,13 @@ internal interface Advapi32 : StdCallLibrary {
 	}
 }
 
-class DesktopAppPaths {
-	val configDirectory: File = appDataRoot().resolve("Yanamix")
-	val cacheDirectory: File = desktopCacheDirectory()
+class DesktopAppPaths(private val portableProfile: DesktopPortableProfile? = DesktopPortableRuntime.profile) {
+	val configDirectory: File = portableProfile?.dataDirectory?.toFile() ?: appDataRoot().resolve("Yanamix")
+	val cacheDirectory: File = portableProfile?.dataDirectory?.resolve("cache")?.toFile() ?: desktopCacheDirectory()
 	val databaseDirectory: File = configDirectory.resolve("database")
-	val downloadsDirectory: File = File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
+	val downloadsDirectory: File = portableProfile?.dataDirectory?.resolve("downloads")?.toFile()
+		?: File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
+	val credentialPrefix: String = portableProfile?.credentialPrefix ?: "Yanamix/"
 	// 弹幕导入字体文件目录（app 私有 config 区，ADR-0035）。
 	val fontsDirectory: File = configDirectory.resolve("fonts")
 	// 应用日志滚动文件目录。放 config 区而非 cache 区：cache 可被系统/清理工具回收，而日志要跨进程存活。

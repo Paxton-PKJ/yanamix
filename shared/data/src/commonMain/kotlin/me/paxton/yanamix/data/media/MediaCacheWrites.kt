@@ -381,9 +381,9 @@ internal class MediaCacheWrites(
             context = LogContext(
                 domain = LogDomain.Library,
                 extras = mapOf(
-                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                    LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                         scope.serverId.value, scope.userId.value, "retirement", cacheKey,
-                    ).stableLogId(),
+                    ),
                     LogContext.EXTRA_CACHE_GC_ACTION to "retire_endpoint_family",
                     LogContext.EXTRA_CACHE_RETIRED_KEYS to retired.size.toString(),
                     LogContext.EXTRA_CACHE_GC_CANDIDATES to affectedMediaIds.size.toString(),
@@ -1157,9 +1157,9 @@ internal class MediaCacheWrites(
             context = LogContext(
                 domain = LogDomain.Library,
                 extras = mapOf(
-                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                    LogContext.EXTRA_CACHE_IDENTITY to stableCacheLogId(
                         scope.serverId.value, scope.userId.value, "gc", "reference-safe",
-                    ).stableLogId(),
+                    ),
                     LogContext.EXTRA_CACHE_GC_ACTION to "reference_safe_scope_gc",
                 ),
             ),
