@@ -483,6 +483,138 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(2, useCase.completedPositions.size)
     }
 
+    @Test
+    fun lateReportStartSuccessAndFailureAfterCloseOrStopAreIgnoredSafely() = runTest {
+        // Case 1: late reportStart Success after close() must be ignored and must not latch started.
+        run {
+            val startEntered = CompletableDeferred<Unit>()
+            val startRelease = CompletableDeferred<Unit>()
+            val useCase = RecordingPlaybackUseCase(
+                onStart = {
+                    startEntered.complete(Unit)
+                    startRelease.await()
+                },
+            )
+            val bridge = bridge(useCase, initialPosition = 5.seconds)
+            val startPos = bridge.markPlayingObserved()
+            val startJob = async { bridge.reportStartedWithOutcome(startPos) }
+            startEntered.await()
+
+            assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(30.seconds))))
+            assertIs<DomainResult.Success<Unit>>(bridge.close(finalPosition = 30.seconds, playbackStarted = true, progressObserved = true))
+
+            startRelease.complete(Unit)
+            val lateOutcome = startJob.await()
+            assertIs<DomainResult.Success<Unit>>(lateOutcome.result)
+            assertTrue(lateOutcome.ignoredAfterTerminal)
+
+            // Post-close progress remains suppressed.
+            assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(45.seconds))))
+            assertEquals(listOf(30.seconds), useCase.progressPositions)
+            assertEquals(listOf(30.seconds), useCase.stoppedPositions)
+        }
+
+        // Case 2: late reportStart Failure after reportStopped() must be ignored safely.
+        run {
+            val startEntered = CompletableDeferred<Unit>()
+            val startRelease = CompletableDeferred<Unit>()
+            val useCase = RecordingPlaybackUseCase(
+                startResult = DomainResult.Failure(me.paxton.yanamix.domain.error.PlaybackError.NetworkFailure("offline")),
+                onStart = {
+                    startEntered.complete(Unit)
+                    startRelease.await()
+                },
+            )
+            val bridge = bridge(useCase, initialPosition = 5.seconds)
+            val startPos = bridge.markPlayingObserved()
+            val startJob = async { bridge.reportStartedWithOutcome(startPos) }
+            startEntered.await()
+
+            assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
+
+            startRelease.complete(Unit)
+            val lateOutcome = startJob.await()
+            assertIs<DomainResult.Success<Unit>>(lateOutcome.result)
+            assertTrue(lateOutcome.ignoredAfterTerminal)
+        }
+    }
+
+    @Test
+    fun closeRecordsLocalProgressBeforeStopOnlyWhenObservedAndNotYetReported() = runTest {
+        // Case 1: progressObserved = true, neither started nor progressReported -> records Checkpoint before stop.
+        run {
+            val useCase = RecordingPlaybackUseCase()
+            val bridge = bridge(useCase, initialPosition = 0.seconds)
+            assertIs<DomainResult.Success<Unit>>(
+                bridge.close(finalPosition = 42.seconds, playbackStarted = true, progressObserved = true),
+            )
+            assertEquals(listOf(42.seconds), useCase.progressPositions)
+            assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
+            assertEquals(listOf(42.seconds), useCase.stoppedPositions)
+        }
+
+        // Case 2: progressObserved = false (Playing only, no progress event) -> skips reportProgress.
+        run {
+            val useCase = RecordingPlaybackUseCase()
+            val bridge = bridge(useCase, initialPosition = 10.seconds)
+            assertIs<DomainResult.Success<Unit>>(
+                bridge.close(finalPosition = 10.seconds, playbackStarted = true, progressObserved = false),
+            )
+            assertTrue(useCase.progressPositions.isEmpty())
+            assertEquals(listOf(10.seconds), useCase.stoppedPositions)
+        }
+
+        // Case 3: progress already reported -> skips duplicate reportProgress on close.
+        run {
+            val useCase = RecordingPlaybackUseCase()
+            val bridge = bridge(useCase, initialPosition = 0.seconds)
+            bridge.markPlayingObserved()
+            assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(42.seconds))))
+            assertIs<DomainResult.Success<Unit>>(
+                bridge.close(finalPosition = 42.seconds, playbackStarted = true, progressObserved = true),
+            )
+            assertEquals(listOf(42.seconds), useCase.progressPositions)
+            assertEquals(listOf(42.seconds), useCase.stoppedPositions)
+        }
+    }
+
+    @Test
+    fun concurrentReportCompletedConfirmationRunsWhileReportStartIsInFlight() = runTest {
+        val startEntered = CompletableDeferred<Unit>()
+        val startRelease = CompletableDeferred<Unit>()
+        val completedEntered = CompletableDeferred<Unit>()
+        val completedRelease = CompletableDeferred<Unit>()
+        val useCase = RecordingPlaybackUseCase(
+            onStart = {
+                startEntered.complete(Unit)
+                startRelease.await()
+            },
+            onCompleted = {
+                completedEntered.complete(Unit)
+                completedRelease.await()
+            },
+        )
+        val bridge = bridge(useCase, initialPosition = 0.seconds)
+        val startPos = bridge.markPlayingObserved()
+        val startJob = async { bridge.reportStartedWithOutcome(startPos) }
+        startEntered.await()
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(90.seconds))))
+        val completedJob = async { bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted()) }
+        completedEntered.await()
+
+        // Late reportStart finishes while reportCompleted confirmation is in flight -> ignored safely.
+        startRelease.complete(Unit)
+        val lateStart = startJob.await()
+        assertTrue(lateStart.ignoredAfterTerminal)
+
+        completedRelease.complete(Unit)
+        val completedOutcome = completedJob.await()
+        assertIs<DomainResult.Success<Unit>>(completedOutcome.result)
+        assertTrue(completedOutcome.completionReported)
+        assertEquals(listOf(90.seconds), useCase.completedPositions)
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",
@@ -512,6 +644,7 @@ class PlayerPlaybackEventBridgeTest {
         private val stopResultProvider: (() -> DomainResult<Unit>)? = null,
         private val completedResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val closeResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val onStart: (suspend () -> Unit)? = null,
         private val onStop: (suspend () -> Unit)? = null,
         private val onCompleted: (suspend () -> Unit)? = null,
         private val completedGate: CompletableDeferred<Unit>? = null,
@@ -529,6 +662,7 @@ class PlayerPlaybackEventBridgeTest {
         override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = error("not needed")
 
         override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
+            onStart?.invoke()
             startedPositions += position
             return startResult
         }
