@@ -167,11 +167,11 @@ fun YanamixApp(
         createApplication = { error("Pre-built KoinApplication must be reused") },
     ) {
         ProvideAppDisplayLanguage(AppLanguageSettings.lockedDisplayLanguage) {
-            ResolvedYanamixTheme { globalTheme ->
-                AdaptiveScaffold(
-                    inputMode = inputMode,
-                    uiFormFactor = uiFormFactor,
-                ) {
+            AdaptiveScaffold(
+                inputMode = inputMode,
+                uiFormFactor = uiFormFactor,
+            ) {
+                ResolvedYanamixTheme { globalTheme ->
                     AppShell(
                         globalTheme = globalTheme,
                         platformDiagnosticsConfig = platformDiagnosticsConfig,

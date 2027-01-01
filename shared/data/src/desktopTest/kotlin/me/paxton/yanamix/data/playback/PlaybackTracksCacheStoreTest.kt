@@ -6,27 +6,50 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.media.CacheCoordinationEvent
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAudioTrack
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceId
+import me.paxton.yanamix.datasource.api.DatasourceIdentity
+import me.paxton.yanamix.datasource.api.DatasourceKind
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
+import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceSubtitleTrack
 import me.paxton.yanamix.datasource.api.DatasourceVideoTrack
+import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
+import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PlaybackSessionId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
+import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
+import me.paxton.yanamix.playback.testing.PlaybackTestMediaPlayerFactory
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
@@ -348,6 +371,182 @@ class PlaybackTracksCacheStoreTest {
             executor.shutdown()
             driver.close()
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolvePlaybackSkipsStaleCacheWriteOnSameSessionCacheClearAndStillReturnsSuccess() = runTest {
+        val secretToken = "secret-playback-clear-token"
+        val coordinatorEvents = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { coordinatorEvents += it }
+        val lifecycle = SqlCacheLifecycle(cache, inFlightCoordinator = coordinator)
+        val fencedStore = PlaybackTracksCacheStore(cache = cache, clock = { 1_000L }, sqlCacheLifecycle = lifecycle)
+        val settingsStore = InMemorySettingsStore().apply {
+            writeString(
+                "emby.servers",
+                """{"servers":[{"id":"${serverId.value}","name":"One","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"${userId.value}","userName":"Demo"}}]}""",
+            )
+        }
+        val tokenStore = InMemoryTokenStore().apply {
+            write(RealServerRepository.tokenKey(serverId), secretToken)
+        }
+
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var playbackCalls = 0
+        val datasource = object : StubPlaybackDatasource() {
+            override suspend fun playback(
+                session: DatasourceAuthSession,
+                request: DatasourcePlaybackRequest,
+            ): DatasourceResult<DatasourcePlayback> {
+                val callIndex = ++playbackCalls
+                return if (callIndex == 1) {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                    DatasourceResult.Success(playback(sources = listOf(source(id = "stale:direct", mediaSourceId = "stale-file", container = "avi"))))
+                } else {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                    DatasourceResult.Success(playback(sources = listOf(source(id = "fresh:direct", mediaSourceId = "fresh-file", container = "mkv"))))
+                }
+            }
+        }
+        val useCase = RealPlaybackUseCase(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            systemLanguageProvider = object : SystemLanguageProvider {
+                override fun currentLanguageTag(): String = "en"
+            },
+            tokenStore = tokenStore,
+            resolver = DefaultPlaybackResolver(),
+            sessionManager = DefaultPlaybackSessionManager(sessionIdFactory = { PlaybackSessionId("ps-1") }),
+            playerFactory = PlaybackTestMediaPlayerFactory(),
+            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
+            playbackTracksCache = fencedStore,
+            playbackCacheCoordinator = coordinator,
+            sqlCacheLifecycle = lifecycle,
+        )
+
+        // 1. Start pre-clear resolvePlayback and suspend in datasource.playback.
+        val firstCall = async { useCase.resolvePlayback(ref) }
+        firstEntered.await()
+
+        // 2. Clear user cache under the exact same valid session.
+        lifecycle.invalidateUser(serverId, userId)
+
+        // 3. Before releasing firstCall, start post-clear resolvePlayback; it must isolate by writeEpoch.
+        val secondCall = async { useCase.resolvePlayback(ref) }
+        secondEntered.await()
+        releaseSecond.complete(Unit)
+        val secondSuccess = assertIs<DomainResult.Success<PlayerMedia>>(secondCall.await())
+        assertEquals("fresh:direct", secondSuccess.value.sources.single().id)
+        assertEquals("mkv", assertNotNull(fencedStore.read(ref, userId)).single().container)
+
+        // 4. Release pre-clear call: session is still valid so it must still return Success,
+        //    while skipping its stale cache write so fresh cached tracks are not overwritten.
+        releaseFirst.complete(Unit)
+        val firstSuccess = assertIs<DomainResult.Success<PlayerMedia>>(firstCall.await())
+        assertEquals("stale:direct", firstSuccess.value.sources.single().id)
+        assertEquals(2, playbackCalls, "Pre-clear and post-clear resolvePlayback must isolate by writeEpoch")
+        assertEquals("mkv", assertNotNull(fencedStore.read(ref, userId)).single().container)
+
+        // 5. Verify CacheIdentity.toString() redacts both token and writeEpoch.
+        assertTrue(coordinatorEvents.isNotEmpty())
+        coordinatorEvents.forEach { event ->
+            val text = event.identity.toString()
+            assertFalse(text.contains(secretToken), "CacheIdentity.toString() must redact token: $text")
+            assertFalse(text.contains("WriteEpoch("), "CacheIdentity.toString() must redact WriteEpoch: $text")
+            assertFalse(text.contains("java.lang.Object@"), "CacheIdentity.toString() must not expose epoch hash: $text")
+            assertTrue(text.contains("SessionCoordinationKey(redacted)"))
+            assertTrue(text.contains("WriteEpochCoordinationKey(redacted)"))
+        }
+    }
+
+    @Test
+    fun resolvePlaybackReturnsSuccessWhenSessionValidAndSourcePayloadsEmpty() = runTest {
+        val lifecycle = SqlCacheLifecycle(cache)
+        val fencedStore = PlaybackTracksCacheStore(cache = cache, clock = { 1_000L }, sqlCacheLifecycle = lifecycle)
+        val settingsStore = InMemorySettingsStore().apply {
+            writeString(
+                "emby.servers",
+                """{"servers":[{"id":"${serverId.value}","name":"One","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"${userId.value}","userName":"Demo"}}]}""",
+            )
+        }
+        val tokenStore = InMemoryTokenStore().apply {
+            write(RealServerRepository.tokenKey(serverId), "valid-token")
+        }
+        val datasource = object : StubPlaybackDatasource() {
+            override suspend fun playback(
+                session: DatasourceAuthSession,
+                request: DatasourcePlaybackRequest,
+            ): DatasourceResult<DatasourcePlayback> = DatasourceResult.Success(
+                playback(sources = listOf(source(mediaSourceId = null))),
+            )
+        }
+        val useCase = RealPlaybackUseCase(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            systemLanguageProvider = object : SystemLanguageProvider {
+                override fun currentLanguageTag(): String = "en"
+            },
+            tokenStore = tokenStore,
+            resolver = DefaultPlaybackResolver(),
+            sessionManager = DefaultPlaybackSessionManager(sessionIdFactory = { PlaybackSessionId("ps-1") }),
+            playerFactory = PlaybackTestMediaPlayerFactory(),
+            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
+            playbackTracksCache = fencedStore,
+            sqlCacheLifecycle = lifecycle,
+        )
+
+        val result = assertIs<DomainResult.Success<PlayerMedia>>(useCase.resolvePlayback(ref))
+        assertEquals("file-1:direct", result.value.sources.single().id)
+        assertNull(fencedStore.read(ref, userId), "Empty sourcePayloads skips cache write without failing playback")
+    }
+
+    private class InMemorySettingsStore : SettingsStore {
+        private val strings = mutableMapOf<String, String>()
+        private val booleans = mutableMapOf<String, Boolean>()
+        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) strings.remove(key) else strings[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
+        override suspend fun writeBoolean(key: String, value: Boolean?) {
+            if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+
+    private class InMemoryTokenStore : TokenStore {
+        private val tokens = mutableMapOf<String, String>()
+        override suspend fun read(key: String): String? = tokens[key]
+        override suspend fun write(key: String, value: String?) {
+            if (value == null) tokens.remove(key) else tokens[key] = value
+        }
+        override suspend fun invalidate(key: String) {
+            tokens.remove(key)
+        }
+    }
+
+    private abstract class StubPlaybackDatasource : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
+        override val capabilities = DatasourceCapabilities()
+        override suspend fun testConnection(request: me.paxton.yanamix.datasource.api.DatasourceConnectionRequest) = error("unused")
+        override suspend fun authenticate(request: me.paxton.yanamix.datasource.api.DatasourceAuthRequest) = error("unused")
+        override suspend fun restoreSession(session: DatasourceAuthSession) = error("unused")
+        override suspend fun logout(session: DatasourceAuthSession) = error("unused")
+        override suspend fun libraries(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.LibraryQuery) = error("unused")
+        override suspend fun browse(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.MediaQuery) = error("unused")
+        override suspend fun latest(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.MediaQuery) = error("unused")
+        override suspend fun search(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.SearchQuery) = error("unused")
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef) = error("unused")
+        override suspend fun personDetails(session: DatasourceAuthSession, ref: me.paxton.yanamix.domain.id.PersonRef) = error("unused")
+        override suspend fun genres(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.GenreQuery) = error("unused")
+        override suspend fun watchHistory(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.MediaQuery) = error("unused")
+        override suspend fun favorites(session: DatasourceAuthSession, query: me.paxton.yanamix.domain.media.MediaQuery) = error("unused")
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, isFavorite: Boolean) = error("unused")
+        override fun playbackReporter(session: DatasourceAuthSession) = null
     }
 
     private fun playback(

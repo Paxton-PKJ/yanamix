@@ -184,8 +184,8 @@ internal fun DetailsEntryContent(
                     if (ref.serverId.value in session.blockedSyncServers) {
                         session.showBlockedServerPrompt(ref.serverId)
                     } else {
-                        // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
-                        // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
+                        // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：供平台侧按需处理竖屏窗口适配
+                        // （桌面端）；Android 端不锁定屏幕方向，横屏该回调为空实现，不影响。
                         if (presentation.orientationUi == OrientationUi.PortraitUi) {
                             presentation.onPortraitPlayerNavigationRequested()
                         }

@@ -39,6 +39,9 @@ import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
+import me.paxton.yanamix.data.media.SessionCoordinationKey
+import me.paxton.yanamix.data.media.SessionFingerprint
+import me.paxton.yanamix.data.media.WriteEpochCoordinationKey
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.RealDataChangeBus
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
@@ -3319,7 +3322,22 @@ class PendingOperationSynchronizerTest {
         var alphaCommitRan = false
         val inFlightJob = async {
             coordinator.execute(
-                identity = CacheIdentity(alphaId.value, "user-a", "media-list", "k1"),
+                identity = CacheIdentity(
+                    serverId = alphaId.value,
+                    userId = "user-a",
+                    kind = "media-list",
+                    cacheKey = "k1",
+                    sessionScope = SessionCoordinationKey.of(
+                        SessionFingerprint(
+                            sessionId = "session-a",
+                            userId = "user-a",
+                            accessToken = "token-a",
+                            serverUrl = "https://alpha.example.com",
+                            authState = DatasourceAuthState.Authenticated,
+                        ),
+                    ),
+                    writeEpoch = WriteEpochCoordinationKey.of(alphaEpochBefore),
+                ),
                 intent = CacheRefreshIntent.ForceRefresh,
             ) { commitIfCurrent ->
                 inFlightEntered.complete(Unit)
