@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.details
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -8,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapLatest
@@ -23,6 +25,7 @@ import me.paxton.yanamix.data.sync.FailedOperationsStore
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
@@ -150,34 +153,101 @@ class DetailsStateHolder(
         pendingOperationStore?.let { store ->
             scope.launch {
                 refreshFailedOperations(store)
-                store.stateChanges.collect { refreshFailedOperations(store) }
+                store.stateChanges
+                    .catch { cause ->
+                        if (cause is CancellationException) throw cause
+                        reportFailedOperationsError(
+                            DomainError.StorageFailure(
+                                message = "Failed to observe failed sync operations.",
+                                cause = cause::class.simpleName ?: "Throwable",
+                                code = DomainErrorCode.SyncQueueReadFailed,
+                            ),
+                        )
+                    }
+                    .collect { refreshFailedOperations(store) }
             }
         }
     }
 
     private suspend fun refreshFailedOperations(store: FailedOperationsStore) {
         if (_state.value !is DetailsUiState.Content) return
-        val allFailed = store.failedOperations()
+        val result = try {
+            store.failedOperations()
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (cause: Throwable) {
+            DomainResult.Failure(
+                DomainError.StorageFailure(
+                    message = "Failed to read failed sync operations.",
+                    cause = cause::class.simpleName ?: "Throwable",
+                    code = DomainErrorCode.SyncQueueReadFailed,
+                ),
+            )
+        }
         // 读队列会挂起；挂起期间选集、已看、选轨都可能已变。按挂起后的最新状态过滤并只替换本字段，
         // 不拿挂起前的快照整体写回。
         val current = _state.value as? DetailsUiState.Content ?: return
-        val mediaIds = buildSet {
-            add(ref.mediaId.value)
-            current.detail.seasons.forEach { add(it.id.value) }
-            current.detail.episodes.forEach { add(it.id.value) }
+        when (result) {
+            is DomainResult.Success -> {
+                val mediaIds = buildSet {
+                    add(ref.mediaId.value)
+                    current.detail.seasons.forEach { add(it.id.value) }
+                    current.detail.episodes.forEach { add(it.id.value) }
+                }
+                val failed = result.value.filter { it.serverId == ref.serverId.value && it.entityId in mediaIds }
+                if (current.failedOperations != failed || current.failedOperationsError != null) {
+                    _state.value = current.copy(
+                        failedOperations = failed,
+                        failedOperationsError = null,
+                    )
+                }
+            }
+            is DomainResult.Failure -> {
+                reportFailedOperationsError(result.error)
+            }
         }
-        val failed = allFailed.filter { it.serverId == ref.serverId.value && it.entityId in mediaIds }
-        if (current.failedOperations != failed) _state.value = current.copy(failedOperations = failed)
     }
 
     fun retryFailed(operationId: Long) {
         val store = pendingOperationStore ?: return
-        scope.launch { store.retryFailedOperation(operationId) }
+        runFailedOperationAction { store.retryFailedOperation(operationId) }
     }
 
     fun discardFailed(operationId: Long) {
         val store = pendingOperationStore ?: return
-        scope.launch { store.discardFailedOperation(operationId) }
+        runFailedOperationAction { store.discardFailedOperation(operationId) }
+    }
+
+    private fun runFailedOperationAction(block: suspend () -> DomainResult<Unit>) {
+        val current = _state.value as? DetailsUiState.Content
+        if (current?.failedOperationsError != null) {
+            _state.value = current.copy(failedOperationsError = null)
+        }
+        scope.launch {
+            val result = try {
+                block()
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Throwable) {
+                DomainResult.Failure(
+                    DomainError.StorageFailure(
+                        message = "Failed to update failed sync operation.",
+                        cause = cause::class.simpleName ?: "Throwable",
+                        code = DomainErrorCode.SyncQueueActionFailed,
+                    ),
+                )
+            }
+            if (result is DomainResult.Failure) {
+                reportFailedOperationsError(result.error)
+            }
+        }
+    }
+
+    private fun reportFailedOperationsError(error: DomainError) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        if (current.failedOperationsError != error) {
+            _state.value = current.copy(failedOperationsError = error)
+        }
     }
 
     /**

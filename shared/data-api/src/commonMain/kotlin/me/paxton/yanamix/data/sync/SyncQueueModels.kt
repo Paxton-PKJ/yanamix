@@ -1,5 +1,7 @@
 package me.paxton.yanamix.data.sync
 
+import me.paxton.yanamix.domain.error.DomainError
+
 /**
  * ADR-0072 决策 D 的三档判据，**声明顺序即优先级升序**（`None` 最低、`Blocked` 最高），
  * 故调用方可用 `maxByOrNull { it.ordinal }` 取聚合档位。
@@ -46,3 +48,16 @@ data class SyncQueueSnapshot(
     /** 该档对应的计数：Blocked 档 = 被暂停的服务器数，Failed 档 = 失败行数，Backlog 档 = 积压行数。 */
     val attentionCount: Int,
 )
+
+/**
+ * Typed observation state for `SyncQueueObserver`, preserving ADR-0072 Decision C:
+ * [Loading] (not yet read), [Ready] (read succeeded, possibly empty), and [Error]
+ * (storage read failed after bounded retries) are distinct states.
+ */
+sealed interface SyncQueueObservation {
+    data object Loading : SyncQueueObservation
+
+    data class Ready(val snapshot: SyncQueueSnapshot) : SyncQueueObservation
+
+    data class Error(val error: DomainError.StorageFailure) : SyncQueueObservation
+}

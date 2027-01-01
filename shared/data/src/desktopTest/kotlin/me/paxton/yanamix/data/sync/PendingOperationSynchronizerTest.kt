@@ -48,6 +48,7 @@ import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.media.SharedScopeMediaGc
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
@@ -58,7 +59,6 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceUser
-import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -1163,7 +1163,10 @@ class PendingOperationSynchronizerTest {
 
         datasource.favoriteFailures["server-1"] = null
         monitor.setOnline(false)
-        assertTrue(store.retryFailed(operation.id) is PendingOperationStore.FailedRetryResult.Requeued)
+        assertTrue(
+            assertIs<DomainResult.Success<PendingOperationStore.FailedRetryResult>>(store.retryFailed(operation.id)).value
+                is PendingOperationStore.FailedRetryResult.Requeued,
+        )
         testScheduler.advanceUntilIdle()
         assertEquals(1, datasource.favoriteCalls["server-1"], "offline retry must not send a request")
         assertEquals(1L, store.countByBucket("server-1", "user-1", "media-retry"))
@@ -1717,7 +1720,7 @@ class PendingOperationSynchronizerTest {
         }
         runCurrent()
         assertFalse(waitCancel.isCompleted)
-        assertTrue(store.cancelPending(sCancel.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(sCancel.id))
         runCurrent()
         assertTrue(waitCancel.isCompleted, "Waiter must resolve after cancelPending")
         assertIs<me.paxton.yanamix.domain.error.DomainResult.Failure>(waitCancel.await())
@@ -1729,7 +1732,7 @@ class PendingOperationSynchronizerTest {
         }
         runCurrent()
         assertFalse(waitClear.isCompleted)
-        assertEquals(1, store.clearQueue())
+        assertEquals(DomainResult.Success(1), store.clearQueue())
         runCurrent()
         assertTrue(waitClear.isCompleted, "Waiter must resolve after clearQueue")
         assertIs<me.paxton.yanamix.domain.error.DomainResult.Failure>(waitClear.await())
@@ -2836,7 +2839,7 @@ class PendingOperationSynchronizerTest {
 
         // 2. Manual stops cancelled via cancelPending / clearQueue leave zero tracking residue.
         val manualCancel = store.enqueueStop(stopReport("media-manual-cancel"), lastPlayedEpochMs = now, clientPlaybackSessionId = "c-mc")
-        assertTrue(store.cancelPending(manualCancel.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(manualCancel.id))
         store.enqueueStop(stopReport("media-manual-clear"), lastPlayedEpochMs = now, clientPlaybackSessionId = "c-mcl")
         // Clear only the manual-clear stop by cancelling it; then verify clearQueue on another server/bucket.
         val switchedStop = store.enqueueStop(
@@ -5025,12 +5028,12 @@ class PendingOperationSynchronizerTest {
         assertEquals(setOf("server-1", "server-2"), synchronizer.blockedServers.value)
 
         // Cancelling only one of two blocked rows on server-1 must keep server-1 blocked.
-        assertTrue(store.cancelPending(firstServer1Op.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(firstServer1Op.id))
         testScheduler.advanceUntilIdle()
         assertEquals(setOf("server-1", "server-2"), synchronizer.blockedServers.value)
 
         // Cancelling the last remaining Pending row on server-1 prunes its BlockedScope while leaving server-2 blocked.
-        assertTrue(store.cancelPending(secondServer1Op.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(secondServer1Op.id))
         testScheduler.advanceUntilIdle()
         assertFalse(synchronizer.isBlocked(ServerId("server-1")))
         assertEquals(setOf("server-2"), synchronizer.blockedServers.value)
@@ -5080,11 +5083,11 @@ class PendingOperationSynchronizerTest {
         testScheduler.advanceUntilIdle()
         assertEquals(setOf("server-1", "server-2"), synchronizer.blockedServers.value)
 
-        assertEquals(1, store.clearQueue(serverId = "server-1"))
+        assertEquals(DomainResult.Success(1), store.clearQueue(serverId = "server-1"))
         testScheduler.advanceUntilIdle()
         assertEquals(setOf("server-2"), synchronizer.blockedServers.value)
 
-        assertEquals(1, store.clearQueue())
+        assertEquals(DomainResult.Success(1), store.clearQueue())
         testScheduler.advanceUntilIdle()
         assertEquals(emptySet(), synchronizer.blockedServers.value)
 
@@ -5134,7 +5137,7 @@ class PendingOperationSynchronizerTest {
         assertEquals(setOf("server-1"), synchronizer.blockedServers.value)
 
         // Cancelling user-1's row prunes (server-1, user-1); user-2's residual scope stays blocked without blocking user-1.
-        assertTrue(store.cancelPending(loggedInOp.id))
+        assertEquals(DomainResult.Success(true), store.cancelPending(loggedInOp.id))
         testScheduler.advanceUntilIdle()
         assertFalse(synchronizer.isBlocked(ServerId("server-1")))
         assertEquals(listOf("user-2"), store.pendingOperations().map { it.userId })

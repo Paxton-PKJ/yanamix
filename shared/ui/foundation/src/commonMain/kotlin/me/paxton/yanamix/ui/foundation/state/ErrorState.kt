@@ -87,6 +87,8 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     DomainErrorCode.DanmakuProviderBusinessFailure,
     DomainErrorCode.DanmakuProviderRequestFailure,
     DomainErrorCode.DanmakuBindingSaveFailed,
+    DomainErrorCode.SyncQueueReadFailed,
+    DomainErrorCode.SyncQueueActionFailed,
     -> UiText.Raw(presentDomainErrorCode(errorCode))
     null -> UiText.Raw(message)
 }

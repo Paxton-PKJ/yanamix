@@ -265,6 +265,7 @@ val dataRealServerModule get() = module {
             scope = get<DataResources>().scope,
             // 生产值 Dispatchers.IO（同 storageContext，ADR-0051）
             context = Dispatchers.IO,
+            logger = getOrNull(),
         )
     } onClose { it?.close() }
     single {
