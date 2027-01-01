@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.focus.FocusRequester
 import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.sync.SyncAttention
@@ -62,6 +63,7 @@ internal fun appNavigationItemsWithSyncBadge(
     aggregationEnabled: Boolean,
     syncBadge: YanamixNavigationBadge?,
     strings: AppShellStrings = resolveAppShellStrings(),
+    syncFocusRequester: FocusRequester? = null,
 ): List<YanamixNavigationItem> = listOfNotNull(
     // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。
     YanamixNavigationItem(
@@ -113,6 +115,7 @@ internal fun appNavigationItemsWithSyncBadge(
         selected = false,
         placement = YanamixNavigationPlacement.Bottom,
         badge = syncBadge,
+        focusRequester = syncFocusRequester,
     ),
     YanamixNavigationItem(
         id = NavId.Settings,

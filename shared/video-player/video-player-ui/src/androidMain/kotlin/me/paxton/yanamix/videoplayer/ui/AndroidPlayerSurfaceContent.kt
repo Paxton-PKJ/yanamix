@@ -91,6 +91,12 @@ internal actual fun PlatformPlayerSurfaceContent(
         // 能力缺席时值为 null，commonMain 据此不启用对应竖向手势。
         val (brightnessFraction, onBrightnessChange) = rememberWindowBrightnessController()
         val (volumeFraction, onVolumeChange) = rememberSystemVolumeController()
+        val effectiveAutoHideTimeout = rememberAndroidEffectiveAutoHideTimeout(interactionOptions.autoHideTimeout)
+        val effectiveInteractionOptions = if (effectiveAutoHideTimeout == interactionOptions.autoHideTimeout) {
+            interactionOptions
+        } else {
+            interactionOptions.copy(autoHideTimeout = effectiveAutoHideTimeout)
+        }
 
         if (videoSurface != null) {
             // MediaMP owns its PlayerView/SurfaceView. Mount it even before the first frame.
@@ -146,7 +152,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
-            interactionOptions = interactionOptions,
+            interactionOptions = effectiveInteractionOptions,
             seekPreviewImageUrl = seekPreviewImageUrl,
             speedBoost = speedBoost,
             batteryPercent = batteryPercent,

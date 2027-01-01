@@ -12,6 +12,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,16 +39,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -118,6 +127,8 @@ internal fun PlayerSpeedColumn(
     modifier: Modifier = Modifier,
     speedBoostActive: Boolean = false,
     onToggleSpeedBoost: (() -> Unit)? = null,
+    valueButtonFocusRequester: FocusRequester? = null,
+    restoreValueFocusVersion: Int = 0,
 ) {
     // 收起态数值与 +/- 以「原始百分之一倍」为准（round(rate*100)，夹到 [25,400]）——不吸附 0.25 档，
     // 这样 0.1× 步进的中间档（如 1.1×、1.35×）能如实显示；轮盘中心定位另用 0.25 档对齐（见下）。
@@ -150,6 +161,27 @@ internal fun PlayerSpeedColumn(
     val transitioning = capsuleHeight != targetHeight
     LaunchedEffect(transitioning) { onTransitioningChange(transitioning) }
 
+    val wheelFocusRequester = remember { FocusRequester() }
+    var pendingValueFocus by remember { mutableStateOf(false) }
+    var lastHandledRestoreVersion by remember { mutableStateOf(restoreValueFocusVersion) }
+    if (restoreValueFocusVersion != lastHandledRestoreVersion) {
+        lastHandledRestoreVersion = restoreValueFocusVersion
+        pendingValueFocus = true
+    }
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            runCatching { wheelFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(expanded, transitioning, pendingValueFocus) {
+        if (!expanded && !transitioning && pendingValueFocus && valueButtonFocusRequester != null) {
+            runCatching { valueButtonFocusRequester.requestFocus() }
+            pendingValueFocus = false
+        }
+    }
+
     Column(
         modifier = modifier.alpha(alpha),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -161,7 +193,20 @@ internal fun PlayerSpeedColumn(
                 .width(scaledControlWidth)
                 .height(capsuleHeight)
                 .clip(RoundedCornerShape(cornerRadiusL))
-                .background(Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha)),
+                .background(Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha))
+                .onPreviewKeyEvent { event ->
+                    if (expanded && isOverlayDismissKey(event.key)) {
+                        if (event.type == KeyEventType.KeyDown) {
+                            pendingValueFocus = true
+                            onExpandedChange(false)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .focusRequester(wheelFocusRequester)
+                .focusable(enabled = expanded),
         ) {
             // 内容交叉淡入淡出：收起三分区 ↔ 展开轮盘。与高度伸展共用时长同步启停（B-Q4）。
             Crossfade(
@@ -201,6 +246,7 @@ internal fun PlayerSpeedColumn(
                         strings = strings,
                         contentColor = contentColor,
                         collapsedHeight = collapsedHeight,
+                        valueButtonFocusRequester = valueButtonFocusRequester,
                     )
                 }
             }
@@ -257,6 +303,7 @@ private fun PlaybackSpeedCollapsedContent(
     strings: PlayerOverlayStrings,
     contentColor: Color,
     collapsedHeight: Dp,
+    valueButtonFocusRequester: FocusRequester? = null,
 ) {
     // 收起态三分区用 requiredHeight 恒定为收起态高度 + 顶部对齐锚定（B2-Q5）：与轮盘同理，Crossfade 期间
     // 胶囊高度在收起↔展开间伸展，若三分区 fillMaxSize 会跟着每帧重新三等分、字体上下窜动。固定为 collapsedHeight 令其
@@ -289,7 +336,15 @@ private fun PlaybackSpeedCollapsedContent(
             enabled = interactive,
             contentDescription = strings.playbackSpeed,
             stateDescription = speedStateText,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (valueButtonFocusRequester != null) {
+                        Modifier.focusRequester(valueButtonFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) { _ ->
             // 数值方向性滚动过渡（B3-Q1/Q2）：点 +（值增大）旧值上移出、新值从下进（向上滚）；点 −（值减小）
             // 反向。方向由 AnimatedContent 内比较 target 与上一次 initial 值判定（Q3：无需调用方传差值）。

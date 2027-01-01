@@ -1,13 +1,7 @@
 package me.paxton.yanamix.ui.foundation.component
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -39,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,8 +45,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -137,6 +130,7 @@ fun YanamixNavigationScaffold(
     onSidebarServersReordered: (List<String>) -> Unit = {},
     sidebarSortingExitSignal: Any? = null,
     onSidebarSortingChanged: (Boolean) -> Unit = {},
+    portraitNavigationScrimContentDescription: String = appStringResource(AppStrings.navigation_close),
     /**
      * 覆盖层槽位：在**导航内容、底部导航栏与竖屏 Drawer 展开层之上**渲染，且位于毛玻璃上下文
      * （[LocalNavigationFrosted] / [LocalFrostedPageBackground]）**之内**。
@@ -369,6 +363,10 @@ fun YanamixNavigationScaffold(
             sidebarScrimAlpha = frostedSidebarScrimAlpha,
         )
     }
+    val modalOverlayRegistry = remember { ModalOverlayRegistry() }
+    val backgroundModalIsolationModifier = Modifier.modalOverlayBackgroundIsolation(
+        isolated = modalOverlayRegistry.hasActiveOverlay,
+    )
     Box(modifier = Modifier.fillMaxSize()) {
         if (frostedVisible) {
             NavigationFrostedBackdrop(
@@ -383,192 +381,190 @@ fun YanamixNavigationScaffold(
         CompositionLocalProvider(
             LocalNavigationFrosted provides frostedContext,
             LocalFrostedPageBackground provides frostedPageBackground,
+            LocalModalOverlayRegistry provides modalOverlayRegistry,
         ) {
     when (layout) {
-        YanamixNavigationLayout.Bottom -> Box(
-            modifier = scaffoldModifier
-                .fillMaxSize()
-                .then(exitSortingOnUnconsumedTapModifier),
-        ) {
-            Scaffold(
-                // 毛玻璃模式下容器透明，露出下方铺满整窗的模糊背景图；否则不透明 background。
-                // 容器底色改由 scaffoldContainerBackground 在绘制期画（覆盖同一区域，含底部导航栏之下）。
-                modifier = Modifier.fillMaxSize().then(scaffoldContainerBackground),
-                containerColor = Color.Transparent,
-                contentColor = scaffoldContentColor,
-                snackbarHost = snackbarHost,
-                bottomBar = {
-                    if (showNavigation) {
-                        BottomNavigation(
-                            items = compactItems,
-                            onItemSelected = { id ->
-                                exitSidebarSorting()
-                                onItemSelected(id)
-                            },
-                        )
-                    }
-                },
-            ) { padding ->
-                // 壳层只负责「竖屏根页汉堡」的顶部避让；子页返回按钮已下沉到条目内，其避让由页面内的
-                // PageBackAction 自行叠加（随页面一起滑动），故此处不再为返回预留空间。
-                val showHamburger = canOpenPortraitNavigation && backLabel == null
-                val topSafeInset = yanamixSafeDrawingTopInset()
-                val portraitActionContentTopPadding = if (topSafeInset > 0.dp) {
-                    topSafeInset + spacingS + PortraitNavigationActionSize / 2
-                } else {
-                    spacingS + PortraitNavigationActionSize
-                }
-                val portraitContentPadding = if (showHamburger) {
-                    TopAddedPaddingValues(
-                        base = padding,
-                        extraTop = portraitActionContentTopPadding,
-                    )
-                } else if (contentTopInset > 0.dp) {
-                    TopAddedPaddingValues(base = padding, extraTop = contentTopInset)
-                } else {
-                    padding
-                }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Box(
-                        // 内容区毛玻璃遮罩：只铺在内容区（非底部导航栏），承接原「整窗内容遮罩」的职责。
-                        // 非毛玻璃态为完全不透明 background；毛玻璃态缓动到半透明，露出下方模糊图。
-                        modifier = Modifier.fillMaxSize().then(frostedContentPanelBackground),
-                    ) {
-                        content(portraitContentPadding)
-                    }
-                    // 竖屏左上角汉堡（打开导航）浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
-                    // 随页面横向滑动，不再由壳层渲染。此处仅在「根页（backLabel == null，无返回）」显示汉堡；
-                    // push 到子页时 backLabel 立刻非空，汉堡 fadeOut，返回浮层随新页从右滑入完成交接。
-                    PortraitNavigationAction(
-                        visible = canOpenPortraitNavigation && backLabel == null,
-                        onOpenNavigation = {
-                            exitSidebarSorting()
-                            portraitNavigationExpanded = true
-                        },
-                        // 聚合只看 **Bottom 区**（ADR-0072 决策 G-5）：悬浮按钮打开的是 Drawer，
-                        // 而角标要回答的问题是「抽屉里有没有值得一看的东西」。Main 区项（服务器 / 媒体库 /
-                        // 收藏…）是常驻导航入口，它们的角标不该把汉堡按钮点亮。
-                        // 档位高低由枚举声明顺序决定（`maxByOrNull` 用 ordinal）。
-                        badge = items
-                            .filter { it.placement == YanamixNavigationPlacement.Bottom }
-                            .mapNotNull { it.badge }
-                            .maxByOrNull { it.severity },
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Start)
-                            .padding(start = spacingS, top = spacingS)
-                            .zIndex(1f),
-                    )
-                }
-            }
-            // 竖屏侧边栏展开时需覆盖整个应用纵轴（含底部导航栏），因此遮罩与侧边栏置于
-            // Scaffold 之上整窗渲染，而不是落在 Scaffold 内容槽内被底部导航栏盖住。
-            AnimatedVisibility(
-                visible = portraitNavigationExpanded,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize(),
+        YanamixNavigationLayout.Bottom -> {
+            val portraitNavigationTriggerFocusRequester = remember { FocusRequester() }
+            Box(
+                modifier = scaffoldModifier
+                    .fillMaxSize()
+                    .then(exitSortingOnUnconsumedTapModifier),
             ) {
-                val closeNavigationDescription = appStringResource(AppStrings.navigation_close)
-                Box(
+                Scaffold(
+                    // 毛玻璃模式下容器透明，露出下方铺满整窗的模糊背景图；否则不透明 background。
+                    // 容器底色改由 scaffoldContainerBackground 在绘制期画（覆盖同一区域，含底部导航栏之下）。
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(PortraitNavigationScrimColor)
-                        .pointerInput(Unit) {
-                            detectTapGestures {
-                                exitSidebarSorting()
-                                portraitNavigationDragOffsetPx = 0f
-                                portraitNavigationExpanded = false
-                            }
-                        }
-                        .semantics {
-                            contentDescription = closeNavigationDescription
-                        },
-                )
-            }
-            AnimatedVisibility(
-                visible = portraitNavigationExpanded,
-                enter = slideInHorizontally(initialOffsetX = { width -> -width }) + fadeIn(),
-                exit = slideOutHorizontally(targetOffsetX = { width -> -width }) + fadeOut(),
-                modifier = Modifier.align(Alignment.TopStart),
-            ) {
-                SideNavigation(
-                    items = items,
-                    expanded = true,
-                    backLabel = backLabel,
-                    onBack = onBack?.let { action ->
-                        {
-                            exitSidebarSorting()
-                            action()
-                        }
-                    },
-                    onExpandedChange = {
-                        exitSidebarSorting()
-                        portraitNavigationExpanded = it
-                    },
-                    onItemSelected = { id ->
-                        exitSidebarSorting()
-                        onItemSelected(id)
-                        portraitNavigationExpanded = false
-                    },
-                    sidebarServers = displayedSidebarServers,
-                    sidebarServersLoading = sidebarServersLoading,
-                    sidebarServersError = sidebarServersError,
-                    sidebarSorting = sidebarSorting,
-                    onSidebarServersRetry = {
-                        exitSidebarSorting()
-                        onSidebarServersRetry()
-                    },
-                    onSidebarServerSelected = { id ->
-                        exitSidebarSorting()
-                        onSidebarServerSelected(id)
-                        portraitNavigationExpanded = false
-                    },
-                    onBackgroundTap = { latestExitSidebarSorting.value() },
-                    onSidebarServerRemoved = onSidebarServerRemoved,
-                    onSidebarServerMoved = ::moveSidebarServer,
-                    onSidebarServerMoveCommitted = ::submitDisplayedSidebarOrder,
-                    onSidebarDragStarted = ::startSidebarDrag,
-                    onSidebarDragCancelled = ::cancelSidebarDrag,
-                    onSidebarDragStopped = ::stopSidebarDrag,
-                    modifier = Modifier
-                        .offset {
-                            IntOffset(portraitNavigationDragOffsetPx.roundToInt(), 0)
-                        }
-                        .onSizeChanged { size ->
-                            portraitNavigationWidthPx = size.width
-                        }
-                        .pointerInput(Unit) {
-                            var lastHorizontalDragAmount = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = {
+                        .then(scaffoldContainerBackground)
+                        .then(backgroundModalIsolationModifier),
+                    containerColor = Color.Transparent,
+                    contentColor = scaffoldContentColor,
+                    snackbarHost = snackbarHost,
+                    bottomBar = {
+                        if (showNavigation) {
+                            BottomNavigation(
+                                items = compactItems,
+                                onItemSelected = { id ->
                                     exitSidebarSorting()
-                                    lastHorizontalDragAmount = 0f
-                                },
-                                onDragEnd = {
-                                    if (lastHorizontalDragAmount < 0f) {
-                                        portraitNavigationExpanded = false
-                                    } else {
-                                        portraitNavigationDragOffsetPx = 0f
-                                    }
-                                },
-                                onDragCancel = {
-                                    lastHorizontalDragAmount = 0f
-                                    portraitNavigationDragOffsetPx = 0f
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    if (dragAmount != 0f) {
-                                        lastHorizontalDragAmount = dragAmount
-                                    }
-                                    val minOffset = -portraitNavigationWidthPx.toFloat()
-                                    portraitNavigationDragOffsetPx =
-                                        (portraitNavigationDragOffsetPx + dragAmount).coerceIn(minOffset, 0f)
-                                    change.consume()
+                                    onItemSelected(id)
                                 },
                             )
+                        }
+                    },
+                ) { padding ->
+                    // 壳层只负责「竖屏根页汉堡」的顶部避让；子页返回按钮已下沉到条目内，其避让由页面内的
+                    // PageBackAction 自行叠加（随页面一起滑动），故此处不再为返回预留空间。
+                    val showHamburger = canOpenPortraitNavigation && backLabel == null
+                    val topSafeInset = yanamixSafeDrawingTopInset()
+                    val portraitActionContentTopPadding = if (topSafeInset > 0.dp) {
+                        topSafeInset + spacingS + PortraitNavigationActionSize / 2
+                    } else {
+                        spacingS + PortraitNavigationActionSize
+                    }
+                    val portraitContentPadding = if (showHamburger) {
+                        TopAddedPaddingValues(
+                            base = padding,
+                            extraTop = portraitActionContentTopPadding,
+                        )
+                    } else if (contentTopInset > 0.dp) {
+                        TopAddedPaddingValues(base = padding, extraTop = contentTopInset)
+                    } else {
+                        padding
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            // 内容区毛玻璃遮罩：只铺在内容区（非底部导航栏），承接原「整窗内容遮罩」的职责。
+                            // 非毛玻璃态为完全不透明 background；毛玻璃态缓动到半透明，露出下方模糊图。
+                            modifier = Modifier.fillMaxSize().then(frostedContentPanelBackground),
+                        ) {
+                            content(portraitContentPadding)
+                        }
+                        // 竖屏左上角汉堡（打开导航）浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
+                        // 随页面横向滑动，不再由壳层渲染。此处仅在「根页（backLabel == null，无返回）」显示汉堡；
+                        // push 到子页时 backLabel 立刻非空，汉堡 fadeOut，返回浮层随新页从右滑入完成交接。
+                        PortraitNavigationAction(
+                            visible = canOpenPortraitNavigation && backLabel == null,
+                            onOpenNavigation = {
+                                exitSidebarSorting()
+                                portraitNavigationExpanded = true
+                            },
+                            // 聚合只看 **Bottom 区**（ADR-0072 决策 G-5）：悬浮按钮打开的是 Drawer，
+                            // 而角标要回答的问题是「抽屉里有没有值得一看的东西」。Main 区项（服务器 / 媒体库 /
+                            // 收藏…）是常驻导航入口，它们的角标不该把汉堡按钮点亮。
+                            // 档位高低由枚举声明顺序决定（`maxByOrNull` 用 ordinal）。
+                            badge = items
+                                .filter { it.placement == YanamixNavigationPlacement.Bottom }
+                                .mapNotNull { it.badge }
+                                .maxByOrNull { it.severity },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .yanamixSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Start)
+                                .padding(start = spacingS, top = spacingS)
+                                .zIndex(1f),
+                            buttonFocusRequester = portraitNavigationTriggerFocusRequester,
+                        )
+                    }
+                }
+                // 竖屏侧边栏展开时需覆盖整个应用纵轴（含底部导航栏），因此遮罩与侧边栏置于
+                // Scaffold 之上整窗渲染，而不是落在 Scaffold 内容槽内被底部导航栏盖住。
+                YanamixInTreeModalOverlay(
+                    visible = portraitNavigationExpanded,
+                    onDismissRequest = {
+                        exitSidebarSorting()
+                        portraitNavigationDragOffsetPx = 0f
+                        portraitNavigationExpanded = false
+                    },
+                    scrimContentDescription = portraitNavigationScrimContentDescription,
+                    layerPriority = PortraitDrawerOverlayLayerPriority,
+                    restoreFocusRequester = portraitNavigationTriggerFocusRequester,
+                    onPreviewEscape = {
+                        if (sidebarSorting) {
+                            exitSidebarSorting()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                ) {
+                    SideNavigation(
+                        items = items,
+                        expanded = true,
+                        backLabel = backLabel,
+                        onBack = onBack?.let { action ->
+                            {
+                                exitSidebarSorting()
+                                action()
+                            }
                         },
-                    applySafeDrawingPadding = true,
-                )
+                        onExpandedChange = {
+                            exitSidebarSorting()
+                            portraitNavigationExpanded = it
+                        },
+                        onItemSelected = { id ->
+                            exitSidebarSorting()
+                            onItemSelected(id)
+                            portraitNavigationExpanded = false
+                        },
+                        sidebarServers = displayedSidebarServers,
+                        sidebarServersLoading = sidebarServersLoading,
+                        sidebarServersError = sidebarServersError,
+                        sidebarSorting = sidebarSorting,
+                        onSidebarServersRetry = {
+                            exitSidebarSorting()
+                            onSidebarServersRetry()
+                        },
+                        onSidebarServerSelected = { id ->
+                            exitSidebarSorting()
+                            onSidebarServerSelected(id)
+                            portraitNavigationExpanded = false
+                        },
+                        onBackgroundTap = { latestExitSidebarSorting.value() },
+                        onSidebarServerRemoved = onSidebarServerRemoved,
+                        onSidebarServerMoved = ::moveSidebarServer,
+                        onSidebarServerMoveCommitted = ::submitDisplayedSidebarOrder,
+                        onSidebarDragStarted = ::startSidebarDrag,
+                        onSidebarDragCancelled = ::cancelSidebarDrag,
+                        onSidebarDragStopped = ::stopSidebarDrag,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(portraitNavigationDragOffsetPx.roundToInt(), 0)
+                            }
+                            .onSizeChanged { size ->
+                                portraitNavigationWidthPx = size.width
+                            }
+                            .pointerInput(Unit) {
+                                var lastHorizontalDragAmount = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        exitSidebarSorting()
+                                        lastHorizontalDragAmount = 0f
+                                    },
+                                    onDragEnd = {
+                                        if (lastHorizontalDragAmount < 0f) {
+                                            portraitNavigationExpanded = false
+                                        } else {
+                                            portraitNavigationDragOffsetPx = 0f
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        lastHorizontalDragAmount = 0f
+                                        portraitNavigationDragOffsetPx = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        if (dragAmount != 0f) {
+                                            lastHorizontalDragAmount = dragAmount
+                                        }
+                                        val minOffset = -portraitNavigationWidthPx.toFloat()
+                                        portraitNavigationDragOffsetPx =
+                                            (portraitNavigationDragOffsetPx + dragAmount).coerceIn(minOffset, 0f)
+                                        change.consume()
+                                    },
+                                )
+                            },
+                        applySafeDrawingPadding = true,
+                    )
+                }
             }
         }
         YanamixNavigationLayout.Rail,
@@ -576,7 +572,9 @@ fun YanamixNavigationScaffold(
         -> Scaffold(
             // 毛玻璃模式下 Scaffold 容器透明，露出 app-shell 铺在全窗口的背景图；否则不透明 background。
             // 容器底色改由 scaffoldContainerBackground 在绘制期画（覆盖同一整块 Scaffold 区域）。
-            modifier = scaffoldModifier.then(scaffoldContainerBackground),
+            modifier = scaffoldModifier
+                .then(scaffoldContainerBackground)
+                .then(backgroundModalIsolationModifier),
             containerColor = Color.Transparent,
             contentColor = scaffoldContentColor,
             snackbarHost = snackbarHost,
