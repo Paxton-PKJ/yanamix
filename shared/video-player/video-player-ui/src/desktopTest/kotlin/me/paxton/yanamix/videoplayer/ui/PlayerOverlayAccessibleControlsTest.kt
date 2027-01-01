@@ -520,6 +520,7 @@ class PlayerOverlayAccessibleControlsTest {
                 listOf(Key.DirectionRight, Key.DirectionLeft),
                 timelineObservedKeyDowns,
             )
+            assertEquals(listOf(40.seconds, 30.seconds), seeks)
             assertEquals(unhandledBeforeTimelineKeys, unhandledDirectionalKeys.size)
 
             onNode(timelineSlider).performKeyInput { pressKey(Key.DirectionDown) }
@@ -541,6 +542,112 @@ class PlayerOverlayAccessibleControlsTest {
                 ),
                 unhandledDirectionalKeys,
             )
+        }
+    }
+
+    @Test
+    fun pointerFocusedTimelineHandlesDirectionalKeyOnceWithoutDuplicateSeek() {
+        var position by mutableStateOf(PlayerPosition(position = 30.seconds, duration = 100.seconds))
+        val seeks = mutableListOf<Duration>()
+
+        runComposeUiTest {
+            setContent {
+                CompositionLocalProvider(LocalInputProfile provides InputProfile.Pointer) {
+                    Box(Modifier.background(Color.Black).size(width = 960.dp, height = 600.dp)) {
+                        PlayerOverlayContent(
+                            state = PlayerState.Paused,
+                            positionProvider = { position },
+                            buffering = PlayerBufferingState(isBuffering = false),
+                            tracks = PlayerTracks(),
+                            selected = SelectedTrackState(),
+                            sources = emptyList(),
+                            commandError = null,
+                            onPlayPause = {},
+                            onSeek = { target ->
+                                seeks += target
+                                position = position.copy(position = target)
+                            },
+                            onStop = {},
+                            onExit = {},
+                            onVideoSelected = {},
+                            onAudioSelected = {},
+                            onSubtitleSelected = {},
+                            onSourceSelected = {},
+                            pageLock = PlayerPageLockState(),
+                        )
+                    }
+                }
+            }
+
+            onNodeWithTag(PlayerTimelineTestTag).requestFocus()
+            waitForIdle()
+            onNodeWithTag(PlayerTimelineTestTag).assertIsFocused()
+
+            onNodeWithTag(PlayerTimelineTestTag).performKeyInput { pressKey(Key.DirectionRight) }
+            waitForIdle()
+            assertEquals(listOf(40.seconds), seeks)
+
+            onNodeWithTag(PlayerTimelineTestTag).performKeyInput { pressKey(Key.DirectionLeft) }
+            waitForIdle()
+            assertEquals(listOf(40.seconds, 30.seconds), seeks)
+        }
+    }
+
+    @Test
+    fun remoteBackAndEscapeDismissVolumeAdjustMenuAndRestorePlayPauseFocus() {
+        var volume by mutableFloatStateOf(0.5f)
+        var exitCalls = 0
+
+        runComposeUiTest {
+            setContent {
+                CompositionLocalProvider(LocalInputProfile provides InputProfile.Remote) {
+                    Box(Modifier.background(Color.Black).size(width = 960.dp, height = 600.dp)) {
+                        PlayerOverlayContent(
+                            state = PlayerState.Paused,
+                            positionProvider = { PlayerPosition(10.seconds, 100.seconds) },
+                            buffering = PlayerBufferingState(isBuffering = false),
+                            tracks = PlayerTracks(),
+                            selected = SelectedTrackState(),
+                            sources = emptyList(),
+                            commandError = null,
+                            onPlayPause = {},
+                            onSeek = {},
+                            onStop = {},
+                            onExit = { exitCalls++ },
+                            onVideoSelected = {},
+                            onAudioSelected = {},
+                            onSubtitleSelected = {},
+                            onSourceSelected = {},
+                            volumeFraction = volume,
+                            onVolumeChange = { volume = it },
+                            pageLock = PlayerPageLockState(),
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithContentDescription(volumeLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithContentDescription(increaseVolumeLabel).assertExists().requestFocus()
+            waitForIdle()
+
+            onNodeWithContentDescription(increaseVolumeLabel).performKeyInput { pressKey(Key.Back) }
+            waitForIdle()
+            onNodeWithContentDescription(increaseVolumeLabel).assertDoesNotExist()
+            onNodeWithContentDescription(playLabel).assertIsFocused()
+            assertEquals(0, exitCalls)
+
+            onNodeWithContentDescription(volumeLabel).performClick()
+            waitForIdle()
+            onNodeWithContentDescription(increaseVolumeLabel).assertExists().requestFocus()
+            waitForIdle()
+
+            onNodeWithContentDescription(increaseVolumeLabel).performKeyInput { pressKey(Key.Escape) }
+            waitForIdle()
+            onNodeWithContentDescription(increaseVolumeLabel).assertDoesNotExist()
+            onNodeWithContentDescription(playLabel).assertIsFocused()
+            assertEquals(0, exitCalls)
         }
     }
 }
