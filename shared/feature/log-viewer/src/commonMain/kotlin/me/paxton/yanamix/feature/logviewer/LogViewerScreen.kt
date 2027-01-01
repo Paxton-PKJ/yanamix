@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -263,6 +264,7 @@ private fun AppLogFilterBar(
             onValueChange = onQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
+                .desktopTextInputShortcutGuard()
                 .testTag(AppLogSearchFieldTestTag),
             singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },

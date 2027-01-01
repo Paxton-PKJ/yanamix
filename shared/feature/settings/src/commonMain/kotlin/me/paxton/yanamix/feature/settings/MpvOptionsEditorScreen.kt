@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
@@ -26,7 +27,7 @@ fun MpvOptionsEditorScreen(text: String, onTextChanged: (String) -> Unit) {
                 value = text,
                 onValueChange = onTextChanged,
                 label = { Text(appStringResource(AppStrings.mpv_options_editor_label)) },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().desktopTextInputShortcutGuard(),
                 minLines = 12,
             )
         }

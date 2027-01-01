@@ -292,7 +292,7 @@ class ServerManagementDialogLayoutDesktopTest {
         composeRule.onNodeWithText("Confirm").performClick()
         composeRule.waitForIdle()
 
-        assertEquals(4, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
+        assertEquals(3, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
         assertEquals(
             "必填",
             composeRule.onNode(hasSetTextAction() and hasText("服务器地址"))
@@ -300,11 +300,18 @@ class ServerManagementDialogLayoutDesktopTest {
                 .config
                 .getOrNull(SemanticsProperties.Error),
         )
+        assertNull(
+            composeRule.onNode(hasSetTextAction() and hasText("密码"))
+                .fetchSemanticsNode()
+                .config
+                .getOrNull(SemanticsProperties.Error),
+            "Password field must remain optional and must not expose required error semantics on submit",
+        )
         maybeSaveEnvScreenshot("server-login-validation-zh.png", dialogTitle = "Add Server")
 
         language = AppDisplayLanguage.English
         composeRule.waitForIdle()
-        assertEquals(4, composeRule.onAllNodesWithText("Required").fetchSemanticsNodes().size)
+        assertEquals(3, composeRule.onAllNodesWithText("Required").fetchSemanticsNodes().size)
         assertEquals(
             "Required",
             composeRule.onNode(hasSetTextAction() and hasText("Server address"))
@@ -312,7 +319,96 @@ class ServerManagementDialogLayoutDesktopTest {
                 .config
                 .getOrNull(SemanticsProperties.Error),
         )
+        assertNull(
+            composeRule.onNode(hasSetTextAction() and hasText("Password"))
+                .fetchSemanticsNode()
+                .config
+                .getOrNull(SemanticsProperties.Error),
+            "Password field must remain optional in English locale as well",
+        )
         maybeSaveEnvScreenshot("server-login-validation-en.png", dialogTitle = "Add Server")
+    }
+
+    @Test
+    fun serverLoginDialogAllowsEmptyPasswordOnBlurAndSubmitWhileValidatingRequiredFields() {
+        var submittedUrl: String? = null
+        var submittedUsername: String? = null
+        var submittedPassword: String? = null
+        var loginCalls = 0
+
+        setContent {
+            CompositionLocalProvider(LocalAppDisplayLanguage provides AppDisplayLanguage.SimplifiedChinese) {
+                ServerLoginDialog(
+                    title = "Add Server",
+                    initialServerUrl = "",
+                    initialServerName = "",
+                    operation = ServerManagementOperation.Idle,
+                    message = null,
+                    confirmText = "Confirm",
+                    onDismiss = {},
+                    onDialogMessageCleared = {},
+                    onTestConnection = {},
+                    onLogin = { _, url, _, username, password ->
+                        loginCalls += 1
+                        submittedUrl = url
+                        submittedUsername = username
+                        submittedPassword = password
+                    },
+                )
+            }
+        }
+
+        val addressField = composeRule.onNode(hasSetTextAction() and hasText("服务器地址"))
+        val portField = composeRule.onNode(hasSetTextAction() and hasText("端口"))
+        val usernameField = composeRule.onNode(hasSetTextAction() and hasText("用户名"))
+        val passwordField = composeRule.onNode(hasSetTextAction() and hasText("密码"))
+
+        // Focus then blur the blank password field by moving focus to username; must not show required error.
+        passwordField.performClick()
+        composeRule.waitForIdle()
+        usernameField.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
+        assertNull(
+            passwordField.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Error),
+            "Blurring a blank password field must not produce a required validation error",
+        )
+
+        // Row alignment: username and password fields should share the same vertical bounds.
+        val usernameBounds = usernameField.getUnclippedBoundsInRoot()
+        val passwordBounds = passwordField.getUnclippedBoundsInRoot()
+        assertEquals(usernameBounds.top, passwordBounds.top, "Username and password fields must stay top-aligned")
+        assertEquals(usernameBounds.bottom, passwordBounds.bottom, "Username and password fields must share height")
+
+        // Fill address and port, leave username and password blank -> submit must still be blocked by missing username.
+        addressField.performTextInput("https://example.test")
+        portField.performTextClearance()
+        portField.performTextInput("8096")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Confirm").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, loginCalls)
+        assertEquals(1, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
+        assertEquals(
+            "必填",
+            usernameField.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Error),
+        )
+        assertNull(passwordField.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Error))
+
+        // Fill username while keeping password empty -> submit must succeed with password == "".
+        usernameField.performTextInput("demo")
+        composeRule.waitForIdle()
+        maybeSaveEnvScreenshot("server-login-empty-password.png", dialogTitle = "Add Server")
+        composeRule.onNodeWithText("Confirm").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, loginCalls)
+        assertEquals("https://example.test:8096", submittedUrl)
+        assertEquals("demo", submittedUsername)
+        assertEquals("", submittedPassword)
+        assertEquals(0, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
     }
 
     private fun setContent(content: @androidx.compose.runtime.Composable () -> Unit) {

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import kotlin.math.roundToInt
 
@@ -528,6 +529,7 @@ private fun SliderValueField(
                 .clip(RoundedCornerShape(6.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = spacingS, vertical = 4.dp)
+                .desktopTextInputShortcutGuard()
                 .onFocusChanged { focusState ->
                     if (focusState.isFocused) {
                         // 获得焦点即全选，点击输入直接覆盖旧值；justFocused 抵消触发点击的选区塌陷闪烁。
