@@ -12,6 +12,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
 
 class CacheInFlightCoordinatorTest {
     @Test
@@ -20,7 +21,7 @@ class CacheInFlightCoordinatorTest {
         val coordinator = CacheInFlightCoordinator(events::add)
         val gate = CompletableDeferred<Unit>()
         var calls = 0
-        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val identity = testIdentity("server", "user", "browse", "browse:v1")
 
         val first = async {
             coordinator.execute(
@@ -62,7 +63,7 @@ class CacheInFlightCoordinatorTest {
         val coordinator = CacheInFlightCoordinator(events::add)
         val oldGate = CompletableDeferred<Unit>()
         val newGate = CompletableDeferred<Unit>()
-        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val identity = testIdentity("server", "user", "browse", "browse:v1")
 
         val commits = mutableListOf<String>()
         val old = async {
@@ -111,7 +112,7 @@ class CacheInFlightCoordinatorTest {
         val coordinator = CacheInFlightCoordinator()
         val producerGate = CompletableDeferred<Unit>()
         val waiterGate = CompletableDeferred<Unit>()
-        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val identity = testIdentity("server", "user", "browse", "browse:v1")
         var waiterProductions = 0
 
         val producer = async {
@@ -160,7 +161,7 @@ class CacheInFlightCoordinatorTest {
     fun cancellingAllCallersDoesNotRestartProduction() = runTest {
         val coordinator = CacheInFlightCoordinator()
         val gate = CompletableDeferred<Unit>()
-        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val identity = testIdentity("server", "user", "browse", "browse:v1")
         var calls = 0
 
         val first = async {
@@ -203,7 +204,7 @@ class CacheInFlightCoordinatorTest {
 
         val first = async {
             coordinator.execute(
-                CacheIdentity("server", "user", "browse", "browse:a"),
+                testIdentity("server", "user", "browse", "browse:a"),
                 CacheRefreshIntent.DefaultMiss,
                 produce = {
                     firstEntered.complete(Unit)
@@ -214,7 +215,7 @@ class CacheInFlightCoordinatorTest {
         }
         val second = async {
             coordinator.execute(
-                CacheIdentity("server", "user", "browse", "browse:b"),
+                testIdentity("server", "user", "browse", "browse:b"),
                 CacheRefreshIntent.DefaultMiss,
                 produce = {
                     secondEntered.complete(Unit)
@@ -237,7 +238,7 @@ class CacheInFlightCoordinatorTest {
         // 生产者被取消时，同一 identity 的锁正被另一协程（在 commit 临界区内）持有。
         // 收尾的 withLock 若可被取消打断，就跳过 entry.result.cancel(...)，加入者永远停在 await。
         val coordinator = CacheInFlightCoordinator()
-        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val identity = testIdentity("server", "user", "browse", "browse:v1")
         val commitReady = CompletableDeferred<CacheCommitIfCurrent>()
         val insideCommit = CompletableDeferred<Unit>()
         val releaseCommit = CompletableDeferred<Unit>()
@@ -295,7 +296,7 @@ class CacheInFlightCoordinatorTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var committed = false
-        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val identity = testIdentity("server", "user", "browse", "browse:v1")
 
         val request = async {
             coordinator.execute(
@@ -330,7 +331,7 @@ class CacheInFlightCoordinatorTest {
 
         val requestA = async {
             coordinator.execute(
-                identity = CacheIdentity("server-1", "user-1", "browse", "browse:a"),
+                identity = testIdentity("server-1", "user-1", "browse", "browse:a"),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     enteredA.complete(Unit)
@@ -344,7 +345,7 @@ class CacheInFlightCoordinatorTest {
         }
         val requestB = async {
             coordinator.execute(
-                identity = CacheIdentity("server-2", "user-2", "libraries", "libraries:b"),
+                identity = testIdentity("server-2", "user-2", "libraries", "libraries:b"),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     enteredB.complete(Unit)
@@ -379,7 +380,7 @@ class CacheInFlightCoordinatorTest {
 
         val target = async {
             coordinator.execute(
-                identity = CacheIdentity("server-1", "user-1", "browse", "k"),
+                identity = testIdentity("server-1", "user-1", "browse", "k"),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     enteredTarget.complete(Unit)
@@ -393,7 +394,7 @@ class CacheInFlightCoordinatorTest {
         }
         val siblingUser = async {
             coordinator.execute(
-                identity = CacheIdentity("server-1", "user-2", "browse", "k"),
+                identity = testIdentity("server-1", "user-2", "browse", "k"),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     enteredSiblingUser.complete(Unit)
@@ -407,7 +408,7 @@ class CacheInFlightCoordinatorTest {
         }
         val otherServer = async {
             coordinator.execute(
-                identity = CacheIdentity("server-2", "user-1", "browse", "k"),
+                identity = testIdentity("server-2", "user-1", "browse", "k"),
                 intent = CacheRefreshIntent.DefaultMiss,
                 produce = { commitIfCurrent ->
                     enteredOtherServer.complete(Unit)
@@ -435,7 +436,7 @@ class CacheInFlightCoordinatorTest {
     @Test
     fun concurrentCompletionAndReentryNeverDetachesActiveStateFromInvalidation() = runTest {
         val coordinator = CacheInFlightCoordinator()
-        val identity = CacheIdentity("server-1", "user-1", "browse", "browse:race")
+        val identity = testIdentity("server-1", "user-1", "browse", "browse:race")
 
         repeat(40) { round ->
             val firstStarted = CompletableDeferred<Unit>()
@@ -492,8 +493,8 @@ class CacheInFlightCoordinatorTest {
     fun exitingParticipantDoesNotRemoveReusedRegistrationWhenEntryContendsOnRegistryMutex() = runTest {
         val events = mutableListOf<CacheCoordinationEvent>()
         val coordinator = CacheInFlightCoordinator(events::add)
-        val keyK = CacheIdentity("server-k", "user", "browse", "membership:k")
-        val keyX = CacheIdentity("server-x", "user", "browse", "browse:x")
+        val keyK = testIdentity("server-k", "user", "browse", "membership:k")
+        val keyX = testIdentity("server-x", "user", "browse", "browse:x")
 
         val aEntered = CompletableDeferred<Unit>()
         val releaseA = CompletableDeferred<Unit>()
@@ -604,8 +605,8 @@ class CacheInFlightCoordinatorTest {
     fun exitingParticipantAndConcurrentRegistrationOnAnotherKeyNeverProduceDuplicateProducers() = runTest {
         val events = mutableListOf<CacheCoordinationEvent>()
         val coordinator = CacheInFlightCoordinator(events::add)
-        val keyK = CacheIdentity("server", "user", "browse", "membership:k")
-        val keyX = CacheIdentity("server", "user", "browse", "browse:x")
+        val keyK = testIdentity("server", "user", "browse", "membership:k")
+        val keyX = testIdentity("server", "user", "browse", "browse:x")
 
         val aEntered = CompletableDeferred<Unit>()
         val releaseA = CompletableDeferred<Unit>()
@@ -712,4 +713,78 @@ class CacheInFlightCoordinatorTest {
         assertEquals("producer", freshEvent.coordination)
         assertEquals(1L, freshEvent.generation, "Reclaimed IdentityState must restart at generation 1")
     }
+
+    @Test
+    fun distinctSessionScopeAndWriteEpochDoNotCoalesceAndRedactInToString() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val gateA = CompletableDeferred<Unit>()
+        val gateB = CompletableDeferred<Unit>()
+        val sessionA = testSessionScope(userId = "user-1", token = "secret-token-alpha")
+        val sessionB = testSessionScope(userId = "user-1", token = "secret-token-beta")
+        val idA = testIdentity("server-1", "user-1", "browse", "browse:v1", sessionScope = sessionA)
+        val idB = testIdentity("server-1", "user-1", "browse", "browse:v1", sessionScope = sessionB)
+
+        val aEntered = CompletableDeferred<Unit>()
+        val bEntered = CompletableDeferred<Unit>()
+        val first = async {
+            coordinator.execute(idA, CacheRefreshIntent.DefaultMiss) {
+                aEntered.complete(Unit)
+                gateA.await()
+                "from-A"
+            }
+        }
+        aEntered.await()
+        val second = async {
+            coordinator.execute(idB, CacheRefreshIntent.DefaultMiss) {
+                bEntered.complete(Unit)
+                gateB.await()
+                "from-B"
+            }
+        }
+        bEntered.await()
+
+        gateA.complete(Unit)
+        gateB.complete(Unit)
+        assertEquals("from-A", first.await())
+        assertEquals("from-B", second.await())
+
+        assertEquals(idA.stableLogId(), idB.stableLogId(), "stableLogId must stay independent of sessionScope/writeEpoch")
+        assertEquals(
+            stableCacheLogId("server-1", "user-1", "browse", "browse:v1"),
+            idA.stableLogId(),
+        )
+        assertFalse(idA.toString().contains("secret-token-alpha"), "CacheIdentity.toString() must redact tokens: $idA")
+        assertFalse(idB.toString().contains("secret-token-beta"), "CacheIdentity.toString() must redact tokens: $idB")
+        assertTrue(idA.toString().contains("SessionCoordinationKey(redacted)"))
+    }
+
+    private fun testSessionScope(
+        userId: String = "user",
+        sessionId: String = "session-$userId",
+        token: String = "token-$userId",
+    ): SessionCoordinationKey = SessionCoordinationKey.of(
+        SessionFingerprint(
+            sessionId = sessionId,
+            userId = userId,
+            accessToken = token,
+            serverUrl = "https://example.com",
+            authState = DatasourceAuthState.Authenticated,
+        ),
+    )
+
+    private fun testIdentity(
+        serverId: String,
+        userId: String,
+        kind: String,
+        cacheKey: String,
+        sessionScope: SessionCoordinationKey = testSessionScope(userId = userId),
+        writeEpoch: WriteEpochCoordinationKey? = null,
+    ): CacheIdentity = CacheIdentity(
+        serverId = serverId,
+        userId = userId,
+        kind = kind,
+        cacheKey = cacheKey,
+        sessionScope = sessionScope,
+        writeEpoch = writeEpoch,
+    )
 }

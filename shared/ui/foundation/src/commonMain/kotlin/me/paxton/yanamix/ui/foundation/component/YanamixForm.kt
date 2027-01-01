@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -59,10 +61,16 @@ fun YanamixTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
+    val errorDescription = supportingText?.takeIf { isError && it.isNotBlank() }
+    val fieldModifier = if (errorDescription != null) {
+        modifier.semantics { error(errorDescription) }
+    } else {
+        modifier
+    }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.desktopTextInputShortcutGuard(),
+        modifier = fieldModifier.desktopTextInputShortcutGuard(),
         enabled = enabled,
         label = { Text(label) },
         placeholder = placeholder?.let { text ->

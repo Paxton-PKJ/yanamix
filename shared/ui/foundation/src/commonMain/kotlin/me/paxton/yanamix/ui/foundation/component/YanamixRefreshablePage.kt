@@ -78,22 +78,30 @@ fun YanamixRefreshablePage(
         }
 
         InputMode.Pointer, InputMode.Remote -> {
+            val inputMode = LocalInputMode.current
             // 指针 / 遥控：键位（F5 / 菜单）+ 右上角浮层图标，二者走同一 onRefresh。
-            val triggerKey = when (LocalInputMode.current) {
+            val triggerKey = when (inputMode) {
                 InputMode.Remote -> Key.Menu
                 else -> Key.F5
             }
-            val focusRequester = remember { FocusRequester() }
-            LaunchedEffect(Unit) {
-                // 请求焦点以承接按键：仅在出现时请求一次；页面内元素（如搜索框）随后取焦不受影响，
-                // 且因 onPreviewKeyEvent 在隧道阶段先行，本组件作为祖先仍能拿到 F5 / 菜单键。
-                focusRequester.requestFocus()
+            // 仅指针端（桌面静态页）在根 Box 上主动取焦以承接 F5；
+            // 遥控端（TV）不得把初始焦点抢到不可见的根 Box，保持自然落焦到首个可交互控件，
+            // 同时祖先 Box 的 onPreviewKeyEvent 在隧道阶段仍能拦截子节点冒泡的 Key.Menu。
+            val pointerFocusModifier = if (inputMode == InputMode.Pointer) {
+                val focusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    focusRequester.requestFocus()
+                }
+                Modifier
+                    .focusRequester(focusRequester)
+                    .focusable()
+            } else {
+                Modifier
             }
             Box(
                 modifier = modifier
                     .fillMaxSize()
-                    .focusRequester(focusRequester)
-                    .focusable()
+                    .then(pointerFocusModifier)
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyUp && event.key == triggerKey) {
                             onRefresh()

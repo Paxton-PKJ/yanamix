@@ -1,0 +1,18 @@
+-- 新增 PendingOperationWatermark 持久化确认水位表（schema 16 → 17）。
+--
+-- 背景：
+-- PendingOperationStore 原先仅在内存 Map 中保存每个 (server_id, user_id, entity_id) 桶
+-- 已确认的最高播放/已看操作 ID（maxConfirmedPlaybackOrWatchedId），应用重启后水位丢失，
+-- 导致重放或重试早于已确认意图的跨类型 Failed 播放/已看行可能覆盖较新的 Emby 远端与本地状态。
+-- 缓存 GC 会保护 Pending/InFlight 行但不保护 Failed 行，因此需要独立于 CachedMediaUserState
+-- 的持久水位表。
+--
+-- 本迁移仅以增量方式新建表（兼容 SQLite 3.9.2+ / Android API 24+）：
+-- 不修改既有表结构、不搬运业务数据、不改 sqlite_sequence。
+CREATE TABLE PendingOperationWatermark (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    max_confirmed_playback_or_watched_id INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, entity_id)
+);
