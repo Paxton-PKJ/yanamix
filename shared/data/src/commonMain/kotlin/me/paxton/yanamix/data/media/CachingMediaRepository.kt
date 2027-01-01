@@ -152,7 +152,7 @@ class CachingMediaRepository internal constructor(
     private val favoritePeopleReads = SharedCacheReadSource<CacheReadIdentity, List<PersonSearchItem>>()
 
     init {
-        pendingOperationStore?.episodeSummaryMaterializer = ::materializeEpisodeSummaryFromCachedSeries
+        pendingOperationStore?.detailSummaryMaterializer = ::materializeSummaryFromCachedDetail
     }
 
     internal suspend fun synchronizeLibraryMembership(serverId: ServerId): DomainResult<Unit> =
@@ -172,6 +172,9 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
         sessionIdentityTracker.currentSessionIdentity(serverId)
+
+    internal fun materializeSummaryFromCachedDetail(scope: CacheScope, mediaId: MediaId): Boolean =
+        writes.materializeSummaryFromCachedDetail(scope, mediaId)
 
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean =
         writes.materializeEpisodeSummaryFromCachedSeries(scope, mediaId)
