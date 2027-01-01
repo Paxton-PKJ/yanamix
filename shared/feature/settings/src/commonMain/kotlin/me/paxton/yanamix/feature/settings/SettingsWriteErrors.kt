@@ -29,6 +29,12 @@ class SettingsWriteErrors(
         val errorType = error::class.simpleName ?: "Throwable"
         logger?.log(LogLevel.Error, tag, "设置读取失败: $operation (type=$errorType)", cause = null)
     }
+
+    /** 局部非致命失败告警出口（如文件选择器失败）：仅记录异常类型，不透传原始路径或私有配置，也不触发全局写失败提示。 */
+    fun reportWarning(tag: String, operation: String, error: Throwable? = null) {
+        val errorType = error?.let { it::class.simpleName ?: "Throwable" } ?: "None"
+        logger?.log(LogLevel.Warning, tag, "Settings warning: $operation (type=$errorType)", cause = null)
+    }
 }
 
 /** 启动一次设置写入；失败经 [errors] 上报，取消原样传播。 */

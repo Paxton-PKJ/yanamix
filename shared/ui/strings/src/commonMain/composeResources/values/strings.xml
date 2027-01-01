@@ -258,6 +258,9 @@
     <string name="danmaku_filtering_section">Danmaku filtering</string>
     <string name="danmaku_font_management">Font management</string>
     <string name="danmaku_font_manager_hint">Select a font by clicking its row; delete buttons remove added fonts.</string>
+    <string name="danmaku_font_picker_failed">Failed to open the font picker.</string>
+    <string name="danmaku_font_picker_unavailable">No file picker is available on this device.</string>
+    <string name="danmaku_font_read_failed">Failed to read the selected font file.</string>
     <string name="danmaku_font_section">Danmaku font</string>
     <string name="danmaku_font_unsupported_format">Only .ttf / .otf font files are supported.</string>
     <string name="danmaku_font_write_failed">Failed to write the font file.</string>
