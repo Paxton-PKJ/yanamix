@@ -1,0 +1,72 @@
+{
+  "base": "b232919178f80aaad9b90df72e111cfa0a1043ed",
+  "archive": "docs/.private-archives/fe4e281a-de2c-40cd-af3f-d8e7bebc07f4/pre-release-integration.zip",
+  "sha256": "7e81eed6607cb66e561ee5ece4d48e04405cb04683d27263a7782e2978b7ed6c",
+  "recovered_and_verified": true,
+  "entries": [
+    {
+      "path": ".github/workflows/_package.yml",
+      "sha256": "a8f374d2a88003472fcdc0e02983395232e59f29cb0a0d0878dac80a4a98f42b"
+    },
+    {
+      "path": ".github/workflows/nightly.yml",
+      "sha256": "0797140dcd903514d4c2e08628bc639b813c40b9b4aa4d735c621384ccdeb7ac"
+    },
+    {
+      "path": "docs/architecture/player-backends.md",
+      "sha256": "9ebb65062113c45494266660c89ead7a212ba5274541c8b9ece2c21bf68c55e6"
+    },
+    {
+      "path": "docs/work/fe4e281a-de2c-40cd-af3f-d8e7bebc07f4-windows-nightly-review/record.md",
+      "sha256": "8866a2ab0c3c3126eaef90b8804acca8aa2d1532f2d46d5c0b6467904ea8bb02"
+    },
+    {
+      "path": "packaging/windows-nightly/licenses/.gitattributes",
+      "sha256": "7073471ec4070396ae96143cab94761c996fce03c191cd5e1a6685e6ad6a1eea"
+    },
+    {
+      "path": "packaging/windows-nightly/licenses/player/README.txt",
+      "sha256": "899d14930898dfb9e15231b0923693bdaf257448e541752284d000197d444071"
+    },
+    {
+      "path": "packaging/windows-nightly/THIRD-PARTY.txt",
+      "sha256": "38024ecb69cd94920cc8ad7af230f09d08b62f7819b78a7ce8662874f747e1e2"
+    },
+    {
+      "path": "tools/ci/nightly.py",
+      "sha256": "1cf7964ef5829ab8d619ed0b41dca5f37e213acca3a68d28ac9e189cdf6bff07"
+    },
+    {
+      "path": "tools/ci/nightly_release.py",
+      "sha256": "9e47038bd43fa797452cfb2ba1e4383065bebcd84f3035479c05cef3d6fe0b43"
+    },
+    {
+      "path": "tools/ci/README.md",
+      "sha256": "0bc3db5996d977698180685d65049d842a1c38ec741f8c322cbffd60e5551f6a"
+    },
+    {
+      "path": "tools/ci/release_tools.py",
+      "sha256": "4a7f9004c6c6e509e93100e019a163c022047dd718bd8874a7232e86c72d0c7f"
+    },
+    {
+      "path": "tools/ci/test_nightly_release.py",
+      "sha256": "00cbbd4841c16359823b8a74d78b965d1a879ae092519e41df51202cc9f7fb98"
+    },
+    {
+      "path": "tools/ci/test_windows_distribution.py",
+      "sha256": "428e5865d9f2202828666b65b56ffce2d730bdcae4b766f4a866a2614f4f99ec"
+    },
+    {
+      "path": "tools/ci/windows_distribution.py",
+      "sha256": "31932dcec3f142afed6148e570b07cfd623ae23eb429ac8c0fbcd265d3f964da"
+    },
+    {
+      "path": "tools/tests/verify_portable_startup.ps1",
+      "sha256": "e236e884893cca028d484a7065dc37bdf3b5f36affe33357cc50422c37cd7c13"
+    },
+    {
+      "path": "tools/tests/verify_workflow_smoke.py",
+      "sha256": "16cacdcf207b4dea49878dcf508abb062a0fbdbe4f2a9e46a4d3c8dbd215f211"
+    }
+  ]
+}
