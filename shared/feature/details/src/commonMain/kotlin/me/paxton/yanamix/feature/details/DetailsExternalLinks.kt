@@ -47,6 +47,7 @@ import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
+import me.paxton.yanamix.ui.foundation.theme.readableNonTextOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -166,7 +167,7 @@ private val externalLinkLogoSize = 18.dp
 @Composable
 private fun ExternalLinkButton(link: ExternalLink, onClick: (String) -> Unit) {
     val logo = externalLinkLogo(link.name)
-    val outline = MaterialTheme.colorScheme.outline
+    val outline = readableNonTextOnPageBackground(MaterialTheme.colorScheme.outline)
     Row(
         modifier = Modifier
             .heightIn(min = externalLinkPillHeight)

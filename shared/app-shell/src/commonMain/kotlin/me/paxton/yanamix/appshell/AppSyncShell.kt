@@ -25,6 +25,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import androidx.compose.runtime.State
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
 
 internal const val AppSyncStatusLiveRegionTag = "app-sync-status-live-region"
@@ -146,6 +147,7 @@ internal fun AppSyncSideSheet(
     showNavigation: Boolean,
     strings: AppShellStrings,
     requestServerLogin: (ServerId) -> Unit,
+    restoreFocusRequester: FocusRequester? = null,
 ) {
     var syncSheetOpen by syncSheetOpenState
     if (syncCenterHolder != null) {
@@ -153,6 +155,7 @@ internal fun AppSyncSideSheet(
             open = syncSheetOpen && showNavigation,
             onDismissRequest = { syncSheetOpen = false },
             scrimContentDescription = strings.syncSheetClose,
+            restoreFocusRequester = restoreFocusRequester,
         ) {
             SyncCenterContent(
                 state = syncCenterHolder.state.collectAsState().value,
