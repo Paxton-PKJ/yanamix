@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +23,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -159,15 +159,13 @@ fun YanamixSwitchRow(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
-    YanamixSurfaceContainer(
-        modifier = modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            ),
+    YanamixActionSurface(
+        onClick = { onCheckedChange(!checked) },
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        role = Role.Switch,
+        contentDescription = title,
+        toggleableState = ToggleableState(checked),
         color = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
@@ -190,6 +188,7 @@ fun YanamixSwitchRow(
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                modifier = Modifier.minimumInteractiveComponentSize(),
                 enabled = enabled,
             )
         }
@@ -208,21 +207,24 @@ fun YanamixCheckboxRow(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
-    YanamixSurfaceContainer(
-        modifier = modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Checkbox,
-                onValueChange = onCheckedChange,
-            ),
+    YanamixActionSurface(
+        onClick = { onCheckedChange(!checked) },
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        role = Role.Checkbox,
+        contentDescription = title,
+        toggleableState = ToggleableState(checked),
         color = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+            Checkbox(
+                checked = checked,
+                onCheckedChange = null,
+                modifier = Modifier.minimumInteractiveComponentSize(),
+                enabled = enabled,
+            )
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -254,21 +256,24 @@ fun YanamixSelectionRow(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
-    YanamixSurfaceContainer(
-        modifier = modifier
-            .fillMaxWidth()
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                role = Role.RadioButton,
-                onClick = onClick,
-            ),
+    YanamixActionSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        role = Role.RadioButton,
+        contentDescription = title,
+        selected = selected,
         color = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = selected, onClick = null, enabled = enabled)
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                modifier = Modifier.minimumInteractiveComponentSize(),
+                enabled = enabled,
+            )
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

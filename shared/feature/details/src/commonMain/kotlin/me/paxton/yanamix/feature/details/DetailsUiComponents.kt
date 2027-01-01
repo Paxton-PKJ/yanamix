@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.component.rememberNestedControlScale
+import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -67,6 +69,7 @@ internal fun DetailsCardCornerButton(
     loading: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val scale = rememberNestedControlScale(interactionSource)
     val loadingState = appStringResource(AppStrings.a11y_state_loading)
     var focusReturnRequest by remember { mutableStateOf(0L) }
@@ -86,6 +89,11 @@ internal fun DetailsCardCornerButton(
                 scaleX = scale
                 scaleY = scale
             }
+            .yanamixFocusRing(
+                focused = isFocused,
+                shape = CircleShape,
+                inset = false,
+            )
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.4f))
             // hoverable + clickable 共用同一 interactionSource，保证认领与实际交互同步；

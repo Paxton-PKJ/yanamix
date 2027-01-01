@@ -2,6 +2,7 @@ package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,12 +69,18 @@ fun SectionHeader(
         // 实测宽度贴合文字，不把行内空白一并点进详情。标题 + chevron 同属一个点击区：
         // chevron 存在时把二者包进同一 Row，一起触发 onTitleClick。
         if (onTitleClick != null && showChevron) {
+            val titleInteractionSource = remember { MutableInteractionSource() }
+            val isTitleFocused by titleInteractionSource.collectIsFocusedAsState()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(weight = 1f, fill = false)
+                    .yanamixFocusRing(
+                        focused = isTitleFocused,
+                        shape = MaterialTheme.shapes.small,
+                    )
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = titleInteractionSource,
                         indication = null,
                         role = Role.Button,
                         onClick = onTitleClick,
@@ -97,27 +105,34 @@ fun SectionHeader(
                 )
             }
         } else {
+            val titleModifier = if (onTitleClick != null) {
+                val titleInteractionSource = remember { MutableInteractionSource() }
+                val isTitleFocused by titleInteractionSource.collectIsFocusedAsState()
+                Modifier
+                    .weight(weight = 1f, fill = false)
+                    .yanamixFocusRing(
+                        focused = isTitleFocused,
+                        shape = MaterialTheme.shapes.small,
+                    )
+                    .clickable(
+                        interactionSource = titleInteractionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onTitleClick,
+                    )
+            } else if (afterTitle != null) {
+                // 有紧邻插槽时不吃满剩余行宽，否则插槽会被推到行尾、失去「紧贴标题」的语义。
+                Modifier.weight(weight = 1f, fill = false)
+            } else {
+                Modifier.weight(1f)
+            }
             Text(
                 text = title,
                 style = titleStyle,
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = (if (onTitleClick != null) {
-                    Modifier
-                        .weight(weight = 1f, fill = false)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onTitleClick,
-                        )
-                } else if (afterTitle != null) {
-                    // 有紧邻插槽时不吃满剩余行宽，否则插槽会被推到行尾、失去「紧贴标题」的语义。
-                    Modifier.weight(weight = 1f, fill = false)
-                } else {
-                    Modifier.weight(1f)
-                }).semantics { heading() },
+                modifier = titleModifier.semantics { heading() },
             )
         }
         if (afterTitle != null) {

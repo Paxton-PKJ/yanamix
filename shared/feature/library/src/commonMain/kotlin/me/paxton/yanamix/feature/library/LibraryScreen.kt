@@ -1,6 +1,5 @@
 package me.paxton.yanamix.feature.library
 
-import androidx.compose.animation.AnimatedVisibility
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -10,14 +9,15 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -73,7 +73,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -81,11 +81,20 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1155,6 +1164,20 @@ internal fun RecommendationPager(
 
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    var hasFocusWithin by remember { mutableStateOf(false) }
+    val arrowAlpha by animateFloatAsState(
+        targetValue = if (
+            isHovered ||
+            hasFocusWithin ||
+            inputMode == InputMode.Touch ||
+            inputMode == InputMode.Remote
+        ) {
+            1f
+        } else {
+            0f
+        },
+        label = "carouselArrowAlpha",
+    )
     val coroutineScope = rememberCoroutineScope()
 
     fun shiftIndex(index: Int, delta: Int): Int = (index + delta).floorMod(items.size)
@@ -1398,6 +1421,24 @@ internal fun RecommendationPager(
         modifier = modifier
             .clip(RectangleShape)
             .hoverable(interactionSource)
+            .onFocusChanged { hasFocusWithin = it.hasFocus }
+            .onPreviewKeyEvent { event ->
+                if (items.size <= 1 || event.type != KeyEventType.KeyDown) {
+                    false
+                } else {
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            requestStep(-1)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            requestStep(1)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+            }
             .onSizeChanged { pageWidthPx = it.width.toFloat() }
             .pointerInput(items.size) {
                 detectHorizontalDragGestures(
@@ -1509,44 +1550,33 @@ internal fun RecommendationPager(
             onSlotTerminal = ::markPreloadTerminal,
         )
 
-        // 翻页按钮仅在悬停推荐区域时显示；循环翻页下两个方向始终可用。
-        AnimatedVisibility(
-            visible = items.size > 1 && isHovered,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterStart),
-        ) {
+        // 翻页按钮在多页时始终挂载，确保键盘焦点与触控/遥控单点操作可达；透明度按悬停/焦点/输入模式缓动。
+        if (items.size > 1) {
             CarouselArrowButton(
                 direction = CarouselDirection.LEFT,
                 onClick = { requestStep(-1) },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .graphicsLayer { alpha = arrowAlpha },
             )
-        }
-
-        AnimatedVisibility(
-            visible = items.size > 1 && isHovered,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterEnd),
-        ) {
             CarouselArrowButton(
                 direction = CarouselDirection.RIGHT,
                 onClick = { requestStep(1) },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .graphicsLayer { alpha = arrowAlpha },
             )
         }
 
-        // Dot indicators — 与信息区同属内容滚动层；Pointer 模式可点击跳页。
+        // Dot indicators — 与信息区同属内容滚动层；全输入模式均支持单点跳页。
         if (items.size > 1) {
             PagerIndicator(
                 total = items.size,
                 current = currentIndex,
-                onDotClick = if (inputMode == InputMode.Pointer) {
-                    { index -> requestJumpTo(index) }
-                } else {
-                    null
-                },
+                onDotClick = { index -> requestJumpTo(index) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = 4.dp)
                     .zIndex(2f),
             )
         }
@@ -2367,8 +2397,8 @@ private fun PagerIndicator(
     val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
     Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (i in 0 until total) {
@@ -2398,10 +2428,10 @@ private fun PagerIndicatorDot(
     val interactive = onClick != null
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    // 仅 Pointer 可点时响应悬浮；Touch 无 onClick，永不进入 hover 抬升。
-    val highlight = interactive && hovered
+    val focused by interactionSource.collectIsFocusedAsState()
+    val highlight = interactive && (hovered || focused)
 
-    // 布局尺寸保持 8/6，避免 Row 间距被撑开；悬浮用 scale 做选中感（未选中 6→约 8，选中略放大）。
+    // 视觉圆点保持 8/6dp，外层命中区 24dp 满足触控目标尺寸；悬停或聚焦用 scale 做选中感。
     val targetScale = when {
         selected && highlight -> 1.15f
         !selected && highlight -> 8f / 6f
@@ -2424,19 +2454,26 @@ private fun PagerIndicatorDot(
     )
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(if (selected) 8.dp else 6.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+            .size(24.dp)
+            .then(
+                if (focused) {
+                    Modifier.border(width = 2.dp, color = activeColor, shape = CircleShape)
+                } else {
+                    Modifier
+                },
+            )
+            .semantics {
+                this.contentDescription = contentDescription
+                this.selected = selected
             }
-            .clip(CircleShape)
-            .background(activeColor.copy(alpha = alpha))
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
                         interactionSource = interactionSource,
                         indication = null,
+                        role = Role.Tab,
                         onClickLabel = contentDescription,
                         onClick = onClick,
                     )
@@ -2444,7 +2481,18 @@ private fun PagerIndicatorDot(
                     Modifier
                 },
             ),
-    )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(if (selected) 8.dp else 6.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(CircleShape)
+                .background(activeColor.copy(alpha = alpha)),
+        )
+    }
 }
 
 private enum class CarouselDirection { LEFT, RIGHT }

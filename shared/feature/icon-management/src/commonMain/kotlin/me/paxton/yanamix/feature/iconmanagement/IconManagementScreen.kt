@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -397,7 +400,9 @@ internal fun iconPackTabTestTag(packId: String): String = "icon-pack-tab-$packId
 
 internal const val IconPackTabStripTestTag = "icon-pack-tab-strip"
 
-private val IconPackTabHeight = 58.dp
+internal val IconPackTabHeight = 58.dp
+internal val IconPackTabMinWidth = 220.dp
+private val IconPackTabHorizontalPadding = 12.dp
 
 // 抬升阴影在标签条内部需要的绘制余量。取 8dp 的依据是实测：离光源最远的最左标签阴影最宽，
 // 距标签边缘 1px 处与白底差 41/255，到 8px 处已衰减到 1/255，8dp 足以容纳可见部分；
@@ -472,7 +477,7 @@ private fun IconPackTabStrip(
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IconPackTabHeight + IconPackTabShadowRoom)
+                .heightIn(min = IconPackTabHeight + IconPackTabShadowRoom)
                 .selectableGroup(),
             state = lazyListState,
             // LazyRow 会裁掉超出自身边界的绘制。标签若紧贴标签条边界，首/末标签的抬升阴影就会被裁掉，
@@ -565,11 +570,14 @@ private fun IconPackTab(
         animationSpec = if (selected) IconPackIndicatorEnterSpec else IconPackIndicatorExitSpec,
         label = "icon-pack-tab-indicator",
     )
+    val tabMaxWidth = IconPackTabMinWidth * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val contentMinWidth = IconPackTabMinWidth - IconPackTabHorizontalPadding * 2
+    val contentMaxWidth = tabMaxWidth - IconPackTabHorizontalPadding * 2
     Box(
         modifier = dragHandleModifier
             .testTag(iconPackTabTestTag(pack.id.value))
-            .width(220.dp)
-            .height(IconPackTabHeight),
+            .widthIn(min = IconPackTabMinWidth, max = tabMaxWidth)
+            .heightIn(min = IconPackTabHeight),
     ) {
         val updatingStateDescription = if (updating) {
             appStringResource(AppStrings.a11y_state_loading)
@@ -578,7 +586,9 @@ private fun IconPackTab(
         }
         YanamixActionSurface(
             onClick = onSelectPack,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .widthIn(min = IconPackTabMinWidth, max = tabMaxWidth)
+                .heightIn(min = IconPackTabHeight),
             role = Role.Tab,
             selected = selected,
             stateDescription = updatingStateDescription,
@@ -587,13 +597,20 @@ private fun IconPackTab(
             contentColor = contentColor,
             shadowElevation = shadowElevation,
             interactionSource = interactionSource,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            contentPadding = PaddingValues(horizontal = IconPackTabHorizontalPadding, vertical = 0.dp),
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .widthIn(min = contentMinWidth, max = contentMaxWidth)
+                    .heightIn(min = IconPackTabHeight),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .widthIn(min = contentMinWidth)
+                        .padding(top = 8.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = pack.name,
@@ -601,7 +618,9 @@ private fun IconPackTab(
                         color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(end = 4.dp),
                     )
                     if (updating) {
                         // 单标签更新：仅在该标签内以小圈指示（不全页覆盖，也不切换选中焦点）。
@@ -623,22 +642,24 @@ private fun IconPackTab(
                     // 当前图标包指示条画在标签内部的底部：左右由标签内容内边距（12dp）留出空隙，
                     // 底部再留 6dp，因此它是标签的一部分，而不是贴在标签条底边的一条独立横线。
                     // 切换时按方向做 scaleX 伸缩（只影响绘制、不逐帧重排），锚点见 iconPackIndicatorPivotX。
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                            .height(3.dp)
-                            .graphicsLayer {
-                                scaleX = indicatorScale
-                                transformOrigin = TransformOrigin(
-                                    pivotFractionX = iconPackIndicatorPivotX(selected, switchingLeft),
-                                    pivotFractionY = 0.5f,
-                                )
-                            }
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(MaterialTheme.colorScheme.primary),
-                    )
+                    Box(modifier = Modifier.matchParentSize()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .height(3.dp)
+                                .graphicsLayer {
+                                    scaleX = indicatorScale
+                                    transformOrigin = TransformOrigin(
+                                        pivotFractionX = iconPackIndicatorPivotX(selected, switchingLeft),
+                                        pivotFractionY = 0.5f,
+                                    )
+                                }
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
                 }
             }
         }
