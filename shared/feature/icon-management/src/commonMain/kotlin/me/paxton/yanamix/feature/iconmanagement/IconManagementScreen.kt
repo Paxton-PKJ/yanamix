@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -54,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.icon.IconPack
@@ -491,7 +493,8 @@ private fun IconPackTabStrip(
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = IconPackTabHeight + IconPackTabShadowRoom),
+                .heightIn(min = IconPackTabHeight + IconPackTabShadowRoom)
+                .selectableGroup(),
             state = lazyListState,
             // LazyRow 会裁掉超出自身边界的绘制。标签若紧贴标签条边界，首/末标签的抬升阴影就会被裁掉，
             // 故左右与上方各留出阴影余量；底部不留：标签本就贴着标签条底边与内容区相接，不应向下投影。
@@ -602,6 +605,11 @@ private fun IconPackTab(
             .widthIn(min = IconPackTabMinWidth, max = tabMaxWidth)
             .heightIn(min = IconPackTabHeight),
     ) {
+        val updatingStateDescription = if (updating) {
+            appStringResource(AppStrings.a11y_state_loading)
+        } else {
+            null
+        }
         YanamixActionSurface(
             onClick = onSelectPack,
             modifier = Modifier
@@ -615,6 +623,9 @@ private fun IconPackTab(
                     onMoveBackward = onMoveLeft,
                     onMoveForward = onMoveRight,
                 ),
+            role = Role.Tab,
+            selected = selected,
+            stateDescription = updatingStateDescription,
             shape = tabShape,
             color = tabColor,
             contentColor = contentColor,

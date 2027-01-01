@@ -73,7 +73,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -197,7 +200,7 @@ internal fun EpisodeJumpCapsule(
             } else {
                 // 展开后由 Popup 内不透明胶囊副本承接点击。原胶囊只保留锚点尺寸，
                 // 避免 Desktop 上透明 Popup 命中层把点击穿透到已禁用的原按钮。
-                Modifier.graphicsLayer { alpha = 0f }
+                Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {}
             },
         )
 
@@ -407,6 +410,7 @@ private fun EpisodeJumpSegment(
             .hoverable(interactionSource, enabled = enabled)
             .clickable(
                 enabled = enabled,
+                role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
@@ -446,6 +450,7 @@ private fun EpisodeJumpPopupContent(
     val itemHeight = episodeJumpScaledItemHeight()
     val pickerHeight = itemHeight * EpisodeJumpVisibleCount
     val gap = spacingS
+    val dismissLabel = appStringResource(AppStrings.a11y_episode_jump_dismiss)
     Box(
         modifier = Modifier
             .width(capsuleWidth + gap + EpisodeJumpPickerWidth)
@@ -457,10 +462,13 @@ private fun EpisodeJumpPopupContent(
                 .fillMaxHeight()
                 .align(Alignment.CenterStart)
                 .clickable(
+                    role = Role.Button,
+                    onClickLabel = dismissLabel,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
-                ),
+                )
+                .semantics { contentDescription = dismissLabel },
         )
         // 不透明胶囊副本盖住原胶囊：Desktop Popup 对全透明像素会把点击穿透到下层，
         // 展开后再点集号必须打在这块实心副本上才能进入输入。
@@ -586,10 +594,13 @@ private fun EpisodeJumpPicker(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(itemHeight)
-                            .clickable { onConfirmEpisode(episode) }
+                            .clickable(role = Role.Button) { onConfirmEpisode(episode) }
                             .padding(horizontal = spacingS)
                             .testTag(EpisodeJumpTags.item(number))
-                            .semantics { contentDescription = itemDescription },
+                            .semantics {
+                                contentDescription = itemDescription
+                                selected = index == selectedIndex
+                            },
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(

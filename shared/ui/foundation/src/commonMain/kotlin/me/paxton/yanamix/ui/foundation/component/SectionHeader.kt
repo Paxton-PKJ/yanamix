@@ -21,6 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,8 +82,10 @@ fun SectionHeader(
                     .clickable(
                         interactionSource = titleInteractionSource,
                         indication = null,
+                        role = Role.Button,
                         onClick = onTitleClick,
-                    ),
+                    )
+                    .semantics { heading() },
             ) {
                 Text(
                     text = title,
@@ -112,6 +117,7 @@ fun SectionHeader(
                     .clickable(
                         interactionSource = titleInteractionSource,
                         indication = null,
+                        role = Role.Button,
                         onClick = onTitleClick,
                     )
             } else if (afterTitle != null) {
@@ -126,7 +132,7 @@ fun SectionHeader(
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = titleModifier,
+                modifier = titleModifier.semantics { heading() },
             )
         }
         if (afterTitle != null) {

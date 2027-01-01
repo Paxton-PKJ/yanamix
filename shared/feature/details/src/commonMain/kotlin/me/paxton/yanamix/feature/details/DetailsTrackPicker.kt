@@ -37,6 +37,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -158,6 +164,7 @@ internal fun TrackSegmentedPicker(
                         SourceDropdownItem(
                             source = source,
                             displayName = source.versionTitle(versionDisplayNames),
+                            selected = source.id == selectedSource.id,
                             onClick = { onDismiss(); onSelectSource(source.id) },
                         )
                     }
@@ -177,6 +184,7 @@ internal fun TrackSegmentedPicker(
                     audioOptions.forEach { option ->
                         YanamixDropdownMenuItem(
                             text = option.label,
+                            selected = option.id == selectedAudioTrackId,
                             onClick = { onDismiss(); onSelectAudioTrack(option.id) },
                         )
                     }
@@ -196,12 +204,14 @@ internal fun TrackSegmentedPicker(
                 ) { onDismiss ->
                     YanamixDropdownMenuItem(
                         text = offLabel,
+                        selected = selectedSubtitleTrackId == null,
                         onClick = { onDismiss(); onSelectSubtitleTrack(null) },
                     )
                     subtitleOptions.forEach { option ->
                         YanamixDropdownMenuItem(
                             text = option.label,
                             subtitle = option.subtitle,
+                            selected = option.id == selectedSubtitleTrackId,
                             onClick = { onDismiss(); onSelectSubtitleTrack(option.id) },
                         )
                     }
@@ -309,10 +319,21 @@ private fun TrackSegmentButton(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val horizontalPadding = if (stacked) spacingS else spacingM
+    val expandedState = appStringResource(AppStrings.a11y_state_expanded)
+    val collapsedState = appStringResource(AppStrings.a11y_state_collapsed)
+    val loadingState = appStringResource(AppStrings.a11y_state_loading)
     Box(
         modifier = modifier
             .heightIn(min = buttonMinHeight)
-            .clickable(enabled = enabled) { expanded = true }
+            .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
+            .semantics {
+                if (loading) {
+                    contentDescription = label
+                    stateDescription = loadingState
+                } else {
+                    stateDescription = if (expanded) expandedState else collapsedState
+                }
+            }
             .padding(horizontal = horizontalPadding, vertical = spacingXS),
         contentAlignment = Alignment.Center,
     ) {
@@ -384,13 +405,15 @@ internal fun formatTrackSegmentLabel(
 private fun SourceDropdownItem(
     source: MediaSourceInfo,
     displayName: String,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     val tags = source.versionTags()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = spacingL, vertical = spacingS),
     ) {
         Text(
@@ -423,7 +446,7 @@ internal fun ReservedSourceTagRow(source: MediaSourceInfo?) {
         horizontalArrangement = Arrangement.spacedBy(spacingXS),
     ) {
         if (tags.isEmpty()) {
-            Box(Modifier.alpha(0f)) { SourceTag(" ") }
+            Box(Modifier.alpha(0f).clearAndSetSemantics {}) { SourceTag(" ") }
         } else {
             tags.forEach { tag -> SourceTag(tag) }
         }

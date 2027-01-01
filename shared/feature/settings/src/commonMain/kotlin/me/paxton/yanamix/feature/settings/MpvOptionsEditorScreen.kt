@@ -26,6 +26,7 @@ fun MpvOptionsEditorScreen(text: String, onTextChanged: (String) -> Unit) {
             OutlinedTextField(
                 value = text,
                 onValueChange = onTextChanged,
+                label = { Text(appStringResource(AppStrings.mpv_options_editor_label)) },
                 modifier = Modifier.fillMaxSize().desktopTextInputShortcutGuard(),
                 minLines = 12,
             )

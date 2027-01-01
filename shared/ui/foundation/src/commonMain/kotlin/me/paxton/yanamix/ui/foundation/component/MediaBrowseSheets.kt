@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.playback.WatchStatus
@@ -96,14 +101,21 @@ fun MediaCardDisplayStyleSheet(
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+            modifier = Modifier
+                .padding(horizontal = spacingL, vertical = spacingS)
+                .semantics { heading() },
         )
-        MediaCardDisplayStyle.entries.forEach { style ->
-            YanamixSelectionRow(
-                title = label(style),
-                selected = style == selected,
-                onClick = { onSelect(style) },
-            )
+        Column(
+            modifier = Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            MediaCardDisplayStyle.entries.forEach { style ->
+                YanamixSelectionRow(
+                    title = label(style),
+                    selected = style == selected,
+                    onClick = { onSelect(style) },
+                )
+            }
         }
         Spacer(modifier = Modifier.height(spacingL))
     }
@@ -151,7 +163,7 @@ fun MediaItemFilterSheet(
             Text(
                 text = strings.filter,
                 style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             YanamixTextButton(
                 text = strings.resetDefaults,
@@ -316,6 +328,11 @@ private fun MediaPlaybackField(
     onPlaybackChange: (MediaPlaybackFilter) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val currentValue = strings.playbackFieldValue(playback)
+    val stateDesc = appStringResource(
+        if (expanded) AppStrings.a11y_state_value_expanded else AppStrings.a11y_state_value_collapsed,
+        currentValue,
+    )
     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL)) {
         Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
             Text(
@@ -326,7 +343,9 @@ private fun MediaPlaybackField(
             YanamixActionSurface(
                 onClick = { expanded = true },
                 modifier = Modifier.fillMaxWidth(),
+                role = Role.DropdownList,
                 contentDescription = strings.playbackStatus,
+                stateDescription = stateDesc,
                 shape = RoundedCornerShape(cornerRadiusM),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 color = MaterialTheme.colorScheme.surface,
@@ -335,7 +354,7 @@ private fun MediaPlaybackField(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = strings.playbackFieldValue(playback),
+                        text = currentValue,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                     )
@@ -345,12 +364,14 @@ private fun MediaPlaybackField(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             MediaPlaybackFilter.entries.forEach { item ->
+                val isSelected = item == playback
                 DropdownMenuItem(
                     text = { Text(strings.playbackFieldValue(item)) },
                     onClick = {
                         onPlaybackChange(item)
                         expanded = false
                     },
+                    modifier = Modifier.semantics { selected = isSelected },
                 )
             }
         }
@@ -452,7 +473,9 @@ private fun MediaYearDialog(
             Text(
                 text = strings.decades,
                 style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+                modifier = Modifier
+                    .padding(horizontal = spacingL, vertical = spacingS)
+                    .semantics { heading() },
             )
             decades.forEach { decade ->
                 YanamixCheckboxRow(
@@ -469,7 +492,9 @@ private fun MediaYearDialog(
             Text(
                 text = strings.years,
                 style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+                modifier = Modifier
+                    .padding(horizontal = spacingL, vertical = spacingS)
+                    .semantics { heading() },
             )
             years.forEach { year ->
                 YanamixCheckboxRow(

@@ -317,10 +317,12 @@ compose.desktop {
 
         nativeDistributions {
             // SQLDelight 桌面缓存走 JdbcSqliteDriver（见 shared/data desktop CacheDriverFactory），
-            // 依赖 java.sql.DriverManager。jlink 生成的精简运行时默认不含 java.sql，导致内嵌 JRE
-            // 启动即报 "failed to launch jvm / java/sql/DriverManager"。以下模块为 Gradle
-            // suggestModules 任务对本应用运行时依赖的检测结果，显式声明后 jlink 才会纳入。
-            modules("java.instrument", "java.management", "java.sql", "jdk.unsupported")
+            // 依赖 java.sql.DriverManager；播放期 WindowsVBlankDriver / DesktopAtlasTextRenderer 与
+            // 桌面诊断事件直接继承 jdk.jfr.Event，GcCandidateCapture 依赖 jdk.management。
+            // jlink 生成的精简运行时默认不含这些模块，导致内嵌 JRE 启动或进入播放即报
+            // NoClassDefFoundError（如 java/sql/DriverManager、jdk/jfr/Event）。
+            // 以下模块与 Gradle :app:desktop:suggestRuntimeModules 的检测结果保持一致。
+            modules("java.instrument", "java.management", "java.sql", "jdk.jfr", "jdk.management", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "me.paxton.yanamix"
             packageVersion = libs.versions.yanamix.app.get()
@@ -343,4 +345,11 @@ tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageT
     if (targetFormat == TargetFormat.Deb) {
         freeArgs.addAll("--linux-package-deps", "libmpv2 | libmpv1")
     }
+}
+
+tasks.named<Test>("test") {
+    systemProperty(
+        "yanamix.desktop.runtimeModules",
+        compose.desktop.application.nativeDistributions.modules.joinToString(","),
+    )
 }

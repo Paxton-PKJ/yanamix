@@ -20,10 +20,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 单选设置行的**折叠形态**：整行可点，右侧显示当前值 + 下拉箭头；点击就地展开
@@ -57,18 +60,25 @@ fun <T> YanamixDropdownSelectRow(
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = label(selected)
+    val stateDesc = appStringResource(
+        if (expanded) AppStrings.a11y_state_value_expanded else AppStrings.a11y_state_value_collapsed,
+        selectedLabel,
+    )
     YanamixSettingsRow(
         title = title,
         summary = summary,
         enabled = enabled,
         onClick = { expanded = true },
+        role = Role.DropdownList,
+        stateDescription = stateDesc,
         trailingContent = {
             // 这个 Box 即菜单锚点：它只包住「当前值 + 箭头」，尺寸随内容，故菜单贴着数值弹出。
             // Popup 不参与 Box 的布局测量，不会把行撑宽。
             Box {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = label(selected),
+                        text = selectedLabel,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -85,6 +95,7 @@ fun <T> YanamixDropdownSelectRow(
                         YanamixDropdownMenuItem(
                             text = label(option),
                             subtitle = optionSummary(option),
+                            selected = isSelected,
                             onClick = {
                                 expanded = false
                                 onSelected(option)

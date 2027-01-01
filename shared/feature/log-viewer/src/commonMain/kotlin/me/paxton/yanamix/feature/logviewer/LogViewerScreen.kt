@@ -46,6 +46,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -246,10 +249,21 @@ private fun OperationCard(
             // 操作头部：两行。第一行 展开箭头 + 等级点 + 操作标题 + 时间（靠右）；
             // 第二行（缩进对齐标题）component + HTTP 标签/状态码 + 服务器名 + 计数。
             // 展开态不改变头部结构（本轮只优化折叠态可读性），展开内容仍在下方 if (expanded) 段。
+            val expandedState = appStringResource(
+                if (expanded) AppStrings.a11y_state_expanded else AppStrings.a11y_state_collapsed,
+            )
+            val toggleActionLabel = appStringResource(
+                if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle),
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = toggleActionLabel,
+                        onClick = onToggle,
+                    )
+                    .semantics { stateDescription = expandedState },
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 // 第一行：箭头 + 等级点 + 标题 + 时间
@@ -260,9 +274,7 @@ private fun OperationCard(
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = appStringResource(
-                            if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
-                        ),
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -430,18 +442,27 @@ private fun RequestGroupCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val expandedState = appStringResource(
+                if (expanded) AppStrings.a11y_state_expanded else AppStrings.a11y_state_collapsed,
+            )
+            val toggleActionLabel = appStringResource(
+                if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle),
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = toggleActionLabel,
+                        onClick = onToggle,
+                    )
+                    .semantics { stateDescription = expandedState },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = appStringResource(
-                        if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
-                    ),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
