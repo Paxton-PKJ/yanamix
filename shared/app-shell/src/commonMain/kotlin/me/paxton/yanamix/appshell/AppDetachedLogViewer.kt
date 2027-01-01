@@ -22,7 +22,9 @@ import kotlinx.coroutines.CoroutineScope
 import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
+import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
@@ -135,6 +137,12 @@ internal fun AppDetachedLogViewerHost(
     detachedWindowRenderer: DetachedWindowRenderer?,
     globalTheme: AppGlobalTheme,
     uiFormFactor: UiFormFactor,
+    platformServices: PlatformServices? = null,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig? = null,
+    dataDiagnosticsConfig: DataDiagnosticsConfig? = null,
+    networkState: NetworkState? = null,
+    logStorage: LogStorage? = null,
+    mpvLogStore: MpvLogStore? = null,
 ) {
     var logViewerDetached by state.detachedState
     val logViewerFocusRequest by state.focusRequestState
@@ -187,12 +195,39 @@ internal fun AppDetachedLogViewerHost(
                                             detachedSnackbarManager.tryDismissCurrent()
                                     },
                             ) {
+                                val exportController = if (
+                                    platformServices != null &&
+                                    platformDiagnosticsConfig != null &&
+                                    dataDiagnosticsConfig != null &&
+                                    networkState != null
+                                ) {
+                                    rememberDiagnosticBundleExportController(
+                                        platformServices = platformServices,
+                                        platformDiagnosticsConfig = platformDiagnosticsConfig,
+                                        dataDiagnosticsConfig = dataDiagnosticsConfig,
+                                        networkState = networkState,
+                                        logStorage = logStorage,
+                                        mpvLogStore = mpvLogStore,
+                                        snackbarManager = detachedSnackbarManager,
+                                    )
+                                } else {
+                                    null
+                                }
                                 DetachedLogViewerContent(
                                     holder = detachedHolder.app,
                                     alwaysOnTop = logViewerAlwaysOnTop,
                                     onToggleAlwaysOnTop = { logViewerAlwaysOnTop = !logViewerAlwaysOnTop },
                                     mpvHolder = detachedHolder.mpv,
+                                    onExportLogs = if (exportController?.canExport == true) {
+                                        exportController.export
+                                    } else {
+                                        null
+                                    },
+                                    exportInProgress = exportController?.exportInProgress == true,
                                 )
+                                if (exportController != null) {
+                                    DiagnosticExportSavedDialogHost(exportController)
+                                }
                                 AppSnackbarHost(
                                     manager = detachedSnackbarManager,
                                     modifier = Modifier

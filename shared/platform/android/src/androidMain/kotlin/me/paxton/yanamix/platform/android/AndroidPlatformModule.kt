@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleExporter
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -43,7 +44,7 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 import org.koin.dsl.onClose
 
-fun androidPlatformModule(context: Context): Module {
+fun androidPlatformModule(context: Context, isTv: Boolean = false): Module {
     val appContext = context.applicationContext
     return module {
         single { appContext }
@@ -73,6 +74,13 @@ fun androidPlatformModule(context: Context): Module {
                 platformId = "android",
             )
         } bind CrashReporter::class
+        single<DiagnosticBundleExporter> {
+            if (isTv) {
+                AndroidTvDiagnosticBundleExporter(appContext)
+            } else {
+                AndroidMobileDiagnosticBundleExporter(appContext)
+            }
+        }
         // Eager PlatformServices is the concrete production lifecycle root: resolving it constructs
         // the appearance/network callbacks, persistent log drain, and filesystem initializer.
         single(createdAtStart = true) {

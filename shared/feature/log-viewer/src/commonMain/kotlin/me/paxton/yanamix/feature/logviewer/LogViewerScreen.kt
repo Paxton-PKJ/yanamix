@@ -20,18 +20,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -68,15 +76,29 @@ import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appPluralStringResource
 import me.paxton.yanamix.ui.strings.appStringResource
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LogViewerScreen(
     state: LogViewerUiState,
     onFilterLevelSelected: (LogLevel?) -> Unit,
     trailingActions: @Composable () -> Unit,
+    onQueryChange: (String) -> Unit = {},
+    onToggleDomain: (LogDomain) -> Unit = {},
+    onClearDomainSelection: () -> Unit = {},
     onRetry: (() -> Unit)? = null,
 ) {
     // 渲染顶栏按钮（清空日志的确认对话框随清空按钮一起在 LogViewerTrailingActions 内）
     trailingActions()
+
+    // Mirror MpvLogViewerScreen: keep search text in UI state so rapid typing does not lose characters
+    // while async background filtering rebuilds the log tree.
+    var queryText by remember {
+        mutableStateOf((state as? LogViewerUiState.Content)?.query.orEmpty())
+    }
+    val onQueryTextChange: (String) -> Unit = { text ->
+        queryText = text
+        onQueryChange(text)
+    }
 
     Column(
         modifier = Modifier
@@ -96,12 +118,12 @@ fun LogViewerScreen(
             }
 
             is LogViewerUiState.Content -> {
-                Text(
-                    text = state.filterLevel?.let { level ->
-                        appStringResource(AppStrings.log_viewer_total_count_filtered, state.totalCount, level.displayName)
-                    } ?: appStringResource(AppStrings.log_viewer_total_count, state.totalCount),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                AppLogFilterBar(
+                    state = state,
+                    query = queryText,
+                    onQueryChange = onQueryTextChange,
+                    onToggleDomain = onToggleDomain,
+                    onClearDomainSelection = onClearDomainSelection,
                 )
 
                 Spacer(Modifier.height(8.dp))
@@ -112,7 +134,13 @@ fun LogViewerScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = appStringResource(AppStrings.log_viewer_empty),
+                            text = appStringResource(
+                                if (state.totalCount == 0L) {
+                                    AppStrings.log_viewer_empty
+                                } else {
+                                    AppStrings.log_viewer_empty_filtered
+                                },
+                            ),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -196,6 +224,76 @@ fun LogViewerScreen(
  * 日志列表的测试标签，供「贴顶跟随」相关 UI 测试驱动滚动。
  */
 internal const val LogViewerListTestTag = "log-viewer-list"
+internal const val AppLogSearchFieldTestTag = "app-log-search-field"
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppLogFilterBar(
+    state: LogViewerUiState.Content,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onToggleDomain: (LogDomain) -> Unit,
+    onClearDomainSelection: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = state.filterLevel?.let { level ->
+                appStringResource(AppStrings.log_viewer_total_count_filtered, state.totalCount, level.displayName)
+            } ?: appStringResource(AppStrings.log_viewer_total_count, state.totalCount),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .desktopTextInputShortcutGuard()
+                .testTag(AppLogSearchFieldTestTag),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Default.Clear,
+                            contentDescription = appStringResource(AppStrings.log_viewer_clear_search),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            placeholder = {
+                Text(text = appStringResource(AppStrings.log_viewer_search_placeholder))
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            textStyle = MaterialTheme.typography.bodySmall,
+        )
+
+        if (state.availableDomains.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FilterChip(
+                    selected = state.selectedDomains.isEmpty(),
+                    onClick = onClearDomainSelection,
+                    label = { Text(appStringResource(AppStrings.log_viewer_all_domains)) },
+                )
+                state.availableDomains.forEach { facet ->
+                    FilterChip(
+                        selected = facet.domain in state.selectedDomains,
+                        onClick = { onToggleDomain(facet.domain) },
+                        label = { Text("${facet.domain.label} ${facet.count}") },
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * 列表项的稳定 key。

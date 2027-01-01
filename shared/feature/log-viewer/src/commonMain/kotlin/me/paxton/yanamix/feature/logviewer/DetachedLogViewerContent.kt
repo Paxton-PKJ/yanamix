@@ -27,6 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,11 +56,15 @@ fun DetachedLogViewerContent(
     onToggleAlwaysOnTop: () -> Unit,
     // null＝当前端无 mpv 日志源，窗口内不显示源切换器（与主窗口内页面同一口径）。
     mpvHolder: MpvLogViewerStateHolder? = null,
+    onExportLogs: (() -> Unit)? = null,
+    exportInProgress: Boolean = false,
 ) {
     val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
     val mpvAutoRefreshEnabled by (mpvHolder?.autoRefreshEnabled ?: holder.autoRefreshEnabled)
         .collectAsState()
     val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
     // 独立窗口自己记住源选择：它与主窗口内页面是两个 Holder、两套状态（见类注释），源选择同理不共享。
     var source by remember { mutableStateOf(LogViewerSource.App) }
 
@@ -134,6 +140,22 @@ fun DetachedLogViewerContent(
                                 if (mpvSelected) mpvHolder!!.clearLogs() else holder.clearLogs()
                             }
                         },
+                        onCopyLogs = {
+                            val text = if (mpvSelected) {
+                                (mpvHolder?.state?.value as? MpvLogViewerUiState.Content)
+                                    ?.let(::formatVisibleMpvLogsForClipboard)
+                                    .orEmpty()
+                            } else {
+                                (holder.state.value as? LogViewerUiState.Content)
+                                    ?.let(::formatVisibleAppLogsForClipboard)
+                                    .orEmpty()
+                            }
+                            if (text.isNotEmpty()) {
+                                clipboardManager.setText(AnnotatedString(text))
+                            }
+                        },
+                        onExportLogs = onExportLogs,
+                        exportInProgress = exportInProgress,
                         onRevealLogDirectory = onRevealLogDirectory,
                         showLevelFilter = !mpvSelected,
                     )

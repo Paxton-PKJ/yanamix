@@ -87,4 +87,34 @@ class LogViewerTrailingActionsDesktopTest {
         composeRule.waitForIdle()
         assertEquals(1, cleared, "确认后应清空一次")
     }
+
+    @Test
+    fun copyAndExportButtonsInvokeCallbacksWhenProvided() {
+        var copied = 0
+        var exported = 0
+        composeRule.setContent {
+            LogViewerTrailingActions(
+                autoRefreshEnabled = true,
+                onToggleAutoRefresh = {},
+                onFilterLevelSelected = {},
+                onClearLogs = {},
+                onCopyLogs = { copied++ },
+                onExportLogs = { exported++ },
+            )
+        }
+
+        composeRule.onNodeWithContentDescription(
+            resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_copy_logs),
+        )
+            .assertExists()
+            .performClick()
+        composeRule.onNodeWithContentDescription(
+            resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_export_bundle),
+        )
+            .assertExists()
+            .performClick()
+
+        assertEquals(1, copied)
+        assertEquals(1, exported)
+    }
 }

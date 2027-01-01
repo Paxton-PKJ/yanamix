@@ -22,9 +22,11 @@ import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.resolveAppString
+import java.util.Locale
 
 data class PlatformDiagnosticsUiState(
     val serverDataSource: String,
@@ -42,6 +44,9 @@ data class PlatformDiagnosticsUiState(
     val cacheDirectory: String,
     val settingsDirectory: String,
     val downloadsDirectory: String,
+    val logsDirectory: String = "",
+    val logFileCount: Int = 0,
+    val logDiskFootprintBytes: Long = 0L,
 )
 
 val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
@@ -66,6 +71,9 @@ val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
     cacheDirectory = "cache",
     settingsDirectory = "settings",
     downloadsDirectory = "downloads",
+    logsDirectory = "logs",
+    logFileCount = 0,
+    logDiskFootprintBytes = 0L,
 )
 
 @Composable
@@ -81,6 +89,8 @@ fun DiagnosticsRoute(
     isTv: Boolean = uiFormFactor == UiFormFactor.Tv,
     orientationUi: OrientationUi = OrientationUi.fromWindowSizeClass(windowSizeClass),
     platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
+    onExportDiagnosticBundle: (() -> Unit)? = null,
+    exportInProgress: Boolean = false,
 ) {
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -122,6 +132,33 @@ fun DiagnosticsRoute(
             InfoRow("Cache", platformDiagnostics.cacheDirectory)
             InfoRow("Settings", platformDiagnostics.settingsDirectory)
             InfoRow("Downloads", platformDiagnostics.downloadsDirectory)
+            if (platformDiagnostics.logsDirectory.isNotBlank()) {
+                InfoRow(
+                    appStringResource(AppStrings.diagnostics_label_logs_directory),
+                    platformDiagnostics.logsDirectory,
+                )
+            }
+            InfoRow(
+                appStringResource(AppStrings.diagnostics_label_log_file_count),
+                platformDiagnostics.logFileCount.toString(),
+            )
+            InfoRow(
+                appStringResource(AppStrings.diagnostics_label_log_disk_footprint),
+                formatDiagnosticBytes(platformDiagnostics.logDiskFootprintBytes),
+            )
+            if (onExportDiagnosticBundle != null) {
+                YanamixButton(
+                    text = if (exportInProgress) {
+                        appStringResource(AppStrings.diagnostics_exporting_bundle)
+                    } else {
+                        appStringResource(AppStrings.diagnostics_export_bundle_action)
+                    },
+                    onClick = onExportDiagnosticBundle,
+                    enabled = !exportInProgress,
+                    loading = exportInProgress,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
 
         Section(appStringResource(AppStrings.diagnostics_section_stage_notes)) {
@@ -135,6 +172,15 @@ fun DiagnosticsRoute(
         Spacer(Modifier.height(24.dp))
     }
     }
+}
+
+internal fun formatDiagnosticBytes(bytes: Long): String {
+    val safeBytes = bytes.coerceAtLeast(0L)
+    if (safeBytes < 1024L) return "$safeBytes B"
+    val kib = safeBytes / 1024.0
+    if (kib < 1024.0) return String.format(Locale.US, "%.1f KB", kib)
+    val mib = kib / 1024.0
+    return String.format(Locale.US, "%.2f MB", mib)
 }
 
 @Composable

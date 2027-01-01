@@ -801,6 +801,7 @@ private fun AppShell(
         dataDiagnosticsConfig = dataDiagnosticsConfig,
         logStorage = logStorage,
         mpvLogStore = mpvLogStore,
+        snackbarManager = snackbarManager,
         detachedWindowRenderer = detachedWindowRenderer,
     )
     val playerDependencies = AppPlayerDependencies(
@@ -1028,6 +1029,12 @@ private fun AppShell(
             detachedWindowRenderer = detachedWindowRenderer,
             globalTheme = globalTheme,
             uiFormFactor = uiFormFactor,
+            platformServices = platformServices,
+            platformDiagnosticsConfig = platformDiagnosticsConfig,
+            dataDiagnosticsConfig = dataDiagnosticsConfig,
+            networkState = networkState,
+            logStorage = logStorage,
+            mpvLogStore = mpvLogStore,
         )
     }
 }
