@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -127,6 +129,7 @@ private fun DesktopWindowControlButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     val backgroundColor = when {
         hovered && isClose -> DesktopWindowCloseHoverColor
         hovered -> MaterialTheme.colorScheme.onSurface.copy(alpha = DesktopWindowControlHoverAlpha)
@@ -154,6 +157,11 @@ private fun DesktopWindowControlButton(
                 )
             }
             .background(backgroundColor)
+            .yanamixFocusRing(
+                focused = focused,
+                shape = RectangleShape,
+                inset = true,
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

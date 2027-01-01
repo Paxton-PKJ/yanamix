@@ -374,10 +374,14 @@ internal fun List<SearchResult>.availableFilters(): MediaItemFilterOptions =
 internal fun applyFavoritesResultView(
     results: List<SearchResult>,
     filter: MediaItemFilterState,
-): List<SearchResult> = results.filter { result ->
-    when (result) {
-        is SearchResult.Media -> result.item.matchesMediaItemFilter(filter)
-        is SearchResult.Person -> filter.matchesPersonResult()
+): List<SearchResult> = if (filter == MediaItemFilterState()) {
+    results
+} else {
+    results.filter { result ->
+        when (result) {
+            is SearchResult.Media -> result.item.matchesMediaItemFilter(filter)
+            is SearchResult.Person -> filter.matchesPersonResult()
+        }
     }
 }
 

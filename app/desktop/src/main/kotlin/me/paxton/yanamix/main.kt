@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.appshell.DesktopWindowChromeContentTopPadding
 import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
@@ -93,7 +94,7 @@ private fun desktopDiskCacheDir(): String =
         .also { java.nio.file.Files.createDirectories(it) }
         .toString()
 
-fun main() {
+fun main(args: Array<String>) {
     // Java 18+ 起 stdout.encoding 与 file.encoding 解耦：Windows 上标准输出/错误流默认仍按控制台代码页
     // （简体中文环境为 GBK/936）编码，即使 gradle.properties 设了 -Dfile.encoding=UTF-8 也不改变它。
     // DesktopAppLogger（println/System.err）与 WindowsMpvLogSink（System.err）输出中文时因此以 GBK 字节
@@ -101,6 +102,8 @@ fun main() {
     // 错误重定向为 UTF-8，令日志中文可读、mpv 错误可被正常排查。仅改日志输出编码，不触碰任何数据/播放链路。
     System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
+    if (portableMaintenanceRequested(args)) return managePortableProfile()
+    prepareDesktopStorage()
     System.getProperty(UNIFIED_CAPTURE_DIR)?.let { directory ->
         UnifiedCapture.start(java.nio.file.Path.of(directory)).use {
             launchDesktopApp(startupProbe = null, exitProcessOnExit = false)
@@ -249,7 +252,9 @@ private fun launchDesktopApp(
             snapshotFlow { windowState.size }
                 .debounce(WindowSizePersistDebounceMs)
                 .collectLatest { size ->
-                    DesktopWindowGeometryStore.saveSize(size)
+                    withContext(Dispatchers.IO) {
+                        DesktopWindowGeometryStore.saveSize(size)
+                    }
                 }
         }
 

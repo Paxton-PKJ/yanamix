@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
@@ -273,13 +274,55 @@ class PlayerCacheSettingsRepositoryTest {
             repo.observeConfig().take(2).toList(emissions)
         }
         firstReadEntered.await()
-        repo.setConfig(PlayerCacheOptions.Desktop.defaults.copy(forwardDuration = ForwardCacheDuration.Min4))
+        val writer = launch {
+            repo.setConfig(PlayerCacheOptions.Desktop.defaults.copy(forwardDuration = ForwardCacheDuration.Min4))
+        }
+        runCurrent()
         releaseFirstRead.complete(Unit)
+        writer.join()
         collector.join()
         advanceUntilIdle()
 
         assertEquals(2, emissions.size)
-        assertEquals(PlayerCacheOptions.Desktop.defaults.forwardDuration, emissions[0].forwardDuration)
+        assertEquals(PlayerCacheOptions.Desktop.defaults, emissions[0])
         assertEquals(ForwardCacheDuration.Min4, emissions[1].forwardDuration)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun getConfigNeverObservesTornSnapshotDuringConcurrentSetConfig() = runTest {
+        val backing = mutableMapOf<String, String>()
+        val midWriteEntered = CompletableDeferred<Unit>()
+        val releaseMidWrite = CompletableDeferred<Unit>()
+        var writeCalls = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = backing[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+                if (++writeCalls == 2) {
+                    midWriteEntered.complete(Unit)
+                    releaseMidWrite.await()
+                }
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+        val updated = PlayerCacheConfig(
+            forwardDuration = ForwardCacheDuration.Min8,
+            forwardCapacity = ForwardCacheCapacity.Mib1024,
+            backwardCapacity = BackwardCacheCapacity.Mib512,
+            storage = PlayerCacheStorageChoice.TempFile,
+            tempFileLimit = TempFileCacheLimit.Gib8,
+        )
+
+        val writer = launch { repo.setConfig(updated) }
+        midWriteEntered.await()
+        val reader = async { repo.getConfig() }
+        runCurrent()
+        releaseMidWrite.complete(Unit)
+
+        writer.join()
+        assertEquals(updated, reader.await())
     }
 }
