@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,10 +33,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -52,6 +56,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+
+internal const val PlayerCommandErrorLiveRegionTag = "player-command-error-live-region"
 
 private enum class PlayerOptionMenu {
     Source,
@@ -130,13 +136,21 @@ internal fun PlayerOverlayControls(
             showSeekPreviewThumbnails = showSeekPreviewThumbnails,
             onInteraction = onFocusActivity,
         )
-        if (commandError != null) {
-            Spacer(modifier = Modifier.height(spacingS))
-            Text(
-                text = commandError.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = errorColor,
-            )
+        Box(
+            modifier = Modifier
+                .testTag(PlayerCommandErrorLiveRegionTag)
+                .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+        ) {
+            if (commandError != null) {
+                Column {
+                    Spacer(modifier = Modifier.height(spacingS))
+                    Text(
+                        text = commandError.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = errorColor,
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(spacingM))
         PlayerControlRow(
