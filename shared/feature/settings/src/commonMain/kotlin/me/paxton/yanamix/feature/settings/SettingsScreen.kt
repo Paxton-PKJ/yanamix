@@ -32,7 +32,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,12 +48,6 @@ import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
-import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
-import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
-import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -62,9 +55,11 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -84,26 +79,14 @@ fun SettingsScreen(
     onNavigateToAbout: () -> Unit = {},
     onNavigateToLogViewer: () -> Unit = {},
     onClearCache: () -> Unit,
+    onRetryMeasureCache: () -> Unit = {},
+    onDismissCacheMeasureError: () -> Unit = {},
+    onDismissCacheClearError: () -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     val appearanceStrings = appearanceStrings()
-    val snackbarManager = LocalAppSnackbarManager.current
-    val cacheClearErrorText = content.cacheClearError?.let { error ->
-        appStringResource(AppStrings.settings_cache_clear_failed, error)
-    }
-    LaunchedEffect(snackbarManager, cacheClearErrorText) {
-        if (cacheClearErrorText != null && snackbarManager != null) {
-            snackbarManager.show(
-                AppSnackbarMessage(
-                    text = cacheClearErrorText,
-                    severity = AppSnackbarSeverity.Error,
-                    dedupeKey = "settings-cache-clear-error:$cacheClearErrorText",
-                ),
-            )
-        }
-    }
 
     // 宽窗下设置项限宽居中，但标题不跟随居中：标题在 FormContentHost 外（全宽），
     // 内容列在 FormContentHost 内 + formContentWidth()（限宽居中）。
@@ -243,16 +226,40 @@ fun SettingsScreen(
             }
 
             entry { pad ->
-                SettingsHomeEntryRow(
-                    entry = SettingsHomeEntry.Cache,
-                    title = appStringResource(AppStrings.settings_clear_cache_title),
-                    summary = if (content.isClearingCache) appStringResource(AppStrings.settings_clearing_cache)
-                    else appStringResource(AppStrings.settings_current_cache, formatSizeBytes(content.cacheSize.totalBytes)),
-                    enabled = !content.isClearingCache,
-                    error = cacheClearErrorText,
-                    onClick = { showClearCacheDialog = true },
-                    contentPadding = pad,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(settingsHomeEntryRowTestTag(SettingsHomeEntry.Cache)),
+                ) {
+                    SettingsHomeEntryRow(
+                        entry = SettingsHomeEntry.Cache,
+                        title = appStringResource(AppStrings.settings_clear_cache_title),
+                        summary = if (content.isClearingCache) appStringResource(AppStrings.settings_clearing_cache)
+                        else appStringResource(AppStrings.settings_current_cache, formatSizeBytes(content.cacheSize.totalBytes)),
+                        enabled = !content.isClearingCache,
+                        onClick = { showClearCacheDialog = true },
+                        contentPadding = pad,
+                        applyRowTestTag = false,
+                    )
+
+                    content.cacheMeasureError?.let { error ->
+                        InlineErrorBanner(
+                            message = appStringResource(AppStrings.settings_cache_measure_failed, error),
+                            onRetry = onRetryMeasureCache,
+                            onDismiss = onDismissCacheMeasureError,
+                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+                        )
+                    }
+
+                    content.cacheClearError?.let { error ->
+                        InlineErrorBanner(
+                            message = appStringResource(AppStrings.settings_cache_clear_failed, error),
+                            onRetry = onClearCache,
+                            onDismiss = onDismissCacheClearError,
+                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+                        )
+                    }
+                }
             }
 
             entry { pad ->
@@ -378,14 +385,14 @@ private fun SettingsHomeEntryRow(
     title: String,
     summary: String,
     enabled: Boolean = true,
-    error: String? = null,
     onClick: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
+    applyRowTestTag: Boolean = true,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag(settingsHomeEntryRowTestTag(entry))
+            .then(if (applyRowTestTag) Modifier.testTag(settingsHomeEntryRowTestTag(entry)) else Modifier)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -406,16 +413,6 @@ private fun SettingsHomeEntryRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (error != null) {
-                AppBanner(
-                    message = error,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                )
-            }
         }
     }
 }

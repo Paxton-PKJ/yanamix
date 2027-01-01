@@ -2,11 +2,19 @@ package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
@@ -401,6 +409,182 @@ class DanmakuUseCasePayloadReuseTest {
 
         assertIs<DomainResult.Success<DanmakuResolveOutcome>>(useCase.manualFetch("dandanplay", "ep-2"))
         assertEquals(4, provider.fetchCalls.size)
+    }
+
+    @Test
+    fun providerFailure_isContainedWithoutUncaughtExceptionOrLeakedParentJob() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val fetchScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+
+        var attempts = 0
+        val provider = gatedProvider(
+            id = "dandanplay",
+            onFetch = {
+                attempts += 1
+                if (attempts == 1) {
+                    throw IllegalStateException("unexpected provider boom")
+                }
+                DanmakuProviderResult.Success(rollingDanmakuList(count = 2))
+            },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("dandanplay")),
+            ),
+            fetchScope = fetchScope,
+        )
+
+        val first = useCase.countDanmaku("dandanplay", "ep-fail-contained")
+        assertIs<DomainResult.Failure>(first)
+        assertTrue(uncaught.isEmpty(), "non-cancellation provider failure must not escape to CoroutineExceptionHandler")
+        assertTrue(parentJob.children.toList().isEmpty(), "completed fetch must not leak child jobs on fetchScope")
+
+        val second = useCase.manualFetch("dandanplay", "ep-fail-contained")
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(second)
+        assertEquals(2, second.value.danmaku.size)
+        assertEquals(2, attempts)
+        assertTrue(parentJob.children.toList().isEmpty(), "successful fetch must not leak child jobs on fetchScope")
+
+        parentJob.cancelAndJoin()
+        assertTrue(uncaught.isEmpty())
+    }
+
+    @Test
+    fun concurrentLastCallerCancellationWithProviderFailure_doesNotEscapeToExceptionHandler() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val fetchScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+
+        val started = CompletableDeferred<Unit>()
+        var attempts = 0
+        val provider = gatedProvider(
+            id = "dandanplay",
+            onFetch = {
+                attempts += 1
+                if (attempts == 1) {
+                    started.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } finally {
+                        throw IllegalStateException("failure during cancellation cleanup")
+                    }
+                }
+                DanmakuProviderResult.Success(rollingDanmakuList(count = 3))
+            },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("dandanplay")),
+            ),
+            fetchScope = fetchScope,
+        )
+
+        val callerJob = launch {
+            useCase.countDanmaku("dandanplay", "ep-cancel-fail")
+        }
+        runCurrent()
+        started.await()
+
+        callerJob.cancelAndJoin()
+        runCurrent()
+
+        assertTrue(uncaught.isEmpty(), "failure during concurrent cancellation must not escape to CoroutineExceptionHandler")
+        assertTrue(parentJob.children.toList().isEmpty(), "cancelled fetch must not leave leaked child jobs")
+
+        val retry = useCase.countDanmaku("dandanplay", "ep-cancel-fail")
+        assertIs<DomainResult.Success<Int>>(retry)
+        assertEquals(3, retry.value)
+        assertEquals(2, attempts)
+
+        parentJob.cancelAndJoin()
+        assertTrue(uncaught.isEmpty())
+    }
+
+    @Test
+    fun fetchScopeShutdown_cancelsAndJoinsInFlightFetchWhilePreservingCallerDispatcher() = runTest {
+        val parentJob = SupervisorJob()
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val fetchScope = CoroutineScope(parentJob + Dispatchers.IO + handler)
+
+        val started = CompletableDeferred<Unit>()
+        val cleanupStarted = CompletableDeferred<Unit>()
+        val releaseCleanup = CompletableDeferred<Unit>()
+        val provider = gatedProvider(
+            id = "dandanplay",
+            onFetch = {
+                started.complete(Unit)
+                try {
+                    CompletableDeferred<Unit>().await()
+                } finally {
+                    withContext(NonCancellable) {
+                        cleanupStarted.complete(Unit)
+                        releaseCleanup.await()
+                    }
+                }
+                DanmakuProviderResult.Success(emptyList())
+            },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("dandanplay")),
+            ),
+            fetchScope = fetchScope,
+        )
+
+        var callerFailure: Throwable? = null
+        val callerJob = launch {
+            try {
+                useCase.countDanmaku("dandanplay", "ep-shutdown")
+            } catch (t: Throwable) {
+                callerFailure = t
+                throw t
+            }
+        }
+        runCurrent()
+        assertTrue(started.isCompleted, "fetch must start on caller TestDispatcher via runCurrent()")
+
+        val shutdownJob = launch {
+            parentJob.cancelAndJoin()
+        }
+        runCurrent()
+        cleanupStarted.await()
+        assertTrue(!shutdownJob.isCompleted, "parentScope cancelAndJoin must wait for in-flight fetch cleanup")
+
+        releaseCleanup.complete(Unit)
+        shutdownJob.join()
+        callerJob.join()
+
+        assertIs<CancellationException>(callerFailure)
+        assertTrue(uncaught.isEmpty(), "parentScope shutdown must not trigger CoroutineExceptionHandler")
+    }
+
+    @Test
+    fun cancelledFetchScope_failsFastWithCancellationException() = runTest {
+        val parentJob = SupervisorJob()
+        parentJob.cancel()
+        val fetchScope = CoroutineScope(parentJob + Dispatchers.IO)
+
+        val provider = FakeDanmakuProvider(id = "dandanplay")
+        provider.givenFetchResults("ep-closed", rollingDanmakuList(count = 1))
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("dandanplay")),
+            ),
+            fetchScope = fetchScope,
+        )
+
+        assertFailsWith<CancellationException> {
+            useCase.countDanmaku("dandanplay", "ep-closed")
+        }
+        assertTrue(provider.fetchCalls.isEmpty(), "cancelled fetchScope must not start provider.fetch")
     }
 
     private fun gatedProvider(

@@ -55,6 +55,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -84,6 +85,7 @@ fun DanmakuSettingsScreen(
     onDeleteFont: (String) -> Unit,
     onSelectFont: (String?) -> Unit,
     onDismissFontError: () -> Unit,
+    onReload: () -> Unit = {},
 ) {
     var showSourceManager by remember { mutableStateOf(false) }
     var showFontManager by remember { mutableStateOf(false) }
@@ -102,12 +104,11 @@ fun DanmakuSettingsScreen(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
         (state.loadErrorText?.asString() ?: state.loadError)?.let { errorMessage ->
-            AppBanner(
+            InlineErrorBanner(
                 message = errorMessage,
-                severity = AppBannerSeverity.Error,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacingM, vertical = spacingS),
+                onRetry = onReload,
+                retryLabel = appStringResource(AppStrings.danmaku_reload),
+                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
             )
         }
 

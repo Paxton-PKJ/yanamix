@@ -12,14 +12,12 @@ import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -39,6 +37,7 @@ internal fun ServerCategoryManagerSheet(
     manager: ServerCategoryManagerUiState,
     onVisibleChange: (LibraryId, Boolean) -> Unit,
     onReorder: (List<LibraryId>) -> Unit,
+    onRetry: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val strings = serverCategoryManagerStrings()
@@ -59,11 +58,10 @@ internal fun ServerCategoryManagerSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = spacingM),
             )
-            is ServerCategoryManagerPhase.Error -> AppBanner(
+            is ServerCategoryManagerPhase.Error -> InlineErrorBanner(
                 message = phase.message,
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                modifier = Modifier.fillMaxWidth().padding(vertical = spacingM),
+                onRetry = onRetry,
+                modifier = Modifier.padding(vertical = spacingM),
             )
             is ServerCategoryManagerPhase.Ready -> {
                 if (phase.categories.isEmpty()) {

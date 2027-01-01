@@ -24,6 +24,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel as AppLogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.withNewRequest
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import kotlin.coroutines.cancellation.CancellationException
@@ -88,20 +89,23 @@ internal class DandanplayClient(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Throwable) {
+                        val safeUrl = LogRedactor.redactUrl(requestBuilder.url.buildString())
+                        val safeError = LogRedactor.redact(error.message ?: error::class.simpleName ?: "Unknown error")
                         appLogger.log(
                             AppLogLevel.Warning,
                             TAG,
-                            message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
-                            cause = error,
+                            message = "${requestBuilder.method.value} $safeUrl → 请求失败: $safeError",
+                            cause = LogRedactor.redactThrowable(error),
                             context = LogContext(),
                         )
                         throw error
                     }
                     val status = call.response.status.value
+                    val safeUrl = LogRedactor.redactUrl(call.request.url.toString())
                     appLogger.log(
                         AppLogLevel.Verbose,
                         TAG,
-                        message = "${call.request.method.value} ${call.request.url} → $status",
+                        message = "${call.request.method.value} $safeUrl → $status",
                         context = LogContext(
                             extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
                         ),
@@ -182,6 +186,7 @@ internal class DandanplayClient(
                 }
             }
 
+            val safePath = LogRedactor.redactUrl(path)
             if (!response.status.isSuccess()) {
                 if (response.status.value == 401 || response.status.value == 403) {
                     tokenStore.invalidate(TOKEN_KEY_APP_ID)
@@ -190,7 +195,7 @@ internal class DandanplayClient(
                 logger?.log(
                     AppLogLevel.Warning,
                     TAG,
-                    "请求失败: $path -> HTTP ${response.status.value}",
+                    "请求失败: $safePath -> HTTP ${response.status.value}",
                     context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
                 DanmakuProviderResult.Error(
@@ -202,21 +207,22 @@ internal class DandanplayClient(
                 val result = parse(response)
                 val businessError = (result as? DandanplayResponse)?.businessError()
                 if (businessError != null) {
+                    val safeBusinessError = LogRedactor.redact(businessError)
                     logger?.log(
                         AppLogLevel.Warning,
                         TAG,
-                        businessError,
+                        safeBusinessError,
                         context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                     )
                     return@withNewRequest DanmakuProviderResult.Error(
-                        message = businessError,
+                        message = safeBusinessError,
                         code = DanmakuProviderErrorCode.ProviderError,
                     )
                 }
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,
-                    "获取弹幕成功: $path",
+                    "获取弹幕成功: $safePath",
                     context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
                 DanmakuProviderResult.Success(result)
@@ -227,12 +233,12 @@ internal class DandanplayClient(
             logger?.log(
                 AppLogLevel.Error,
                 TAG,
-                "请求异常: $path",
-                e,
+                "请求异常: ${LogRedactor.redactUrl(path)}",
+                LogRedactor.redactThrowable(e),
                 LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
             )
             DanmakuProviderResult.Error(
-                message = e.message ?: "Unknown error",
+                message = LogRedactor.redact(e.message ?: "Unknown error"),
                 cause = e,
                 code = DanmakuProviderErrorCode.NetworkOrRequestFailure,
             )
