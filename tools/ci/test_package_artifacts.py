@@ -62,6 +62,8 @@ def windows_image(root, machine=0x8664):
     (root / "app").mkdir()
     (root / "me.paxton.yanamix.exe").write_bytes(pe())
     (root / "runtime/bin/server/jvm.dll").write_bytes(pe())
+    modules = " ".join(sorted(packages.REQUIRED_WINDOWS_RUNTIME_MODULES))
+    (root / "runtime/release").write_text(f'JAVA_VERSION="21.0.11"\nMODULES="{modules}"\n', encoding="utf-8")
     runtime = "mediamp-mpv-runtime-windows-x64-0.5.1.jar"
     (root / "app/me.paxton.yanamix.cfg").write_text(
         f"[Application]\napp.mainclass=me.paxton.yanamix.MainKt\napp.classpath=$APPDIR\\{runtime}\n", encoding="utf-8")
@@ -102,6 +104,18 @@ class PackageInspectionTest(unittest.TestCase):
         windows_image(self.root)
         (self.root / "app/me.paxton.yanamix.cfg").write_text("app.mainclass=me.paxton.yanamix.MainKt\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "launcher classpath"):
+            packages.inspect_windows_payload(self.root, VERSIONS)
+
+    def test_windows_rejects_missing_required_runtime_modules(self):
+        windows_image(self.root)
+        (self.root / "runtime/release").write_text(
+            'JAVA_VERSION="21.0.11"\nMODULES="java.base java.desktop java.instrument java.logging java.management java.sql jdk.crypto.ec jdk.unsupported"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, r"jdk\.jfr.*jdk\.management"):
+            packages.inspect_windows_payload(self.root, VERSIONS)
+        (self.root / "runtime/release").write_text('JAVA_VERSION="21.0.11"\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing MODULES"):
             packages.inspect_windows_payload(self.root, VERSIONS)
 
     def test_android_requires_matching_elf_machine(self):

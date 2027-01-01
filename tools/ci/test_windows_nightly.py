@@ -11,6 +11,7 @@ import unittest
 import warnings
 import zipfile
 
+import package_artifacts as packages
 import windows_nightly as nightly
 
 
@@ -66,7 +67,7 @@ def image(architecture="x64"):
         "Yanamix/runtime/bin/java.dll": native,
         "Yanamix/runtime/bin/jli.dll": native,
         "Yanamix/runtime/lib/modules": b"JIMAGE fixture",
-        "Yanamix/runtime/release": b'JAVA_VERSION="21.0.11"\n',
+        "Yanamix/runtime/release": f'JAVA_VERSION="21.0.11"\nMODULES="{" ".join(sorted(packages.REQUIRED_WINDOWS_RUNTIME_MODULES))}"\n'.encode(),
         f"Yanamix/app/skiko-windows-{architecture}.dll": native,
         f"Yanamix/app/skiko-windows-{architecture}.dll.sha256": hashlib.sha256(native).hexdigest().encode(),
         "Yanamix/app/icudtl.dat": b"ICU",
@@ -124,6 +125,17 @@ class PortableInspectionTest(unittest.TestCase):
         files = image()
         del files["Yanamix/app/icudtl.dat"]
         self.reject(files, "ICU")
+
+    def test_bundled_runtime_requires_jdk_jfr_and_jdk_management(self):
+        files = image()
+        files["Yanamix/runtime/release"] = (
+            b'JAVA_VERSION="21.0.11"\n'
+            b'MODULES="java.base java.desktop java.instrument java.logging java.management java.sql jdk.crypto.ec jdk.unsupported"\n'
+        )
+        self.reject(files, r"jdk\.jfr.*jdk\.management")
+        files = image()
+        files["Yanamix/runtime/release"] = b'JAVA_VERSION="21.0.11"\n'
+        self.reject(files, "missing MODULES")
 
     def test_unsupported_architecture(self):
         with self.assertRaisesRegex(ValueError, "Unsupported Windows architecture"):

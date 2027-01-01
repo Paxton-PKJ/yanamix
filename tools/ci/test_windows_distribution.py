@@ -25,8 +25,10 @@ class WindowsDistributionTests(unittest.TestCase):
         self.zip = self.directory / "fixture.zip"
         self.result = self.root / "output"
         self.files = image()
-        self.files["Yanamix/runtime/release"] = b'JAVA_VERSION="21"\nMODULES="java.base"\n'
-        self.files["Yanamix/runtime/legal/java.base/LICENSE"] = b"fixture"
+        modules = sorted(packages.REQUIRED_WINDOWS_RUNTIME_MODULES)
+        self.files["Yanamix/runtime/release"] = f'JAVA_VERSION="21"\nMODULES="{" ".join(modules)}"\n'.encode()
+        for module in modules:
+            self.files[f"Yanamix/runtime/legal/{module}/LICENSE"] = b"fixture"
 
     def write(self, *, materials=True):
         with zipfile.ZipFile(self.zip, "w") as archive:
