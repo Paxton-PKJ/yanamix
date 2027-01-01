@@ -46,6 +46,7 @@ class MpvLogStore(
     private val scope: CoroutineScope,
     private val maxEntries: Int = 5000,
     initialLogsDirectory: File? = null,
+    private val redactor: (String) -> String = { it },
 ) : MpvLogSink {
 
     @Volatile
@@ -202,7 +203,11 @@ class MpvLogStore(
             is Signal.Begin -> {
                 currentSessionId = ++sessionCounter
                 sessions.addLast(
-                    MpvLogSession(id = currentSessionId, label = signal.label, startedAt = signal.at),
+                    MpvLogSession(
+                        id = currentSessionId,
+                        label = signal.label?.let(redactor),
+                        startedAt = signal.at,
+                    ),
                 )
             }
             is Signal.Line -> {
@@ -217,7 +222,7 @@ class MpvLogStore(
                         level = MpvLogLevels.normalize(signal.rawLevel),
                         rawLevel = signal.rawLevel,
                         prefix = signal.prefix,
-                        line = signal.line,
+                        line = redactor(signal.line),
                         instanceHandle = signal.instanceHandle,
                     ),
                 )

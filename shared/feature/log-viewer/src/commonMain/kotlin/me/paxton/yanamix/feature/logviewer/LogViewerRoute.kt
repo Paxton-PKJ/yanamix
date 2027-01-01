@@ -97,6 +97,7 @@ private fun AppLogViewerBody(
         onQueryChange = { query -> scope.launch { holder.setQuery(query) } },
         onToggleDomain = { domain -> scope.launch { holder.toggleDomain(domain) } },
         onClearDomainSelection = { scope.launch { holder.clearDomainSelection() } },
+        onRetry = { scope.launch { holder.load() } },
     )
 }
 
@@ -110,6 +111,7 @@ private fun MpvLogViewerBody(holder: MpvLogViewerStateHolder) {
         onMinLevelSelected = { level -> scope.launch { holder.setMinLevel(level) } },
         onToggleModule = { prefix -> scope.launch { holder.toggleModule(prefix) } },
         onClearModuleSelection = { scope.launch { holder.clearModuleSelection() } },
+        onRetry = { scope.launch { holder.load() } },
     )
 }
 

@@ -93,10 +93,13 @@ internal fun androidMediampState(snapshot: MediampState): PlayerState = when (sn
 /** Main-thread lifecycle gate shared by commands, flow collectors and Media3 analytics. */
 internal class AndroidMediampMediaPlayerEpoch {
     private var counter = 0L
+    @Volatile
     var current: Long? = null
         private set
+    @Volatile
     var loading = false
         private set
+    @Volatile
     var released = false
         private set
     private var frameEmitted = false

@@ -368,4 +368,43 @@ class DandanplayClientRegressionTest {
             http.close()
         }
     }
+
+    @Test
+    fun businessErrorAndTransportFailureLogsRedactSensitiveHeadersTokensAndUserinfo() = runTest {
+        val businessHttp = httpClient(
+            """{"success":false,"errorCode":403,"errorMessage":"X-Signature: sig-secret-1 X-AppId: app-secret-2 Authorization: Bearer tok-secret-3","animes":[]}""",
+        )
+        try {
+            val logger = RecordingLogger()
+            val result = DandanplayClient(tokens, logger, businessHttp).searchAnime("Test")
+            val error = assertIs<DanmakuProviderResult.Error>(result)
+            assertTrue(error.message.contains("403"))
+            for (secret in listOf("sig-secret-1", "app-secret-2", "tok-secret-3")) {
+                assertTrue(secret !in error.message, "Returned business error leaked $secret: ${error.message}")
+                assertTrue(logger.records.none { secret in it.message }, "Log leaked $secret")
+            }
+        } finally {
+            businessHttp.close()
+        }
+
+        val failingHttp = HttpClient(MockEngine) {
+            engine {
+                addHandler {
+                    throw IllegalStateException("Failed https://u:p@api.dandanplay.net/api/v2/search/anime?api_key=dd-secret-4")
+                }
+            }
+        }
+        try {
+            val logger = RecordingLogger()
+            val result = DandanplayClient(tokens, logger, failingHttp).searchAnime("Test")
+            val error = assertIs<DanmakuProviderResult.Error>(result)
+            for (secret in listOf("u:p", "dd-secret-4")) {
+                assertTrue(secret !in error.message, "Transport error message leaked $secret: ${error.message}")
+                assertTrue(logger.records.none { secret in it.message }, "Transport failure log leaked $secret")
+            }
+            assertTrue(logger.records.any { it.level == LogLevel.Warning && "请求失败" in it.message })
+        } finally {
+            failingHttp.close()
+        }
+    }
 }

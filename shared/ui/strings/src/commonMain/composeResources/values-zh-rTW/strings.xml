@@ -758,6 +758,9 @@
     <string name="player_play">播放</string>
     <string name="player_playback_speed">播放倍速</string>
     <string name="player_previous_episode">上一集</string>
+    <string name="player_reporting_auth_failed">播放進度同步失敗：登入狀態已失效</string>
+    <string name="player_reporting_failed">播放進度同步失敗</string>
+    <string name="player_reporting_network_failed">網路異常，播放進度同步失敗</string>
     <string name="player_reset_brightness">重設亮度</string>
     <string name="player_screenshot">截圖</string>
     <string name="player_screenshot_failed">截圖失敗</string>
@@ -902,6 +905,7 @@
     <string name="settings_cache_clearable">可清除：%1$s</string>
     <string name="settings_cache_cleared_by_action">本次清理：%1$s</string>
     <string name="settings_cache_excluded_note">播放器暫存快取與伺服器卡片快取暫不由此按鈕清除</string>
+    <string name="settings_cache_measure_failed">快取大小讀取失敗：%1$s</string>
     <string name="settings_cache_user_content">使用者內容：%1$s</string>
     <string name="settings_cache_user_content_note">使用者內容不會隨清理快取刪除</string>
     <string name="settings_clear_cache_confirm">確認清理</string>

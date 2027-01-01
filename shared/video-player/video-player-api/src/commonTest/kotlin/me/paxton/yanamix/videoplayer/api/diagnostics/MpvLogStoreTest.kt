@@ -432,6 +432,34 @@ class MpvLogStoreTest {
         }
     }
 
+    @Test
+    fun redactorRunsAsynchronouslyInConsumerAndNotOnWriteThread() = runTest {
+        val stalled = CoroutineScope(StandardTestDispatcher(testScheduler))
+        var redactorCalls = 0
+        val store = MpvLogStore(
+            scope = stalled,
+            maxEntries = 10,
+            redactor = { input ->
+                redactorCalls += 1
+                input.replace("secret-token", "[REDACTED]")
+            },
+        )
+        try {
+            store.beginSession("https://example.test/video?api_key=secret-token")
+            store.write(MpvLogLevels.INFO, "ffmpeg", "Opening https://example.test/stream?api_key=secret-token", 1L)
+            // Consumer has not advanced yet, so write/beginSession must NOT have invoked redactor synchronously.
+            assertEquals(0, redactorCalls)
+
+            testScheduler.advanceUntilIdle()
+            assertEquals(2, redactorCalls)
+            val snapshot = store.snapshot()
+            assertEquals("https://example.test/video?api_key=[REDACTED]", snapshot.sessions.single().label)
+            assertEquals("Opening https://example.test/stream?api_key=[REDACTED]", snapshot.entries.single().line)
+        } finally {
+            stalled.cancel()
+        }
+    }
+
     /**
      * 用 [UnconfinedTestDispatcher] 承载 store 的消费协程：`write` 是非挂起的 `trySend`，入队后
      * 消费方在 Unconfined 下就地续跑并排空，故断言前不需要任何 `advanceUntilIdle`。

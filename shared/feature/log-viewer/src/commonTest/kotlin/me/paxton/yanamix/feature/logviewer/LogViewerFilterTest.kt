@@ -81,6 +81,7 @@ class LogViewerFilterTest {
             val holder = LogViewerStateHolder(
                 logStorage = storage,
                 scope = holderScope,
+                workDispatcher = dispatcher,
             )
             val initial = assertIs<LogViewerUiState.Content>(holder.state.value)
             assertEquals(3, initial.nodes.size)

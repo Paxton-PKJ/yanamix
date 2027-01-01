@@ -758,6 +758,9 @@
     <string name="player_play">Play</string>
     <string name="player_playback_speed">Playback speed</string>
     <string name="player_previous_episode">Previous episode</string>
+    <string name="player_reporting_auth_failed">Playback reporting failed: sign-in expired</string>
+    <string name="player_reporting_failed">Failed to report playback progress</string>
+    <string name="player_reporting_network_failed">Playback reporting failed due to a network error</string>
     <string name="player_reset_brightness">Reset brightness</string>
     <string name="player_screenshot">Screenshot</string>
     <string name="player_screenshot_failed">Screenshot failed</string>
@@ -902,6 +905,7 @@
     <string name="settings_cache_clearable">Clearable: %1$s</string>
     <string name="settings_cache_cleared_by_action">Cleared by this action: %1$s</string>
     <string name="settings_cache_excluded_note">Player temporary cache and server card cache are not cleared by this action yet</string>
+    <string name="settings_cache_measure_failed">Failed to measure cache size: %1$s</string>
     <string name="settings_cache_user_content">User content: %1$s</string>
     <string name="settings_cache_user_content_note">User content is not deleted when clearing cache</string>
     <string name="settings_clear_cache_confirm">Clear cache</string>

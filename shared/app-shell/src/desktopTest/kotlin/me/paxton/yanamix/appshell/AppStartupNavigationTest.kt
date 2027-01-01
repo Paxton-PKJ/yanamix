@@ -23,6 +23,7 @@ import me.paxton.yanamix.appshell.image.AppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.settings.RealSettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
@@ -85,7 +86,7 @@ class AppStartupNavigationTest {
                     }
                 }.also { it.start() }
             }
-            val settingsRepository = remember(scope) { SettingsRepository(failingSettings, scope, logger) }
+            val settingsRepository = remember(scope) { RealSettingsRepository(failingSettings, scope, logger) }
             observed.set(
                 rememberAppStartupNavigation(
                     nav = nav,
@@ -144,7 +145,7 @@ class AppStartupNavigationTest {
                     }
                 }.also { it.start() }
             }
-            val settingsRepository = remember(scope) { SettingsRepository(failingSettings, scope) }
+            val settingsRepository = remember(scope) { RealSettingsRepository(failingSettings, scope) }
             observed.set(
                 rememberAppStartupNavigation(
                     nav = nav,
@@ -215,7 +216,7 @@ class AppStartupNavigationTest {
                 val scope = rememberCoroutineScope()
                 val nav = remember(scope) { AppNavigationState(scope).also(navRef::set) }
                 val settingsRepository = remember(scope) {
-                    SettingsRepository(delayedSettings, scope).also { repo ->
+                    RealSettingsRepository(delayedSettings, scope).also { repo ->
                         tierProviderRef.set(ImageSizeTierProvider { repo.mediaImageQuality.value })
                     }
                 }

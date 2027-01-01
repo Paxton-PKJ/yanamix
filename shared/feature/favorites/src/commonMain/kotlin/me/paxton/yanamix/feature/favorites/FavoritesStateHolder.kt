@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.favorites
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,8 @@ class FavoritesStateHolder(
     private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
+    private val onSettingsReadFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
+    private val onSettingsWriteFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow(FavoritesUiState())
     val state: StateFlow<FavoritesUiState> = _state.asStateFlow()
@@ -67,9 +70,16 @@ class FavoritesStateHolder(
             // 仅可切换展示样式的标签需要读取持久化值；「集」标签固定版式，跳过。
             val styles = buildMap {
                 FavoritesTab.entries.filter { it.supportsDisplayStyle }.forEach { tab ->
-                    val stored = readSetting(tab.displayStyleKey)
-                        ?.let(MediaCardDisplayStyle::fromStorageValue)
-                        ?: MediaCardDisplayStyle.PosterGrid
+                    val stored = try {
+                        readSetting(tab.displayStyleKey)
+                            ?.let(MediaCardDisplayStyle::fromStorageValue)
+                            ?: MediaCardDisplayStyle.PosterGrid
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        onSettingsReadFailure("readFavoritesDisplayStyle:${tab.name}", error)
+                        MediaCardDisplayStyle.PosterGrid
+                    }
                     put(tab, stored)
                 }
             }
@@ -137,7 +147,15 @@ class FavoritesStateHolder(
         _state.value = _state.value.copy(
             displayStyles = _state.value.displayStyles + (tab to style),
         )
-        scope.launch { writeSetting(tab.displayStyleKey, style.storageValue) }
+        scope.launch {
+            try {
+                writeSetting(tab.displayStyleKey, style.storageValue)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                onSettingsWriteFailure("writeFavoritesDisplayStyle:${tab.name}", error)
+            }
+        }
     }
 
     fun retry() {
