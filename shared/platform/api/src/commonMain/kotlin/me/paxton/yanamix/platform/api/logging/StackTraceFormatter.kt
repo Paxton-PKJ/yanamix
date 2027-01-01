@@ -48,7 +48,9 @@ object StackTraceFormatter {
             "${throwable::class.qualifiedName ?: throwable::class.simpleName ?: "Throwable"}: ${throwable.message.orEmpty()}"
         }
 
-        val normalized = raw
+        val sanitized = CrashDiagnosticSanitizer.sanitizeText(raw)
+
+        val normalized = sanitized
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .trimEnd('\n')

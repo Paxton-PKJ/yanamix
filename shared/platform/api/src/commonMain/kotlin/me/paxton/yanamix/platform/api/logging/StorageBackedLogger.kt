@@ -62,7 +62,10 @@ class StorageBackedLogger(
                     level = level,
                     tag = tag,
                     message = message,
-                    throwableMessage = cause?.let { "${it::class.simpleName}: ${it.message}" },
+                    throwableMessage = cause?.let {
+                        val sanitizedCauseMessage = it.message?.let(CrashDiagnosticSanitizer::sanitizeText)
+                        "${it::class.simpleName}: $sanitizedCauseMessage"
+                    },
                     context = context,
                     traceId = traceId,
                     requestId = requestId,

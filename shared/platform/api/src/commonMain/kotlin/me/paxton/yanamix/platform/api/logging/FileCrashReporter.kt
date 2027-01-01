@@ -87,18 +87,21 @@ class FileCrashReporter(
             appendLine("=== Yanamix Crash Report ===")
             appendLine("timestamp: $timestampText ($timestampMillis)")
             appendLine("platform: $platformId")
-            appendLine("thread: $threadName")
+            appendLine("thread: ${CrashDiagnosticSanitizer.sanitizeText(threadName)}")
             if (context.isEmpty()) {
                 appendLine("context: (none)")
             } else {
                 appendLine("context:")
                 context.entries.sortedBy { it.key }.forEach { (key, value) ->
-                    appendLine("  $key=$value")
+                    val sanitizedKey = CrashDiagnosticSanitizer.sanitizeText(key)
+                    val sanitizedValue = CrashDiagnosticSanitizer.sanitizeContextValue(key, value)
+                    appendLine("  $sanitizedKey=$sanitizedValue")
                 }
             }
             val exceptionType = error::class.qualifiedName ?: error::class.simpleName ?: "Throwable"
             appendLine("exception: $exceptionType")
-            appendLine("message: ${error.message ?: "(none)"}")
+            val sanitizedMessage = error.message?.let(CrashDiagnosticSanitizer::sanitizeText) ?: "(none)"
+            appendLine("message: $sanitizedMessage")
             appendCauseChain(error)
             appendLine("stack_trace:")
             appendLine(
@@ -127,7 +130,8 @@ class FileCrashReporter(
                 }
                 depth += 1
                 val type = current::class.qualifiedName ?: current::class.simpleName ?: "Throwable"
-                appendLine("  #$depth $type: ${current.message ?: "(none)"}")
+                val sanitizedCauseMessage = current.message?.let(CrashDiagnosticSanitizer::sanitizeText) ?: "(none)"
+                appendLine("  #$depth $type: $sanitizedCauseMessage")
                 current = current.cause
             }
             if (current != null && depth >= MAX_CAUSE_CHAIN_DEPTH) {
@@ -142,5 +146,7 @@ class FileCrashReporter(
  * and deliberately bypasses [AppLogger] to avoid recursion.
  */
 internal fun reportCrashWriterFailureToStderr(message: String, error: Throwable) {
-    System.err.println("[CrashReporter] $message: ${error::class.simpleName}: ${error.message}")
+    val sanitizedMessage = CrashDiagnosticSanitizer.sanitizeText(message)
+    val sanitizedErrorMessage = error.message?.let(CrashDiagnosticSanitizer::sanitizeText)
+    System.err.println("[CrashReporter] $sanitizedMessage: ${error::class.simpleName}: $sanitizedErrorMessage")
 }

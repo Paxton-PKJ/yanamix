@@ -159,4 +159,76 @@ class FileCrashReporterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun recordRedactsCredentialsAcrossContextMessageCauseAndStackTrace() {
+        val dir = createTempDirectory("crash-reporter-redact-").toFile()
+        try {
+            val fixedTimestamp = 1_760_000_003_000L
+            val expectedStamp = formatLogFileTimestamp(fixedTimestamp)
+            val reporter = FileCrashReporter(
+                logsDirectory = dir,
+                platformId = "desktop",
+                clock = { fixedTimestamp },
+                threadNameProvider = { "worker-https://host/play?token=sampleThreadTok" },
+            )
+
+            val suppressed = RuntimeException("Cookie: session=sampleCookie; X-Emby-Token: sampleSuppressed")
+            val cause = java.io.IOException("Upstream rejected Authorization: Bearer sampleB")
+            val failure = IllegalStateException(
+                "Playback failed for https://demoUser:sampleUserPass@host/play?api_key=sampleA&item=42",
+                cause,
+            ).apply {
+                addSuppressed(suppressed)
+                stackTrace = arrayOf(
+                    StackTraceElement("me.paxton.yanamix.player.PlaybackEngine", "openStream", "PlaybackEngine.kt", 128),
+                    StackTraceElement("me.paxton.yanamix.player.PlaybackController", "start", "PlaybackController.kt", 64),
+                )
+            }
+
+            reporter.record(
+                error = failure,
+                context = mapOf(
+                    "screen" to "Player",
+                    "api_key" to "sampleCtxKey",
+                    "Authorization" to "Bearer sampleCtxAuth",
+                    "request_url" to "https://host/play?api_key=sampleCtxUrl&item=42",
+                ),
+            )
+
+            val crashFile = File(dir, "crash-$expectedStamp.txt")
+            assertTrue(crashFile.isFile, "Expected crash file ${crashFile.name} to exist")
+            val content = crashFile.readText(Charsets.UTF_8)
+
+            val syntheticSecrets = listOf(
+                "sampleA",
+                "sampleB",
+                "sampleCookie",
+                "sampleSuppressed",
+                "sampleUserPass",
+                "sampleCtxKey",
+                "sampleCtxAuth",
+                "sampleCtxUrl",
+                "sampleThreadTok",
+            )
+            for (secret in syntheticSecrets) {
+                assertFalse(secret in content, "Synthetic secret '$secret' must not appear in crash report:\n$content")
+            }
+
+            // Verify redaction markers and preserved non-sensitive diagnostics.
+            assertTrue("screen=Player" in content)
+            assertTrue("api_key=[REDACTED]" in content)
+            assertTrue("Authorization=[REDACTED]" in content)
+            assertTrue("request_url=https://host/play?api_key=[REDACTED]&item=42" in content)
+            assertTrue("exception: java.lang.IllegalStateException" in content)
+            assertTrue("message: Playback failed for https://[REDACTED]@host/play?api_key=[REDACTED]&item=42" in content)
+            assertTrue("#1 java.io.IOException: Upstream rejected Authorization: [REDACTED]" in content)
+            assertTrue("at me.paxton.yanamix.player.PlaybackEngine.openStream(PlaybackEngine.kt:128)" in content)
+            assertTrue("at me.paxton.yanamix.player.PlaybackController.start(PlaybackController.kt:64)" in content)
+            assertTrue("Caused by: java.io.IOException: Upstream rejected Authorization: [REDACTED]" in content)
+            assertTrue("Suppressed: java.lang.RuntimeException: Cookie: [REDACTED]" in content)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

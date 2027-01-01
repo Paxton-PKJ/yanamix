@@ -61,6 +61,14 @@ fun reportUncaughtCoroutineFailure(
 }
 
 private fun reportCoroutineFailureToStderr(message: String, cause: Throwable) {
-    System.err.println("[CoroutineFailure] $message: ${cause::class.simpleName}: ${cause.message}")
-    cause.printStackTrace(System.err)
+    val sanitizedMessage = CrashDiagnosticSanitizer.sanitizeText(message)
+    val sanitizedCauseMessage = cause.message?.let(CrashDiagnosticSanitizer::sanitizeText)
+    System.err.println("[CoroutineFailure] $sanitizedMessage: ${cause::class.simpleName}: $sanitizedCauseMessage")
+    System.err.println(
+        StackTraceFormatter.formatBounded(
+            throwable = cause,
+            maxLines = StackTraceFormatter.DEFAULT_CRASH_MAX_LINES,
+            maxChars = StackTraceFormatter.DEFAULT_CRASH_MAX_CHARS,
+        ),
+    )
 }
