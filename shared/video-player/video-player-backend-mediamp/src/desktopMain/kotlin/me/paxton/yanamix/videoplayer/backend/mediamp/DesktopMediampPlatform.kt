@@ -27,7 +27,9 @@ import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
 
-internal actual fun Scope.platformMediampFactory(): MediaPlayerFactory = mediampMediaPlayerFactory()
+internal actual fun Scope.platformMediampFactory(
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)?,
+): MediaPlayerFactory = mediampMediaPlayerFactory(onBackgroundFailure = onBackgroundFailure)
 
 /** Desktop-only engine and cache options are sampled on entry to the player route. */
 fun mediampMediaPlayerFactory(
@@ -36,6 +38,7 @@ fun mediampMediaPlayerFactory(
     engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState? = null,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayerFactory = mediampMediaPlayerFactoryForOs(
     osName = System.getProperty("os.name").orEmpty(),
@@ -44,6 +47,7 @@ fun mediampMediaPlayerFactory(
     engineSettingsFlow = engineSettingsFlow,
     logSink = logSink,
     initialVolumeState = initialVolumeState,
+    onBackgroundFailure = onBackgroundFailure,
     logRedactor = logRedactor,
 )
 
@@ -55,6 +59,7 @@ internal fun mediampMediaPlayerFactoryForOs(
     logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState? = null,
     findLinuxLibmpv: () -> File? = ::findSystemLibmpv,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayerFactory {
     val normalizedOs = osName.lowercase()
@@ -66,6 +71,7 @@ internal fun mediampMediaPlayerFactoryForOs(
             engineSettingsFlow = engineSettingsFlow,
             logSink = logSink,
             initialVolumeState = initialVolumeState,
+            onBackgroundFailure = onBackgroundFailure,
             logRedactor = logRedactor,
         )
         "linux" in normalizedOs -> {
@@ -78,6 +84,7 @@ internal fun mediampMediaPlayerFactoryForOs(
                     engineSettingsFlow = engineSettingsFlow,
                     logSink = logSink,
                     initialVolumeState = initialVolumeState,
+                    onBackgroundFailure = onBackgroundFailure,
                     logRedactor = logRedactor,
                 )
             } else {
@@ -188,6 +195,7 @@ internal class WindowsMediampMediaPlayerFactory(
     private val engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     internal val initialVolumeState: PlayerVolumeState? = null,
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
@@ -200,6 +208,7 @@ internal class WindowsMediampMediaPlayerFactory(
         engineSettingsFlow = engineSettingsFlow,
         logSink = logSink,
         initialVolumeState = initialVolumeState,
+        onBackgroundFailure = onBackgroundFailure,
         logRedactor = logRedactor,
     )
 }
@@ -217,6 +226,7 @@ internal class LinuxMediampMediaPlayerFactory(
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     internal val initialVolumeState: PlayerVolumeState? = null,
     private val prepareSystemLibmpv: (File) -> Unit = ::loadLinuxSystemLibmpv,
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) : MediaPlayerFactory {
     override val capabilities = mediampLinuxCapabilities()
@@ -230,6 +240,7 @@ internal class LinuxMediampMediaPlayerFactory(
         logSink = logSink,
         initialVolumeState = initialVolumeState,
         beforeCreateNativePlayer = { prepareSystemLibmpv(libmpvFile) },
+        onBackgroundFailure = onBackgroundFailure,
         logRedactor = logRedactor,
     )
 }
@@ -252,6 +263,7 @@ private suspend fun createDesktopMediampPlayer(
     logSink: MpvLogSink,
     initialVolumeState: PlayerVolumeState? = null,
     beforeCreateNativePlayer: () -> Unit = {},
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayer {
     installMediampLogBridge(logSink, logRedactor)
@@ -318,6 +330,7 @@ private suspend fun createDesktopMediampPlayer(
         diskCacheDir = cacheSettings.diskCacheDir,
         logSink = logSink,
         initialVolumeState = effectiveInitialVolumeState,
+        onBackgroundFailure = onBackgroundFailure,
     )
 }
 
