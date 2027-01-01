@@ -11,6 +11,8 @@ import sys
 import nightly
 import package_artifacts as packages
 import release_tools as release
+import windows_distribution as portable
+import windows_sources
 from release_tools import require
 
 
@@ -32,11 +34,13 @@ def authorize(plan):
             "Nightly requires a trusted dev workflow and checkout")
     certificate = os.environ.get("NIGHTLY_ANDROID_CERT_SHA256", "").lower()
     release.check_android_signers("nightly", [])
+    approved = portable.approval()
+    require(plan.get("windowsInventorySha256", "") == approved, "Windows distribution approval changed")
     expected = {"schema_version": 1, "channel": "nightly", "sha": source,
                 "tree": release.git("rev-parse", "HEAD^{tree}"), "repository": repository,
                 "runId": os.environ["GITHUB_RUN_ID"], "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"],
                 "ref": os.environ["GITHUB_REF"], "workflowRef": os.environ["GITHUB_WORKFLOW_REF"],
-                "event": os.environ["GITHUB_EVENT_NAME"], "targets": list(nightly.TARGETS),
+                "event": os.environ["GITHUB_EVENT_NAME"], "targets": nightly.selected_targets(approved),
                 "androidCertificateSha256": certificate}
     for key, value in expected.items():
         require(type(plan.get(key)) is type(value) and plan[key] == value, f"Nightly plan mismatch: {key}")
@@ -90,15 +94,38 @@ def manifest_for(plan):
     if plan["decision"] == "verify":
         evidence = dict(evidence, status="verified-in-workflow", run_id=plan["runId"], run_attempt=plan["runAttempt"])
     return {"schema_version": 1, "channel": "nightly", "official": False, "prerelease": True,
+            "windowsInventorySha256": plan.get("windowsInventorySha256", ""),
             "sourceSha": plan["sha"], "sourceTree": plan["tree"], "version": version(plan),
             "versionCode": plan["code"], "verification": evidence,
             **{k: plan[k] for k in ("tag", "runId", "runAttempt", "repository", "workflowRef",
                                    "androidCertificateSha256", "base_sha")}}
 
 
-def finalize(plan, staging, output):
+def finalize(plan, staging, output, *, windows=None, sources=None):
     authorize(plan)
-    release.collect_signed(staging, output, manifest_for(plan), {k: ".apk" for k in nightly.TARGETS})
+    manifest = manifest_for(plan)
+    require((windows is not None) == (portable.TARGET in plan["targets"]), "Missing or unexpected Windows artifact")
+    require((sources is not None) == (windows is not None), "Missing or unexpected Windows sources")
+    if windows is not None:
+        require(not windows.is_symlink(), "Linked Windows artifact directory")
+        archive, info = release.read_package(windows, portable.TARGET)
+        name = release.nightly_filename(plan["tag"], portable.TARGET)
+        entry = {"target": portable.TARGET, "file": name, "sha256": release.digest(archive),
+                 "signature": portable.UNSIGNED, "unsignedBuildInfo": info,
+                 "inventorySha256": manifest["windowsInventorySha256"]}
+        require(info["payload"]["filename"] == archive.name, "Windows ZIP filename mismatch")
+        release.validate_nightly_windows_entry(manifest, entry, archive.stat().st_size)
+        portable.review(archive, packages.read_versions(Path.cwd()), approved=entry["inventorySha256"])
+        require(sources.is_file() and not sources.is_symlink(), "Missing Windows sources")
+        windows_sources.verify(sources)
+        manifest["windowsSources"] = {"file": release.windows_sources_name(plan["tag"]),
+                                      "sha256": release.digest(sources), "size_bytes": sources.stat().st_size}
+    entries = release.collect_signed_packages(staging, output, manifest, {k: ".apk" for k in nightly.TARGETS})
+    if windows is not None:
+        shutil.copyfile(archive, output / name)
+        shutil.copyfile(sources, output / manifest["windowsSources"]["file"])
+        entries.append(entry)
+    release.write_final_manifest(output, manifest, entries)
 
 
 def validate_final(plan, directory):
@@ -106,12 +133,29 @@ def validate_final(plan, directory):
     info = json.loads((directory / "build-info.json").read_text(encoding="utf-8"))
     for key, value in manifest_for(plan).items():
         require(type(info.get(key)) is type(value) and info[key] == value, f"Nightly manifest mismatch: {key}")
-    require(info["releaseState"] == "draft" and len(info["packages"]) == len(nightly.TARGETS) and
-            {p["target"] for p in info["packages"]} == set(nightly.TARGETS), "Incomplete Nightly target set")
+    require(info["releaseState"] == "draft" and len(info["packages"]) == len(plan["targets"]) and
+            {p["target"] for p in info["packages"]} == set(plan["targets"]), "Incomplete Nightly target set")
     names = {"build-info.json"}
+    require(("windowsSources" in info) == (portable.TARGET in plan["targets"]), "Windows sources target mismatch")
+    if "windowsSources" in info:
+        source_name = release.windows_sources_name(plan["tag"])
+        source_file = directory / source_name
+        require(source_file.is_file() and not source_file.is_symlink() and info["windowsSources"] == {
+            "file": source_name, "sha256": release.digest(source_file), "size_bytes": source_file.stat().st_size,
+        }, "Windows sources digest mismatch")
+        windows_sources.verify(source_file)
+        names.add(source_name)
     for package in info["packages"]:
         target = package["target"]
-        name = f"Yanamix-{info['tag']}-{target}.apk"
+        name = release.nightly_filename(info["tag"], target)
+        if target == portable.TARGET:
+            path = directory / name
+            require(path.is_file() and not path.is_symlink() and package["sha256"] == release.digest(path),
+                    "Windows Nightly ZIP digest mismatch")
+            release.validate_nightly_windows_entry(info, package, path.stat().st_size)
+            portable.review(path, packages.read_versions(Path.cwd()), approved=info["windowsInventorySha256"])
+            names.add(name)
+            continue
         receipt = package["signature"]
         require(package["file"] == name and receipt["target"] == target and receipt["verification"]
                 and receipt["certificate_sha256"] == [info["androidCertificateSha256"]]
@@ -157,13 +201,19 @@ def publish(plan, directory, client):
     notes = client.require_draft_visibility(tag, sha, previous_tag=plan.get("previousRelease", {}).get("tag"))
     check_reservation(client, plan)
     prefix = f"/repos/{client.repository}"
+    summary = f"Android Nightly · {sha}"
+    if portable.TARGET in plan["targets"]:
+        summary = (f"Android + Windows x64 Nightly · {sha}\n\n"
+                   "Windows x64 开发测试便携 ZIP 的启动器未签名，SmartScreen 可能发出提示。"
+                   "请核对 SHA256SUMS.txt 并解压到独立可写目录，同渠道升级时保留 data/。"
+                   "配套源码见 windows-sources.zip，运行应用无需下载源码。Android 手机和 TV 安装包均已签名。")
     # Create-only reservation. A failed upload retains this number and draft for review.
     client.request(prefix + "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": sha})
     require(client.tag_commit(tag) == sha, "Reserved tag does not point to the verified source")
     draft, _ = client.request(prefix + "/releases", method="POST", data={
         "tag_name": tag, "target_commitish": sha, "name": "Yanamix " + tag,
         "draft": True, "prerelease": True, "make_latest": "false",
-        "body": f"Android Nightly · {sha}\n\n" + notes})
+        "body": summary + "\n\n" + notes})
     require(draft.get("draft") is True and draft.get("prerelease") is True and draft.get("tag_name") == tag,
             "Unexpected Nightly draft identity")
     release.upload_assets(client, draft, directory)
@@ -185,12 +235,14 @@ def main():
     parser.add_argument("--staging", type=Path, default=Path("nightly-staging"))
     parser.add_argument("--artifacts", type=Path, default=Path("nightly-input/packages"))
     parser.add_argument("--output", type=Path, default=Path("nightly-final"))
+    parser.add_argument("--windows", type=Path, help="Separate Windows ZIP input, only after Android signing")
+    parser.add_argument("--windows-sources", type=Path)
     args = parser.parse_args()
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     if args.command == "prepare":
         prepare(plan, args.artifacts, args.staging)
     elif args.command == "finalize":
-        finalize(plan, args.staging, args.output)
+        finalize(plan, args.staging, args.output, windows=args.windows, sources=args.windows_sources)
     else:
         publish(plan, args.output, release.GitHub())
 

@@ -17,6 +17,7 @@ import zipfile
 
 import fetch_baseline as baseline
 import release_tools
+import windows_distribution as windows
 
 
 TARGETS = ("android-mobile", "android-tv")
@@ -49,12 +50,19 @@ def fixed_source(client, event):
     cert = os.environ.get("NIGHTLY_ANDROID_CERT_SHA256", "").lower()
     require(cert == "" or re.fullmatch(r"[0-9a-f]{64}", cert) is not None,
             "NIGHTLY_ANDROID_CERT_SHA256 must be a SHA-256 fingerprint without separators")
+    approved = windows.approval()
     return {"schema_version": 1, "repository": repository, "sha": sha, "tree": tree,
             "runId": os.environ["GITHUB_RUN_ID"], "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"],
             "workflowRef": workflow, "event": os.environ["GITHUB_EVENT_NAME"], "ref": "refs/heads/dev",
-            "channel": "nightly", "targets": list(TARGETS), "androidCertificateSha256": cert,
+            "channel": "nightly", "targets": selected_targets(approved), "androidCertificateSha256": cert,
+            "windowsInventorySha256": approved,
             "base_sha": "", "verification": None,
             "versionReservation": "proposed-read-only-requires-publisher-recheck"}
+
+
+def selected_targets(approved):
+    # The Android signing set stays fixed. Only an explicitly reviewed ZIP can join it.
+    return [*TARGETS, windows.TARGET] if approved else list(TARGETS)
 
 
 def retained_tags(client):
@@ -118,9 +126,13 @@ def same_configuration(plan, info):
     # equivalence to a previously signed public release.
     certificate = plan["androidCertificateSha256"]
     packages = info["packages"]
-    return (bool(certificate) and len(packages) == len(TARGETS)
-            and {item["target"] for item in packages} == set(TARGETS)
-            and all(item["signature"]["certificate_sha256"] == [certificate] for item in packages))
+    approved = plan.get("windowsInventorySha256", "")
+    expected = selected_targets(approved)
+    return (bool(certificate) and len(packages) == len(expected)
+            and {item["target"] for item in packages} == set(expected)
+            and info.get("windowsInventorySha256", "") == approved
+            and all(item["signature"]["certificate_sha256"] == [certificate]
+                    for item in packages if item["target"] in TARGETS))
 
 
 def changed_paths(base, sha):
@@ -162,9 +174,10 @@ def write_plan(path, plan):
         for name in ("decision", "reason", "sha", "tree", "tag", "code", "base_sha"):
             stream.write(f"{name}={plan[name]}\n")
         stream.write(f"android_certificate_sha256={plan['androidCertificateSha256']}\n")
+        stream.write(f"windows={str(windows.TARGET in plan['targets']).lower()}\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write(f"### Android Nightly · {plan['decision']}\n\n"
+            stream.write(f"### Yanamix Nightly · {plan['decision']}\n\n"
                          f"- Reason `{plan['reason']}`\n- dev `{plan['sha']}` · tree `{plan['tree']}`\n")
             evidence = plan["verification"]
             if evidence and evidence.get("url"):
@@ -174,7 +187,9 @@ def write_plan(path, plan):
                 stream.write(f"- [Previous {previous}](https://github.com/{plan['repository']}/releases/tag/{previous})\n")
             stream.write(f"\nProposed only, no tag reserved · `{plan['tag']}`\n\n")
             for target in plan["targets"]:
-                stream.write(f"- `Yanamix-{plan['tag']}-{target}.apk`\n")
+                stream.write(f"- `{release_tools.nightly_filename(plan['tag'], target)}`\n")
+            if windows.TARGET in plan["targets"]:
+                stream.write(f"- `{release_tools.windows_sources_name(plan['tag'])}`\n")
 
 
 def main(argv=None):

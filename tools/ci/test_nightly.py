@@ -20,7 +20,8 @@ CERT = "d" * 64
 ENV = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_SHA": COMMIT,
        "GITHUB_REF": "refs/heads/dev", "GITHUB_EVENT_NAME": "schedule",
        "GITHUB_WORKFLOW_REF": REPOSITORY + "/.github/workflows/nightly.yml@refs/heads/dev",
-       "GITHUB_RUN_ID": "30", "GITHUB_RUN_ATTEMPT": "1", "NIGHTLY_ANDROID_CERT_SHA256": CERT}
+       "GITHUB_RUN_ID": "30", "GITHUB_RUN_ATTEMPT": "1", "NIGHTLY_ANDROID_CERT_SHA256": CERT,
+       "NIGHTLY_WINDOWS_X64_APPROVED_SHA256": ""}
 
 
 def clean_summary(target):
@@ -112,6 +113,25 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(plan["decision"], "skip")
         self.assertEqual(plan["base_sha"], COMMIT)
         self.assertFalse(any("/actions/" in query for query in self.verify.queries))
+
+    def test_windows_approval_changes_selection_and_deduplication(self):
+        item = published(COMMIT)
+        self.history.history = [item]
+        with patch.dict(os.environ, WINDOWS_DISTRIBUTION_APPROVED="true"):
+            self.assertEqual(self.plan()["targets"], list(nightly.TARGETS))
+        with patch.dict(os.environ, NIGHTLY_WINDOWS_X64_APPROVED_SHA256="wrong"), self.assertRaises(ValueError):
+            self.plan()
+        with patch.dict(os.environ, NIGHTLY_WINDOWS_X64_APPROVED_SHA256="E" * 64):
+            plan = self.plan()
+            self.assertEqual(plan["targets"], [*nightly.TARGETS, "windows-portable"])
+            self.assertEqual(plan["decision"], "build")
+            self.assertEqual(plan["windowsInventorySha256"], "e" * 64)
+            item["info"]["packages"].append({"target": "windows-portable", "signature": {"status": "unsigned"}})
+            item["info"]["windowsInventorySha256"] = "e" * 64
+            self.assertEqual(self.plan()["decision"], "skip")
+            item["info"]["windowsInventorySha256"] = "d" * 64
+            self.assertEqual(self.plan()["decision"], "build")
+        self.assertEqual(self.plan()["decision"], "build")
 
     def test_allowlisted_docs_only_skip_and_code_unknown_empty_diff_verify(self):
         self.history.history = [published()]

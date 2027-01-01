@@ -202,6 +202,8 @@ cat /mnt/d/code/Yanamix/.git/worktrees/attempt-fix-stageplan/HEAD
 
 ## Windows 弹幕图集 native 资源
 
+Windows x64 图集链接器启用 `/Brepro`，避免相同输入仅因 COFF 时间戳不同而改变便携版清单。变更工具链后须重新核对 DLL 哈希及图集测试。Windows Nightly 便携包的单独检查、分发范围和回退见[操作说明](../../tools/ci/README.md#windows-x64-nightly-便携版)。
+
 Windows x64弹幕图集使用固定Skiko/Skia ABI的本地JNI桥；[决定与边界](../adr/b7d12e45-a432-4a42-9753-ae3b9574c76f-default-desktop-danmaku-atlas.md)。普通 `run`、desktop测试及模块JAR所依赖的 `desktopProcessResources` 自动执行 `:shared:danmaku:danmaku-ui:buildWindowsDanmakuAtlas`，不用手动运行实验脚本或复制历史DLL。
 
 - Windows源码构建需要已安装MSVC x64 C++工具链、vswhere、完整Windows SDK（UM/Shared/UCRT头和x64库）以及当前Windows Java的JNI头文件。任务通过vswhere和SDK注册信息发现路径；缺失时明确失败，不下载安装工具链，不跳过native资源冒充完整成功。

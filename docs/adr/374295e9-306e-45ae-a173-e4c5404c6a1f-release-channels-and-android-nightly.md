@@ -28,4 +28,4 @@
 
 ## Windows 和启用条件
 
-Windows ZIP 遵循[便携版数据与缓存决定](429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md)。MSI 与 ZIP 的公开分发须先完成第三方材料与签名审查。Preview 和 Stable 可能产生相同数字 MSI 版本，需单独验证升级。Windows 尚未加入 Nightly 目标。开关、环境配置和恢复流程见[发行操作说明](../../tools/ci/README.md#android-nightly)。
+Windows ZIP 遵循[便携版数据与缓存决定](429a9415-cd95-4031-8493-b58cb5da51f0-windows-portable-data-and-player-cache.md)。首版 Nightly 仅发布 Android。2027-01-01 的[便携版补充决定](4a7af3fe-0a11-4d29-97e7-abca3fed6be0-windows-nightly-portable.md)允许经审查后加入未签名的 Windows x64 测试 ZIP。Preview 和 Stable 保留原有签名、分发与同数字版本 MSI 升级验收。开关、环境配置和恢复流程见[发行操作说明](../../tools/ci/README.md#android-nightly)。
