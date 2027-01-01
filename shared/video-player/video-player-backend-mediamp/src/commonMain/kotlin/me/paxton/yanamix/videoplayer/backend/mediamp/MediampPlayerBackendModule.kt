@@ -6,8 +6,18 @@ import org.koin.core.scope.Scope
 import org.koin.dsl.module
 
 /** Both app entry points and host tests resolve this same platform binding. */
-fun mediampPlayerBackendModule(): Module = module {
-    single<MediaPlayerFactory> { platformMediampFactory() }
+fun mediampPlayerBackendModule(
+    onBackgroundFailure: (Scope.(message: String, cause: Throwable) -> Unit)? = null,
+): Module = module {
+    single<MediaPlayerFactory> {
+        platformMediampFactory(
+            onBackgroundFailure = onBackgroundFailure?.let { handler ->
+                { message, cause -> handler(message, cause) }
+            },
+        )
+    }
 }
 
-internal expect fun Scope.platformMediampFactory(): MediaPlayerFactory
+internal expect fun Scope.platformMediampFactory(
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
+): MediaPlayerFactory

@@ -9,8 +9,11 @@ import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogRedactor
+import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
@@ -116,18 +119,29 @@ internal fun settingsDrivenMediaPlayerModule(
         val diagnosticLogger = getOrNull<PlayerDiagnosticLogger>()
             ?: getOrNull<AppLogger>()?.let(::appLoggerToPlayerDiagnosticLogger)
             ?: PlayerDiagnosticLogger.Noop
-        val resolvedFactoryFor = mediampFactoryFor
-            ?: { cache, engine, flow, sink, volume ->
-                mediampMediaPlayerFactory(
-                    cacheSettings = cache,
-                    engineSettings = engine,
-                    engineSettingsFlow = flow,
-                    logSink = sink,
-                    initialVolumeState = volume,
-                    diagnosticLogger = diagnosticLogger,
-                    logRedactor = LogRedactor::redact,
-                )
-            }
+        val backgroundFailureHandler: (String, Throwable) -> Unit = { message, cause ->
+            reportUncaughtCoroutineFailure(
+                logger = getOrNull<AppLogger>(),
+                crashReporter = getOrNull<CrashReporter>(),
+                tag = "DesktopMediampMediaPlayer",
+                source = "desktop_mediamp_background",
+                message = message,
+                cause = cause,
+                domain = LogDomain.Playback,
+            )
+        }
+        val resolvedFactoryFor = mediampFactoryFor ?: { cache, engine, flow, sink, volume ->
+            mediampMediaPlayerFactory(
+                cacheSettings = cache,
+                engineSettings = engine,
+                engineSettingsFlow = flow,
+                logSink = sink,
+                initialVolumeState = volume,
+                diagnosticLogger = diagnosticLogger,
+                onBackgroundFailure = backgroundFailureHandler,
+                logRedactor = LogRedactor::redact,
+            )
+        }
         SettingsDrivenMediaPlayerFactory(
             cacheRepository = get<PlayerCacheSettingsRepository>(),
             engineSettingsRepository = get<PlayerEngineSettingsRepository>(),

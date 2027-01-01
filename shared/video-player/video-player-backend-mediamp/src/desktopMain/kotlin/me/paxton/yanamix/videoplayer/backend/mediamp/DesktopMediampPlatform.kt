@@ -29,8 +29,11 @@ import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
 
-internal actual fun Scope.platformMediampFactory(): MediaPlayerFactory = mediampMediaPlayerFactory(
+internal actual fun Scope.platformMediampFactory(
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)?,
+): MediaPlayerFactory = mediampMediaPlayerFactory(
     diagnosticLogger = getOrNull<PlayerDiagnosticLogger>() ?: PlayerDiagnosticLogger.Noop,
+    onBackgroundFailure = onBackgroundFailure,
 )
 
 /** Desktop-only engine and cache options are sampled on entry to the player route. */
@@ -41,6 +44,7 @@ fun mediampMediaPlayerFactory(
     logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState? = null,
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayerFactory = mediampMediaPlayerFactoryForOs(
     osName = System.getProperty("os.name").orEmpty(),
@@ -50,6 +54,7 @@ fun mediampMediaPlayerFactory(
     logSink = logSink,
     initialVolumeState = initialVolumeState,
     diagnosticLogger = diagnosticLogger,
+    onBackgroundFailure = onBackgroundFailure,
     logRedactor = logRedactor,
 )
 
@@ -62,6 +67,7 @@ internal fun mediampMediaPlayerFactoryForOs(
     initialVolumeState: PlayerVolumeState? = null,
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     findLinuxLibmpv: () -> File? = ::findSystemLibmpv,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayerFactory {
     val normalizedOs = osName.lowercase()
@@ -74,6 +80,7 @@ internal fun mediampMediaPlayerFactoryForOs(
             logSink = logSink,
             initialVolumeState = initialVolumeState,
             diagnosticLogger = diagnosticLogger,
+            onBackgroundFailure = onBackgroundFailure,
             logRedactor = logRedactor,
         )
         "linux" in normalizedOs -> {
@@ -87,6 +94,7 @@ internal fun mediampMediaPlayerFactoryForOs(
                     logSink = logSink,
                     initialVolumeState = initialVolumeState,
                     diagnosticLogger = diagnosticLogger,
+                    onBackgroundFailure = onBackgroundFailure,
                     logRedactor = logRedactor,
                 )
             } else {
@@ -198,6 +206,7 @@ internal class WindowsMediampMediaPlayerFactory(
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     internal val initialVolumeState: PlayerVolumeState? = null,
     private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
@@ -211,6 +220,7 @@ internal class WindowsMediampMediaPlayerFactory(
         logSink = logSink,
         initialVolumeState = initialVolumeState,
         diagnosticLogger = diagnosticLogger,
+        onBackgroundFailure = onBackgroundFailure,
         logRedactor = logRedactor,
     )
 }
@@ -229,6 +239,7 @@ internal class LinuxMediampMediaPlayerFactory(
     internal val initialVolumeState: PlayerVolumeState? = null,
     private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     private val prepareSystemLibmpv: (File) -> Unit = ::loadLinuxSystemLibmpv,
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) : MediaPlayerFactory {
     override val capabilities = mediampLinuxCapabilities()
@@ -243,6 +254,7 @@ internal class LinuxMediampMediaPlayerFactory(
         initialVolumeState = initialVolumeState,
         diagnosticLogger = diagnosticLogger,
         beforeCreateNativePlayer = { prepareSystemLibmpv(libmpvFile) },
+        onBackgroundFailure = onBackgroundFailure,
         logRedactor = logRedactor,
     )
 }
@@ -266,6 +278,7 @@ private suspend fun createDesktopMediampPlayer(
     initialVolumeState: PlayerVolumeState? = null,
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     beforeCreateNativePlayer: () -> Unit = {},
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayer {
     installMediampLogBridge(logSink, logRedactor)
@@ -334,6 +347,7 @@ private suspend fun createDesktopMediampPlayer(
         logSink = logSink,
         initialVolumeState = effectiveInitialVolumeState,
         diagnosticLogger = diagnosticLogger,
+        onBackgroundFailure = onBackgroundFailure,
     )
 }
 

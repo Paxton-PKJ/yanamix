@@ -301,14 +301,16 @@ class SyncCenterContentDesktopTest {
         val holder = SyncCenterStateHolder(
             queue = emissions,
             actions = object : SyncQueueActions {
-                override suspend fun cancel(id: Long) = Unit
-                override suspend fun retry(id: Long) {
+                override suspend fun cancel(id: Long): DomainResult<Unit> = DomainResult.Success(Unit)
+                override suspend fun retry(id: Long): DomainResult<Unit> {
                     retried += id
+                    return DomainResult.Success(Unit)
                 }
-                override suspend fun discard(id: Long) {
+                override suspend fun discard(id: Long): DomainResult<Unit> {
                     discarded += id
+                    return DomainResult.Success(Unit)
                 }
-                override suspend fun clearQueue() = Unit
+                override suspend fun clearQueue(): DomainResult<Unit> = DomainResult.Success(Unit)
             },
             serverRepository = stubServerRepository("server-1", "客厅服务器"),
             scope = scope,

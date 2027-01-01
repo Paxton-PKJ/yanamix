@@ -11,10 +11,13 @@ import org.koin.core.scope.Scope
 
 // DI resolution does not start a codec query or allocate a player. The Android platform
 // module owns the Application context, which is only needed when entering playback.
-internal actual fun Scope.platformMediampFactory(): MediaPlayerFactory =
+internal actual fun Scope.platformMediampFactory(
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)?,
+): MediaPlayerFactory =
     AndroidMediampMediaPlayerFactory(
         appContext = { get<Context>().applicationContext },
         diagnosticLogger = getOrNull<PlayerDiagnosticLogger>() ?: PlayerDiagnosticLogger.Noop,
+        onBackgroundFailure = onBackgroundFailure,
     )
 
 internal class AndroidMediampMediaPlayerFactory(
@@ -24,6 +27,7 @@ internal class AndroidMediampMediaPlayerFactory(
     constructor(
         appContext: () -> Context,
         diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+        onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
     ) : this(
         capabilityCache = androidMediampCapabilityCache,
         playerCreator = { capabilities ->
@@ -31,6 +35,7 @@ internal class AndroidMediampMediaPlayerFactory(
                 context = appContext(),
                 capabilities = capabilities,
                 diagnosticLogger = diagnosticLogger,
+                onBackgroundFailure = onBackgroundFailure,
             )
         },
     )

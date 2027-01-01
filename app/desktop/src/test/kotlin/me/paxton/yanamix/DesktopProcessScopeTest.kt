@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -14,6 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
@@ -127,6 +129,54 @@ class DesktopProcessScopeTest {
                 recorder.records.size,
                 "CancellationException from scope.cancel() must not log an error to AppLogger.",
             )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun routesUncaughtFailureToAppLoggerAndCrashReporterWhenAvailable() = runBlocking {
+        val logged = CopyOnWriteArrayList<Triple<LogLevel, String, Throwable?>>()
+        val recorded = CopyOnWriteArrayList<Pair<Throwable, Map<String, String>>>()
+        val logger = object : AppLogger {
+            override fun log(
+                level: LogLevel,
+                tag: String,
+                message: String,
+                cause: Throwable?,
+                context: LogContext?,
+            ) {
+                logged += Triple(level, message, cause)
+            }
+        }
+        val crashReporter = object : CrashReporter {
+            override fun record(error: Throwable, context: Map<String, String>) {
+                recorded += error to context
+            }
+        }
+        val scope = createDesktopProcessScope(
+            dispatcher = Dispatchers.Default,
+            loggerProvider = { logger },
+            crashReporterProvider = { crashReporter },
+        )
+        try {
+            val boom = IllegalStateException("di-routed-failure")
+            val failingJob = scope.launch { throw boom }
+            failingJob.join()
+
+            assertEquals(1, logged.size)
+            assertEquals(LogLevel.Error, logged.single().first)
+            assertTrue("di-routed-failure" in logged.single().second)
+            assertSame(boom, logged.single().third)
+
+            assertEquals(1, recorded.size)
+            assertSame(boom, recorded.single().first)
+            assertEquals("desktop_process_scope", recorded.single().second["source"])
+
+            val cancelJob = scope.launch { throw CancellationException("normal-cancel") }
+            cancelJob.join()
+            assertEquals(1, logged.size)
+            assertEquals(1, recorded.size)
         } finally {
             scope.cancel()
         }

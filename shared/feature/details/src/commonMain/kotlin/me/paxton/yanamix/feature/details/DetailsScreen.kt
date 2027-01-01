@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +65,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -77,7 +79,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
 import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
+
+internal const val DetailsFailedOperationsErrorTestTag = "details-failed-operations-error"
 
 @Composable
 fun DetailsScreen(
@@ -399,6 +404,21 @@ private fun DetailsContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
                     modifier = horizontal.statusLiveRegion(StatusLiveRegionRole.Status),
+                )
+            }
+
+            state.failedOperationsError?.let { error ->
+                Spacer(Modifier.height(spacingS))
+                Text(
+                    text = presentDomainError(error, LocalAppDisplayLanguage.current),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = pageForegroundPairColor(
+                        whenForegroundLight = Color(0xFFFFB4AB),
+                        whenForegroundDark = Color(0xFFB3261E),
+                    ),
+                    modifier = horizontal
+                        .statusLiveRegion(StatusLiveRegionRole.Status)
+                        .testTag(DetailsFailedOperationsErrorTestTag),
                 )
             }
 

@@ -29,6 +29,12 @@ ALLOWLISTED_FILES = frozenset(
         "shared/platform/android/src/androidMain/kotlin/me/paxton/yanamix/platform/android/AndroidPlatformModule.kt",
         # Log file store self-diagnostic fallback (cannot recurse into AppLogger).
         "shared/platform/api/src/commonMain/kotlin/me/paxton/yanamix/platform/api/logging/LaunchLogFileStore.kt",
+        # Crash writer self-diagnostic stderr fallback (cannot recurse into AppLogger).
+        "shared/platform/api/src/commonMain/kotlin/me/paxton/yanamix/platform/api/logging/FileCrashReporter.kt",
+        # Uncaught coroutine failure stderr fallback used only when AppLogger is absent or throws.
+        "shared/platform/api/src/commonMain/kotlin/me/paxton/yanamix/platform/api/logging/CoroutineFailureReporter.kt",
+        # Formats Throwable stack traces into an in-memory StringWriter via PrintWriter for log/crash persistence.
+        "shared/platform/api/src/commonMain/kotlin/me/paxton/yanamix/platform/api/logging/StackTraceFormatter.kt",
         # Pre-DI interactive CLI portable maintenance command.
         "app/desktop/src/main/kotlin/me/paxton/yanamix/PortableStartup.kt",
     }

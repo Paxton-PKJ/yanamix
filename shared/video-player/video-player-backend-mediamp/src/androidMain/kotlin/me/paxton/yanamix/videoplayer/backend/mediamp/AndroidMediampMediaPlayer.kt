@@ -75,6 +75,7 @@ internal class AndroidMediampMediaPlayer(
     override val capabilities: PlayerCapabilities,
     onEventOverload: ((SubscriberOverloadSignal) -> Unit)? = null,
     private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ) : MediaPlayer, PlayerSessionSnapshotSupport {
     private val epoch = AndroidMediampMediaPlayerEpoch()
     override val currentSessionEpoch: Long?
@@ -91,6 +92,7 @@ internal class AndroidMediampMediaPlayer(
         currentSessionEpoch = { epoch.current },
         isReleased = { epoch.released },
         diagnosticLogger = diagnosticLogger,
+        onBackgroundFailure = onBackgroundFailure,
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
     internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(
@@ -743,10 +745,20 @@ internal fun createAndroidMediampExceptionHandler(
     logError: (message: String, cause: Throwable) -> Unit = { message, cause ->
         diagnosticLogger.log(PlayerDiagnosticLogLevel.Error, ANDROID_MEDIAMP_LOG_TAG, message, cause)
     },
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ): CoroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
     if (throwable is CancellationException) return@CoroutineExceptionHandler
     val causeSummary = throwable.message ?: throwable::class.qualifiedName
-    logError("Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary", throwable)
+    val message = "Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary"
+    if (onBackgroundFailure != null) {
+        try {
+            onBackgroundFailure(message, throwable)
+        } catch (_: Throwable) {
+            logError(message, throwable)
+        }
+    } else {
+        logError(message, throwable)
+    }
     if (isReleased()) return@CoroutineExceptionHandler
     val failure = PlayerError.BackendFailure(
         message = "Android MediaMP background coroutine failed.",
