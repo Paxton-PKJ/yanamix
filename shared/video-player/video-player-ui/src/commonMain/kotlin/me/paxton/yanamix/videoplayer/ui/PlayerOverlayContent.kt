@@ -328,10 +328,10 @@ fun PlayerOverlayContent(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .focusable()
             .onPreviewKeyEvent { event ->
                 handlePlayerOverlayKeyEvent(
                     event = event,
+                    inputProfile = inputProfile,
                     isLocked = pageLock.isLocked,
                     menuOrWheelOpen = menuExpanded || speedWheelExpanded,
                     positionProvider = positionProviderState.value,
@@ -344,6 +344,7 @@ fun PlayerOverlayContent(
                     onUserInteraction = ::onUserInteraction,
                 )
             }
+            .focusable()
             .onSizeChanged { overlayViewportSize = it }
             // overlay 根在**宿主窗口**中的左上原点（像素）。Popup 的 PopupPositionProvider 收到的
             // windowSize/anchorBounds 均为窗口坐标系；MediaMP 路径下 overlay 处于主窗口 Compose 树内，
@@ -705,6 +706,7 @@ fun PlayerOverlayContent(
 
 internal fun handlePlayerOverlayKeyEvent(
     event: KeyEvent,
+    inputProfile: InputProfile = InputProfile.Pointer,
     isLocked: Boolean,
     menuOrWheelOpen: Boolean,
     positionProvider: () -> PlayerPosition,
@@ -720,26 +722,34 @@ internal fun handlePlayerOverlayKeyEvent(
     if (event.type != KeyEventType.KeyDown) return false
     if (event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return false
 
+    // Remote 档位（TV 遥控器）下将方向键保留给焦点导航与时间轴（并兼容 #121 的遥控器分发逻辑），
+    // 不在根层截获方向键作全局跳播或音量调节。
+    val allowDirectionalShortcuts = inputProfile != InputProfile.Remote
+
     return when (event.key) {
         Key.DirectionLeft -> {
+            if (!allowDirectionalShortcuts) return false
             val target = clampedSeekTarget(positionProvider(), -PlayerSeekStep) ?: return false
             onUserInteraction()
             onSeek(target)
             true
         }
         Key.DirectionRight -> {
+            if (!allowDirectionalShortcuts) return false
             val target = clampedSeekTarget(positionProvider(), PlayerSeekStep) ?: return false
             onUserInteraction()
             onSeek(target)
             true
         }
         Key.DirectionUp -> {
+            if (!allowDirectionalShortcuts) return false
             if (volumeFraction == null || onVolumeChange == null) return false
             onUserInteraction()
             onVolumeChange(stepLevelFraction(volumeFraction, PlayerLevelStep))
             true
         }
         Key.DirectionDown -> {
+            if (!allowDirectionalShortcuts) return false
             if (volumeFraction == null || onVolumeChange == null) return false
             onUserInteraction()
             onVolumeChange(stepLevelFraction(volumeFraction, -PlayerLevelStep))

@@ -9,10 +9,16 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -20,7 +26,9 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -28,6 +36,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
@@ -45,6 +54,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 @OptIn(ExperimentalTestApi::class)
 class PlayerOverlayAccessibleControlsTest {
+    private val playLabel = "播放"
     private val skipBackLabel = "快退 10 秒"
     private val skipForwardLabel = "快进 10 秒"
     private val volumeLabel = "音量"
@@ -399,6 +409,119 @@ class PlayerOverlayAccessibleControlsTest {
             waitForIdle()
             onNodeWithTag("player_overlay_root").assertDoesNotExist()
             assertEquals(seeksBeforeMenu, seeks.size)
+        }
+    }
+
+    @Test
+    fun remoteProfileLeavesDirectionalKeysForFocusNavigationAndTimelineWhenProgressAndVolumeAvailable() {
+        val position = PlayerPosition(position = 30.seconds, duration = 100.seconds)
+        val seeks = mutableListOf<Duration>()
+        var volume by mutableFloatStateOf(0.5f)
+        val volumeChanges = mutableListOf<Float>()
+        val unhandledDirectionalKeys = mutableListOf<Key>()
+
+        runComposeUiTest {
+            setContent {
+                val focusManager = LocalFocusManager.current
+                CompositionLocalProvider(LocalInputProfile provides InputProfile.Remote) {
+                    // Simulate Android TV host D-pad focus traversal for directional keys not consumed
+                    // by PlayerOverlayContent or its focused child controls.
+                    Box(
+                        Modifier
+                            .background(Color.Black)
+                            .size(width = 960.dp, height = 600.dp)
+                            .onKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                val direction = when (event.key) {
+                                    Key.DirectionLeft -> FocusDirection.Left
+                                    Key.DirectionRight -> FocusDirection.Right
+                                    Key.DirectionUp -> FocusDirection.Up
+                                    Key.DirectionDown -> FocusDirection.Down
+                                    else -> return@onKeyEvent false
+                                }
+                                unhandledDirectionalKeys += event.key
+                                focusManager.moveFocus(direction)
+                            },
+                    ) {
+                        PlayerOverlayContent(
+                            state = PlayerState.Paused,
+                            positionProvider = { position },
+                            buffering = PlayerBufferingState(isBuffering = false),
+                            tracks = PlayerTracks(),
+                            selected = SelectedTrackState(),
+                            sources = emptyList(),
+                            commandError = null,
+                            onPlayPause = {},
+                            onSeek = { seeks += it },
+                            onStop = {},
+                            onExit = {},
+                            onVideoSelected = {},
+                            onAudioSelected = {},
+                            onSubtitleSelected = {},
+                            onSourceSelected = {},
+                            volumeFraction = volume,
+                            onVolumeChange = {
+                                volume = it
+                                volumeChanges += it
+                            },
+                            pageLock = PlayerPageLockState(),
+                        )
+                    }
+                }
+            }
+
+            // Focus Play button with available progress and volume callback.
+            onNodeWithContentDescription(playLabel).requestFocus()
+            waitForIdle()
+            onNodeWithContentDescription(playLabel).assertIsFocused()
+
+            // Left/Right on Remote must not be intercepted at root; focus moves to adjacent controls.
+            onNodeWithContentDescription(playLabel).performKeyInput { pressKey(Key.DirectionLeft) }
+            waitForIdle()
+            onNodeWithContentDescription(skipBackLabel).assertIsFocused()
+            assertEquals(emptyList(), seeks)
+
+            onNodeWithContentDescription(skipBackLabel).performKeyInput { pressKey(Key.DirectionRight) }
+            waitForIdle()
+            onNodeWithContentDescription(playLabel).assertIsFocused()
+            assertEquals(emptyList(), seeks)
+
+            onNodeWithContentDescription(playLabel).performKeyInput { pressKey(Key.DirectionRight) }
+            waitForIdle()
+            onNodeWithContentDescription(skipForwardLabel).assertIsFocused()
+            assertEquals(emptyList(), seeks)
+
+            // Up/Down on Remote must not intercept volume; focus moves to/from the timeline.
+            val timelineSlider = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+            onNodeWithContentDescription(skipForwardLabel).performKeyInput { pressKey(Key.DirectionUp) }
+            waitForIdle()
+            onNode(timelineSlider).assertIsFocused()
+            assertEquals(0.5f, volume)
+            assertEquals(emptyList(), volumeChanges)
+
+            // Directional Left/Right while timeline is focused must pass past the root to the timeline Slider
+            // (consumed by Slider itself rather than intercepted by root's 10s shortcut).
+            val unhandledBeforeTimelineKey = unhandledDirectionalKeys.size
+            onNode(timelineSlider).performKeyInput { pressKey(Key.DirectionRight) }
+            waitForIdle()
+            assertEquals(unhandledBeforeTimelineKey, unhandledDirectionalKeys.size)
+            assertEquals(false, seeks.contains(40.seconds))
+
+            onNode(timelineSlider).performKeyInput { pressKey(Key.DirectionDown) }
+            waitForIdle()
+            onNode(timelineSlider).assertIsNotFocused()
+            assertEquals(0.5f, volume)
+            assertEquals(emptyList(), volumeChanges)
+            assertEquals(
+                listOf(
+                    Key.DirectionLeft,
+                    Key.DirectionRight,
+                    Key.DirectionRight,
+                    Key.DirectionUp,
+                    Key.DirectionDown,
+                ),
+                unhandledDirectionalKeys,
+            )
         }
     }
 }
