@@ -51,6 +51,7 @@ import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
@@ -144,6 +145,17 @@ class DesktopSettingsStore private constructor(
 	override suspend fun readBoolean(key: String): Boolean? = store.read(key)?.toBooleanStrictOrNull()
 
 	override suspend fun writeBoolean(key: String, value: Boolean?) = store.write(key, value?.toString())
+
+	override suspend fun writeBatch(entries: List<SettingsStoreEntry>) {
+		if (entries.isEmpty()) return
+		val updates = entries.map { entry ->
+			when (entry) {
+				is SettingsStoreEntry.StringEntry -> entry.key to entry.value
+				is SettingsStoreEntry.BooleanEntry -> entry.key to entry.value?.toString()
+			}
+		}
+		store.writeBatch(updates)
+	}
 }
 
 class DesktopSystemSecureStorage(paths: DesktopAppPaths = DesktopAppPaths()) : SecureStorage {
@@ -657,15 +669,22 @@ internal class DesktopStringFileStore(
 		return loadSnapshot()[key]
 	}
 
-	suspend fun write(key: String, value: String?) = withContext(Dispatchers.IO) {
+	suspend fun write(key: String, value: String?) = writeBatch(listOf(key to value))
+
+	suspend fun writeBatch(entries: List<Pair<String, String?>>) = withContext(Dispatchers.IO) {
+		if (entries.isEmpty()) return@withContext
 		writeMutex.withLock {
 			file.parentFile?.ensureDirectory()
 			val current = snapshot ?: loadPropertiesMap()
-			val updated = if (value != null) {
-				current + (key to value)
-			} else {
-				current - key
-			}
+			val updated = current.toMutableMap().apply {
+				entries.forEach { (key, value) ->
+					if (value != null) {
+						put(key, value)
+					} else {
+						remove(key)
+					}
+				}
+			}.toMap()
 			val properties = Properties().apply {
 				updated.forEach { (k, v) -> setProperty(k, v) }
 			}

@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheMaintenance
 import me.paxton.yanamix.data.cache.CacheSizeMeasurement
@@ -45,6 +47,14 @@ class SettingsStateHolder(
     private var measurementGeneration: Long = 0L
     private var audioLanguageEdited: Boolean = false
     private var subtitleLanguageEdited: Boolean = false
+    private var audioLanguageConfirmedByWrite: Boolean = false
+    private var subtitleLanguageConfirmedByWrite: Boolean = false
+    private var confirmedAudioLanguage: String? = null
+    private var confirmedSubtitleLanguage: String? = null
+    private var audioLanguagePendingEdits: Int = 0
+    private var subtitleLanguagePendingEdits: Int = 0
+    private val audioLanguageMutex = Mutex()
+    private val subtitleLanguageMutex = Mutex()
 
     init {
         val generation = ++measurementGeneration
@@ -69,6 +79,12 @@ class SettingsStateHolder(
             try {
                 val preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey)
                 val preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey)
+                if (!audioLanguageConfirmedByWrite) {
+                    confirmedAudioLanguage = preferredAudioLanguage
+                }
+                if (!subtitleLanguageConfirmedByWrite) {
+                    confirmedSubtitleLanguage = preferredSubtitleLanguage
+                }
                 val current = _state.value as? SettingsUiState.Content ?: return@launch
                 _state.value = current.copy(
                     preferredAudioLanguage = if (audioLanguageEdited) current.preferredAudioLanguage else preferredAudioLanguage,
@@ -139,10 +155,9 @@ class SettingsStateHolder(
         }
     }
 
-    /** 切换聚合模式总开关（ADR-0042）。先乐观更新再持久化，与其它偏好写入同构。 */
+    /** 切换聚合模式总开关（ADR-0042）。持久化成功后由 settingsRepository.aggregationEnabled 流驱动更新 UI 状态。 */
     fun setAggregationEnabled(enabled: Boolean) {
-        val current = _state.value as? SettingsUiState.Content ?: return
-        _state.value = current.copy(aggregationEnabled = enabled)
+        if (_state.value !is SettingsUiState.Content) return
         scope.launchSettingsWrite(writeErrors, LogTag, "setAggregationEnabled") {
             settingsRepository.setAggregationEnabled(enabled)
         }
@@ -151,18 +166,128 @@ class SettingsStateHolder(
     fun selectPreferredAudioLanguage(languageCode: String?) {
         val current = _state.value as? SettingsUiState.Content ?: return
         audioLanguageEdited = true
+        audioLanguagePendingEdits++
         _state.value = current.copy(preferredAudioLanguage = languageCode)
-        scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredAudioLanguage") {
-            settingsStore.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, languageCode)
+        var decremented = false
+        val job = scope.launch {
+            try {
+                audioLanguageMutex.withLock {
+                    try {
+                        settingsStore.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, languageCode)
+                        confirmedAudioLanguage = languageCode
+                        audioLanguageConfirmedByWrite = true
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        if (!decremented) {
+                            decremented = true
+                            audioLanguagePendingEdits--
+                        }
+                        if (audioLanguagePendingEdits == 0) {
+                            audioLanguageEdited = false
+                            (_state.value as? SettingsUiState.Content)?.let { latest ->
+                                _state.value = latest.copy(preferredAudioLanguage = confirmedAudioLanguage)
+                            }
+                        }
+                        writeErrors.report(LogTag, "selectPreferredAudioLanguage", error)
+                        return@withLock
+                    }
+                    if (!decremented) {
+                        decremented = true
+                        audioLanguagePendingEdits--
+                    }
+                    if (audioLanguagePendingEdits == 0) {
+                        (_state.value as? SettingsUiState.Content)?.let { latest ->
+                            _state.value = latest.copy(preferredAudioLanguage = confirmedAudioLanguage)
+                        }
+                    }
+                }
+            } finally {
+                if (!decremented) {
+                    decremented = true
+                    audioLanguagePendingEdits--
+                    if (audioLanguagePendingEdits == 0) {
+                        audioLanguageEdited = false
+                        (_state.value as? SettingsUiState.Content)?.let { latest ->
+                            _state.value = latest.copy(preferredAudioLanguage = confirmedAudioLanguage)
+                        }
+                    }
+                }
+            }
+        }
+        if (job.isCancelled && !decremented) {
+            decremented = true
+            audioLanguagePendingEdits--
+            if (audioLanguagePendingEdits == 0) {
+                audioLanguageEdited = false
+                (_state.value as? SettingsUiState.Content)?.let { latest ->
+                    _state.value = latest.copy(preferredAudioLanguage = confirmedAudioLanguage)
+                }
+            }
         }
     }
 
     fun selectPreferredSubtitleLanguage(languageCode: String?) {
         val current = _state.value as? SettingsUiState.Content ?: return
         subtitleLanguageEdited = true
+        subtitleLanguagePendingEdits++
         _state.value = current.copy(preferredSubtitleLanguage = languageCode)
-        scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredSubtitleLanguage") {
-            settingsStore.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, languageCode)
+        var decremented = false
+        val job = scope.launch {
+            try {
+                subtitleLanguageMutex.withLock {
+                    try {
+                        settingsStore.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, languageCode)
+                        confirmedSubtitleLanguage = languageCode
+                        subtitleLanguageConfirmedByWrite = true
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        if (!decremented) {
+                            decremented = true
+                            subtitleLanguagePendingEdits--
+                        }
+                        if (subtitleLanguagePendingEdits == 0) {
+                            subtitleLanguageEdited = false
+                            (_state.value as? SettingsUiState.Content)?.let { latest ->
+                                _state.value = latest.copy(preferredSubtitleLanguage = confirmedSubtitleLanguage)
+                            }
+                        }
+                        writeErrors.report(LogTag, "selectPreferredSubtitleLanguage", error)
+                        return@withLock
+                    }
+                    if (!decremented) {
+                        decremented = true
+                        subtitleLanguagePendingEdits--
+                    }
+                    if (subtitleLanguagePendingEdits == 0) {
+                        (_state.value as? SettingsUiState.Content)?.let { latest ->
+                            _state.value = latest.copy(preferredSubtitleLanguage = confirmedSubtitleLanguage)
+                        }
+                    }
+                }
+            } finally {
+                if (!decremented) {
+                    decremented = true
+                    subtitleLanguagePendingEdits--
+                    if (subtitleLanguagePendingEdits == 0) {
+                        subtitleLanguageEdited = false
+                        (_state.value as? SettingsUiState.Content)?.let { latest ->
+                            _state.value = latest.copy(preferredSubtitleLanguage = confirmedSubtitleLanguage)
+                        }
+                    }
+                }
+            }
+        }
+        if (job.isCancelled && !decremented) {
+            decremented = true
+            subtitleLanguagePendingEdits--
+            if (subtitleLanguagePendingEdits == 0) {
+                subtitleLanguageEdited = false
+                (_state.value as? SettingsUiState.Content)?.let { latest ->
+                    _state.value = latest.copy(preferredSubtitleLanguage = confirmedSubtitleLanguage)
+                }
+            }
         }
     }
 

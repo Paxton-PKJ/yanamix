@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
@@ -62,11 +63,15 @@ class RealPlayerCacheSettingsRepository(
     }
 
     private suspend fun writeConfig(config: PlayerCacheConfig) {
-        settingsStore.writeString(KEY_FORWARD_DURATION, config.forwardDuration.name)
-        settingsStore.writeString(KEY_FORWARD_CAPACITY, config.forwardCapacity.name)
-        settingsStore.writeString(KEY_BACKWARD_CAPACITY, config.backwardCapacity.name)
-        settingsStore.writeString(KEY_STORAGE, config.storage.name)
-        settingsStore.writeString(KEY_TEMP_FILE_LIMIT, config.tempFileLimit.name)
+        settingsStore.writeBatch(
+            listOf(
+                SettingsStoreEntry.StringEntry(KEY_FORWARD_DURATION, config.forwardDuration.name),
+                SettingsStoreEntry.StringEntry(KEY_FORWARD_CAPACITY, config.forwardCapacity.name),
+                SettingsStoreEntry.StringEntry(KEY_BACKWARD_CAPACITY, config.backwardCapacity.name),
+                SettingsStoreEntry.StringEntry(KEY_STORAGE, config.storage.name),
+                SettingsStoreEntry.StringEntry(KEY_TEMP_FILE_LIMIT, config.tempFileLimit.name),
+            ),
+        )
         configWrites.value += 1L
     }
 
