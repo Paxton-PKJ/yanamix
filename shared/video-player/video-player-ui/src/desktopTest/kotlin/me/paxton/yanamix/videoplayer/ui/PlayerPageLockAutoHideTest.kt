@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
@@ -114,6 +116,58 @@ class PlayerPageLockAutoHideTest {
         lock.requestUnlockFocus()
         waitForIdle()
         onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+    }
+
+    @Test
+    fun requestUnlockFocusRestartsAutoHideCountdownAfterRemoteWake() = runComposeUiTest {
+        val lock = lockedState()
+        setContent { Harness(lock) }
+
+        idlePastAutoHide()
+        onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+
+        lock.requestUnlockFocus()
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+
+        // 唤醒后重新按 3 秒静止 + 300ms 淡出计时；未满 3 秒仍可见，满 3.3 秒再次自动隐藏。
+        mainClock.advanceTimeBy(2_500)
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertExists()
+
+        mainClock.advanceTimeBy(1_000)
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+    }
+
+    @Test
+    fun directionCenterRequiresPairedKeyDownAndKeyUpOnFocusedUnlockButton() = runComposeUiTest {
+        var unlocks = 0
+        val lock = lockedState()
+        setContent { Harness(lock, onUnlock = { unlocks++ }) }
+
+        idlePastAutoHide()
+        onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+
+        // 模拟隐藏态首按唤醒：KeyDown 在按钮未组合时发生，随后唤醒并聚焦按钮，再松开同一按键（KeyUp）。
+        // 按钮未观测到匹配 KeyDown，因此该次 KeyUp 必须被消费且不得误触解锁。
+        onNodeWithTag(LockRootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        lock.requestUnlockFocus()
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+
+        onNodeWithTag(LockRootTag).performKeyInput { keyUp(Key.DirectionCenter) }
+        waitForIdle()
+        assertEquals(0, unlocks, "隐藏态唤醒后的同次 KeyUp 不得触发解锁")
+
+        // 第二次成对按压：KeyDown 只吞不解除，KeyUp 才解除一次。
+        onNodeWithTag(LockRootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        waitForIdle()
+        assertEquals(0, unlocks, "按下 DirectionCenter 不得立即解除")
+
+        onNodeWithTag(LockRootTag).performKeyInput { keyUp(Key.DirectionCenter) }
+        waitForIdle()
+        assertEquals(1, unlocks, "松开 DirectionCenter 应解除一次")
     }
 
     @Test
