@@ -131,14 +131,13 @@ class PlayerPlaybackEventBridge(
         if (event.origin != TrackChangeOrigin.User) {
             return DomainResult.Success(Unit)
         }
-        return trackSelectionRepository.set(
-            ref = ref,
-            selection = UserTrackSelection(
+        return trackSelectionRepository.update(ref) { existing ->
+            (existing ?: UserTrackSelection()).copy(
                 videoTrackId = event.selected.videoTrackId,
                 audioTrackId = event.selected.audioTrackId,
                 subtitleTrackId = event.selected.subtitleTrackId,
-            ),
-        )
+            )
+        }
     }
 
     /**

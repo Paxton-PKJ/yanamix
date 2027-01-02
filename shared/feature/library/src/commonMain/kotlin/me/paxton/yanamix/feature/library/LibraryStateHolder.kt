@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.isSuperseded
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
@@ -126,8 +127,7 @@ class LibraryStateHolder(
         clearInMemorySessionState()
         sessionGuard.clear()
         _state.value = LibraryUiState.Error(
-            sessionGuard.sessionChangedMessage(),
-            sessionGuard.sessionChangedUiText(),
+            messageText = sessionGuard.sessionChangedUiText(),
         )
     }
 
@@ -135,7 +135,7 @@ class LibraryStateHolder(
         originSession: LibrarySessionIdentityRead,
         generation: Long,
         session: LibraryObservationSession? = null,
-        onFailed: (String) -> Unit,
+        onFailed: (UiText) -> Unit,
     ): Boolean = when (val check = sessionGuard.checkSession(originSession)) {
         LibrarySessionCheckResult.Valid -> true
         LibrarySessionCheckResult.Superseded -> {
@@ -143,7 +143,7 @@ class LibraryStateHolder(
             false
         }
         is LibrarySessionCheckResult.Failed -> {
-            onFailed(check.message)
+            onFailed(check.messageText)
             false
         }
     }
@@ -241,13 +241,19 @@ class LibraryStateHolder(
         if (!isCurrent()) return
         fun applyFailureState(
             preserved: LibraryUiState?,
-            message: String,
+            error: DomainError? = null,
             failures: List<LibraryLoadFailure> = emptyList(),
             messageText: UiText? = null,
         ) {
             if (!isCurrent()) return
             val errors = failures.ifEmpty {
-                listOf(LibraryLoadFailure(source = LibraryLoadFailureSource.LibrarySection, message = message))
+                listOf(
+                    LibraryLoadFailure(
+                        source = LibraryLoadFailureSource.LibrarySection,
+                        error = error,
+                        messageText = messageText,
+                    ),
+                )
             }
             _state.value = when (preserved) {
                 is LibraryUiState.Content -> LibraryUiState.Partial(
@@ -258,7 +264,7 @@ class LibraryStateHolder(
                     isRefreshing = false,
                 )
                 is LibraryUiState.Partial -> preserved.copy(errors = errors, isRefreshing = false)
-                else -> LibraryUiState.Error(message, messageText)
+                else -> LibraryUiState.Error(error = error, messageText = messageText)
             }
         }
         val requestSession = sessionGuard.readSessionIdentity()
@@ -266,9 +272,8 @@ class LibraryStateHolder(
         when (requestSession) {
             is LibrarySessionIdentityRead.Failed -> {
                 applyFailureState(
-                    preserveOnError,
-                    requestSession.message,
-                    messageText = sessionGuard.sessionIdentityReadFailedUiText(),
+                    preserved = preserveOnError,
+                    messageText = requestSession.messageText,
                 )
                 return
             }
@@ -276,8 +281,7 @@ class LibraryStateHolder(
                 clearInMemorySessionState()
                 sessionGuard.clear()
                 applyFailureState(
-                    null,
-                    sessionGuard.sessionChangedMessage(),
+                    preserved = null,
                     messageText = sessionGuard.sessionChangedUiText(),
                 )
                 return
@@ -296,8 +300,11 @@ class LibraryStateHolder(
         if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) {
             _state.value = LibraryUiState.Loading
         }
-        fun fail(message: String, failures: List<LibraryLoadFailure> = emptyList()) {
-            applyFailureState(effectivePreserveOnError, message, failures)
+        fun fail(error: DomainError, failures: List<LibraryLoadFailure> = emptyList()) {
+            applyFailureState(effectivePreserveOnError, error = error, failures = failures)
+        }
+        fun failMessage(messageText: UiText) {
+            applyFailureState(effectivePreserveOnError, messageText = messageText)
         }
 
         val (watchHistoryResult, libraryBranchResult) = coroutineScope {
@@ -333,19 +340,23 @@ class LibraryStateHolder(
             handleCurrentGenerationSuperseded(generation, session)
             return
         }
-        if (!ensureSessionValid(requestSession, generation, session, ::fail)) return
+        if (!ensureSessionValid(requestSession, generation, session, ::failMessage)) return
 
         val librarySnapshot = when (libraryBranchResult) {
             is LibraryLoadBranchResult.Failure -> {
                 fail(
-                    libraryBranchResult.error.message,
+                    libraryBranchResult.error,
                     listOf(
                         LibraryLoadFailure(
                             source = LibraryLoadFailureSource.LibrarySection,
-                            message = libraryBranchResult.error.message,
+                            error = libraryBranchResult.error,
                         ),
                     ),
                 )
+                return
+            }
+            is LibraryLoadBranchResult.SessionReadFailed -> {
+                failMessage(libraryBranchResult.messageText)
                 return
             }
             is LibraryLoadBranchResult.Loaded -> libraryBranchResult
@@ -358,21 +369,21 @@ class LibraryStateHolder(
         watchHistoryResult.failure?.let { failure ->
             watchHistoryErrors += LibraryLoadFailure(
                 source = LibraryLoadFailureSource.WatchHistory,
-                message = failure.message,
+                error = failure,
             )
         }
         librarySnapshot.libraryFailure?.let { failure ->
             watchHistoryErrors += LibraryLoadFailure(
                 source = LibraryLoadFailureSource.LibrarySection,
-                message = failure.message,
+                error = failure,
             )
         }
 
         if (librarySnapshot.preferenceChanged) {
-            if (!ensureSessionValid(requestSession, generation, session, ::fail)) return
+            if (!ensureSessionValid(requestSession, generation, session, ::failMessage)) return
             categoryPreferenceRepo.set(serverId, librarySnapshot.preference)
             if (!isCurrent()) return
-            if (!ensureSessionValid(requestSession, generation, session, ::fail)) return
+            if (!ensureSessionValid(requestSession, generation, session, ::failMessage)) return
         }
         val resolvedKnownLibraryIds = librarySnapshot.orderedLibraries.mapTo(mutableSetOf()) { it.id }
 
@@ -391,7 +402,7 @@ class LibraryStateHolder(
                         source = LibraryLoadFailureSource.LibrarySection,
                         libraryName = lib.name,
                         libraryId = lib.id,
-                        message = failure.message,
+                        error = failure,
                     )
                     sections += LibrarySection(
                         library = lib,
@@ -407,9 +418,13 @@ class LibraryStateHolder(
         }
 
         if (sections.isNotEmpty() && sections.all { it.items.isEmpty() }) {
-            val message = (watchHistoryErrors + sectionErrors).firstOrNull()?.message
-            if (message != null) {
-                fail(message)
+            val firstFailure = (watchHistoryErrors + sectionErrors).firstOrNull()
+            if (firstFailure != null) {
+                if (firstFailure.error != null) {
+                    fail(firstFailure.error)
+                } else if (firstFailure.messageText != null) {
+                    failMessage(firstFailure.messageText)
+                }
                 return
             }
         }
@@ -428,7 +443,7 @@ class LibraryStateHolder(
             }
         }
         if (!isCurrent()) return
-        if (!ensureSessionValid(requestSession, generation, session, ::fail)) return
+        if (!ensureSessionValid(requestSession, generation, session, ::failMessage)) return
 
         sessionGuard.activeSessionIdentity = requestSessionId
         categoryEditor.syncLoaded(librarySnapshot.orderedLibraries, librarySnapshot.preference)

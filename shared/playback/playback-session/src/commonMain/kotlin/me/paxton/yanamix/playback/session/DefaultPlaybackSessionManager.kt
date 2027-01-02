@@ -232,7 +232,7 @@ class DefaultPlaybackSessionManager(
             } catch (error: Throwable) {
                 DomainResult.Failure(
                     PlaybackError.StorageFailure(
-                        message = "Playback progress storage failure." + (error.message?.let { ": $it" } ?: ""),
+                        message = "Playback progress storage failure.",
                         cause = error.message,
                     ),
                 )
@@ -259,7 +259,7 @@ class DefaultPlaybackSessionManager(
         } catch (error: Throwable) {
             return DomainResult.Failure(
                 PlaybackError.StorageFailure(
-                    message = "Playback progress storage failure." + (error.message?.let { ": $it" } ?: ""),
+                    message = "Playback progress storage failure.",
                     cause = error.message,
                 ),
             )

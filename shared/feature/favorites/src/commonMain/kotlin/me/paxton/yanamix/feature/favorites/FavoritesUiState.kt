@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.favorites
 
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
@@ -45,5 +46,5 @@ sealed interface FavoritesTabState {
         val filterOptions: MediaItemFilterOptions,
         val filter: MediaItemFilterState = MediaItemFilterState(),
     ) : FavoritesTabState
-    data class Error(val message: String) : FavoritesTabState
+    data class Error(val error: DomainError) : FavoritesTabState
 }

@@ -430,7 +430,7 @@ class DetailsStateHolder(
         val failure = detailResource.lastFailure
         if (failure != null) {
             val fallback = preserveOnError ?: previous
-            _state.value = fallback?.copy(isRefreshing = false) ?: DetailsUiState.Error(failure.message)
+            _state.value = fallback?.copy(isRefreshing = false) ?: DetailsUiState.Error(failure)
         } else if (preserveOnError == null && previous == null) {
             _state.value = DetailsUiState.Loading
         }

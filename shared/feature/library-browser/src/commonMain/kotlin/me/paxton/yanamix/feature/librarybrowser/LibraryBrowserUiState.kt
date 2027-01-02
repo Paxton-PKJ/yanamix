@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.librarybrowser
 
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.Tag
@@ -35,7 +36,7 @@ data class LibraryBrowserContent(
 sealed interface LibraryBrowserUiState {
     data object Loading : LibraryBrowserUiState
     data class Content(val content: LibraryBrowserContent) : LibraryBrowserUiState
-    data class Error(val message: String) : LibraryBrowserUiState
+    data class Error(val error: DomainError) : LibraryBrowserUiState
 }
 
 sealed interface MediaListUiState {
@@ -48,5 +49,5 @@ sealed interface MediaListUiState {
         val displayStyle: MediaCardDisplayStyle = MediaCardDisplayStyle.PosterGrid,
         val filter: MediaItemFilterState = MediaItemFilterState(),
     ) : MediaListUiState
-    data class Error(val message: String) : MediaListUiState
+    data class Error(val error: DomainError) : MediaListUiState
 }

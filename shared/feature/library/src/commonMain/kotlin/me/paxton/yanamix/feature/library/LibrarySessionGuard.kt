@@ -13,13 +13,13 @@ internal sealed interface LibrarySessionIdentityRead {
     data class Active(val value: String) : LibrarySessionIdentityRead
     data object LoggedOut : LibrarySessionIdentityRead
     data object Unsupported : LibrarySessionIdentityRead
-    data class Failed(val message: String) : LibrarySessionIdentityRead
+    data class Failed(val messageText: UiText) : LibrarySessionIdentityRead
 }
 
 internal sealed interface LibrarySessionCheckResult {
     data object Valid : LibrarySessionCheckResult
     data object Superseded : LibrarySessionCheckResult
-    data class Failed(val message: String) : LibrarySessionCheckResult
+    data class Failed(val messageText: UiText) : LibrarySessionCheckResult
 }
 
 internal class LibrarySessionGuard(
@@ -38,13 +38,13 @@ internal class LibrarySessionGuard(
             }
             is DomainResult.Failure -> when (result.error) {
                 is DomainError.Unsupported -> LibrarySessionIdentityRead.Unsupported
-                else -> LibrarySessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
+                else -> LibrarySessionIdentityRead.Failed(sessionIdentityReadFailedUiText())
             }
         }
     } catch (error: CancellationException) {
         throw error
     } catch (_: Throwable) {
-        LibrarySessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
+        LibrarySessionIdentityRead.Failed(sessionIdentityReadFailedUiText())
     }
 
     suspend fun currentOriginSession(): LibrarySessionIdentityRead =
@@ -56,7 +56,7 @@ internal class LibrarySessionGuard(
     suspend fun checkSession(originSession: LibrarySessionIdentityRead): LibrarySessionCheckResult {
         if (originSession is LibrarySessionIdentityRead.Unsupported) return LibrarySessionCheckResult.Valid
         return when (val current = readSessionIdentity()) {
-            is LibrarySessionIdentityRead.Failed -> LibrarySessionCheckResult.Failed(current.message)
+            is LibrarySessionIdentityRead.Failed -> LibrarySessionCheckResult.Failed(current.messageText)
             is LibrarySessionIdentityRead.Unsupported -> LibrarySessionCheckResult.Valid
             else -> if (current == originSession) LibrarySessionCheckResult.Valid else LibrarySessionCheckResult.Superseded
         }

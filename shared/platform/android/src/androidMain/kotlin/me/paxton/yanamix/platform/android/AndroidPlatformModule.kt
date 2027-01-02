@@ -37,6 +37,7 @@ import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
@@ -123,11 +124,18 @@ class AndroidTokenStore(context: Context) : TokenStore {
     }
 }
 
-class AndroidSettingsStore(context: Context) : SettingsStore {
-    private val appContext = context.applicationContext
-    private val preferences by lazy {
-        appContext.privatePreferences("yanamix_settings")
-    }
+class AndroidSettingsStore private constructor(
+    private val preferencesProvider: () -> SharedPreferences,
+) : SettingsStore {
+    constructor(context: Context) : this(
+        preferencesProvider = { context.applicationContext.privatePreferences("yanamix_settings") },
+    )
+
+    internal constructor(preferences: SharedPreferences) : this(
+        preferencesProvider = { preferences },
+    )
+
+    private val preferences by lazy { preferencesProvider() }
 
     override suspend fun readString(key: String): String? = withContext(Dispatchers.IO) {
         preferences.getString(key, null)
@@ -146,6 +154,24 @@ class AndroidSettingsStore(context: Context) : SettingsStore {
     override suspend fun writeBoolean(key: String, value: Boolean?) = withContext(Dispatchers.IO) {
         preferences.editAndCommit {
             if (value != null) putBoolean(key, value) else remove(key)
+        }
+    }
+
+    override suspend fun writeBatch(entries: List<SettingsStoreEntry>) = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext
+        preferences.editAndCommit {
+            entries.forEach { entry ->
+                when (entry) {
+                    is SettingsStoreEntry.StringEntry -> {
+                        val value = entry.value
+                        if (value != null) putString(entry.key, value) else remove(entry.key)
+                    }
+                    is SettingsStoreEntry.BooleanEntry -> {
+                        val value = entry.value
+                        if (value != null) putBoolean(entry.key, value) else remove(entry.key)
+                    }
+                }
+            }
         }
     }
 }

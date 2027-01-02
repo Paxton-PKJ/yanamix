@@ -20,7 +20,10 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
@@ -30,8 +33,12 @@ import me.paxton.yanamix.ui.strings.resolveAppString
 class DanmakuControlPanelLoadFailureDesktopTest {
     @Test
     fun displaysLoadFailureBannerWithWorkingRetryAndKeepsLoadFailureReadable() = runComposeUiTest {
+        val failure = DomainError.ExternalFailure(
+            message = "RAW_HTTP_503_TRACE",
+            code = DomainErrorCode.DanmakuProviderHttpFailure(503),
+        )
         val state = DanmakuPanelState().apply {
-            recordLoadFailure("Danmaku provider returned HTTP 503.")
+            recordLoadFailure(failure)
         }
         var rematchCount = 0
         val retryLabel = resolveAppString(AppDisplayLanguage.English, AppStrings.common_retry)
@@ -61,8 +68,8 @@ class DanmakuControlPanelLoadFailureDesktopTest {
         }
         waitForIdle()
 
-        assertEquals("Danmaku provider returned HTTP 503.", state.loadFailure)
-        onNodeWithText("Danmaku provider returned HTTP 503.").assertIsDisplayed()
+        assertEquals(failure, state.loadFailure)
+        onNodeWithText(presentDomainError(failure, AppDisplayLanguage.English)).assertIsDisplayed()
         onNodeWithText(retryLabel).assertIsDisplayed().performClick()
         assertEquals(1, rematchCount)
 

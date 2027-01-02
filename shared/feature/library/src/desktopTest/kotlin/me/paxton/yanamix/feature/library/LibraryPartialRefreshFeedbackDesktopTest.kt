@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import kotlin.test.assertEquals
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
@@ -44,7 +45,7 @@ class LibraryPartialRefreshFeedbackDesktopTest {
             errors = listOf(
                 LibraryLoadFailure(
                     source = LibraryLoadFailureSource.WatchHistory,
-                    message = "Timeout",
+                    error = DomainError.NetworkFailure("Timeout"),
                 ),
             ),
             isRefreshing = false,

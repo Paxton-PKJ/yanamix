@@ -121,7 +121,7 @@ class DetailsUserDataMutatorTest {
 
         val updated = state.value as DetailsUiState.Content
         assertFalse(updated.detail.isFavorite)
-        assertEquals("offline", updated.favoriteError)
+        assertEquals(DomainError.NetworkFailure("offline"), updated.favoriteError)
 
         mutator.clearFavoriteError()
         assertNull((state.value as DetailsUiState.Content).favoriteError)
