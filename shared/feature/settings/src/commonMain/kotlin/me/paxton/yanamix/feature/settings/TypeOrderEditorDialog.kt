@@ -998,7 +998,8 @@ internal fun <T> TypeOrderEditorDialog(
                 }
                 val snackbarManager = LocalAppSnackbarManager.current
                 LaunchedEffect(snackbarManager, complete) {
-                    if (!complete && snackbarManager != null) {
+                    if (snackbarManager == null) return@LaunchedEffect
+                    if (!complete) {
                         snackbarManager.show(
                             AppSnackbarMessage(
                                 text = strings.incompleteOrder,
@@ -1006,6 +1007,8 @@ internal fun <T> TypeOrderEditorDialog(
                                 dedupeKey = "type-order-incomplete",
                             ),
                         )
+                    } else {
+                        snackbarManager.dismissCurrent()
                     }
                 }
             }

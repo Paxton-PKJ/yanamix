@@ -370,7 +370,6 @@ internal fun ServerTagEditorPanel(
     onDismiss: () -> Unit,
 ) {
     val strings = serverTagEditorStrings()
-    val snackbarManager = LocalAppSnackbarManager.current
     var draft by remember(editor.serverId) { mutableStateOf("") }
     var duplicateIndex by remember(editor.serverId) { mutableStateOf<Int?>(null) }
     var duplicateTag by remember(editor.serverId) { mutableStateOf<String?>(null) }
@@ -412,33 +411,6 @@ internal fun ServerTagEditorPanel(
         }
     }
 
-    LaunchedEffect(snackbarManager, editor.serverId, editor.message) {
-        val message = editor.message
-        if (message != null && snackbarManager != null) {
-            snackbarManager.show(
-                AppSnackbarMessage(
-                    text = message,
-                    severity = AppSnackbarSeverity.Error,
-                    dedupeKey = "server-tag-editor-error:${editor.serverId.value}",
-                ),
-            )
-            onClearMessage()
-        }
-    }
-
-    LaunchedEffect(snackbarManager, editor.serverId, duplicateError, duplicatePulseGeneration) {
-        if (duplicateError != null && snackbarManager != null) {
-            snackbarManager.show(
-                AppSnackbarMessage(
-                    text = duplicateError,
-                    severity = AppSnackbarSeverity.Error,
-                    dedupeKey = "server-tag-editor-duplicate:${editor.serverId.value}:$duplicateTag",
-                ),
-            )
-            duplicateTag = null
-        }
-    }
-
     fun submitDraft() {
         if (editor.saving) return
         when (val submission = resolveTagSubmission(draft, editor.tags)) {
@@ -470,6 +442,34 @@ internal fun ServerTagEditorPanel(
             )
         },
     ) {
+        val snackbarManager = LocalAppSnackbarManager.current
+        LaunchedEffect(snackbarManager, editor.serverId, editor.message) {
+            val message = editor.message
+            if (message != null && snackbarManager != null) {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = message,
+                        severity = AppSnackbarSeverity.Error,
+                        dedupeKey = "server-tag-editor-error:${editor.serverId.value}",
+                    ),
+                )
+                onClearMessage()
+            }
+        }
+
+        LaunchedEffect(snackbarManager, editor.serverId, duplicateError, duplicatePulseGeneration) {
+            if (duplicateError != null && snackbarManager != null) {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = duplicateError,
+                        severity = AppSnackbarSeverity.Error,
+                        dedupeKey = "server-tag-editor-duplicate:${editor.serverId.value}:$duplicateTag",
+                    ),
+                )
+                duplicateTag = null
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()

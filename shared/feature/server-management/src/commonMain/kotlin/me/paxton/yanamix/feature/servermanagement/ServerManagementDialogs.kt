@@ -9,7 +9,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.id.LibraryId
@@ -67,6 +70,12 @@ internal fun ServerCategoryManagerSheet(
             is ServerCategoryManagerPhase.Error -> {
                 val snackbarManager = LocalAppSnackbarManager.current
                 val retryLabel = appStringResource(AppStrings.common_retry)
+                val currentOnRetry by rememberUpdatedState(onRetry)
+                DisposableEffect(snackbarManager) {
+                    onDispose {
+                        snackbarManager?.tryDismissCurrent()
+                    }
+                }
                 LaunchedEffect(snackbarManager, manager.serverId, phase.message) {
                     snackbarManager?.show(
                         AppSnackbarMessage(
@@ -74,7 +83,7 @@ internal fun ServerCategoryManagerSheet(
                             severity = AppSnackbarSeverity.Error,
                             actionLabel = retryLabel,
                             dedupeKey = "server-category-manager-error:${manager.serverId.value}",
-                            onAction = onRetry,
+                            onAction = { currentOnRetry() },
                         ),
                     )
                 }

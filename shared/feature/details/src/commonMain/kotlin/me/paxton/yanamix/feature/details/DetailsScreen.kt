@@ -243,6 +243,10 @@ private fun DetailsContent(
     val coroutineScope = rememberCoroutineScope()
     val snackbarManager = LocalAppSnackbarManager.current
     val retryLabel = appStringResource(AppStrings.common_retry)
+    val discardLabel = appStringResource(AppStrings.common_discard)
+    val currentOnRetryTracks by rememberUpdatedState(onRetryTracks)
+    val currentOnRetryFailed by rememberUpdatedState(onRetryFailed)
+    val currentOnDiscardFailed by rememberUpdatedState(onDiscardFailed)
     val watchedErrorMessage = (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
         if (state.seasonWatchedRefreshError != null) {
             appStringResource(AppStrings.details_season_watched_refresh_error, message)
@@ -266,7 +270,7 @@ private fun DetailsContent(
                     severity = AppSnackbarSeverity.Error,
                     actionLabel = retryLabel,
                     dedupeKey = "details-tracks-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
-                    onAction = onRetryTracks,
+                    onAction = { currentOnRetryTracks() },
                 ),
             )
         }
@@ -319,8 +323,10 @@ private fun DetailsContent(
                             text = label,
                             severity = AppSnackbarSeverity.Error,
                             actionLabel = retryLabel,
+                            secondaryActionLabel = discardLabel,
                             dedupeKey = "details-failed-op:$operationId",
-                            onAction = { onRetryFailed(operationId) },
+                            onAction = { currentOnRetryFailed(operationId) },
+                            onSecondaryAction = { currentOnDiscardFailed(operationId) },
                         ),
                     )
                     newlyEmitted += operationId

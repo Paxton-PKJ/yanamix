@@ -27,6 +27,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -98,6 +101,12 @@ fun YanamixDialog(
     titleContent: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val dialogSnackbarManager = remember { AppSnackbarManager() }
+    DisposableEffect(dialogSnackbarManager) {
+        onDispose {
+            dialogSnackbarManager.tryDismissCurrent()
+        }
+    }
     LocalDesktopShortcutRegistry.current?.let { registry ->
         DesktopBackHandler(
             dispatcher = registry.backDispatcher,
@@ -105,19 +114,27 @@ fun YanamixDialog(
             onBack = onDismissRequest,
         )
     }
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        modifier = modifier,
-        title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
-        text = {
-            androidx.compose.foundation.layout.Column(
-                modifier = Modifier.fillMaxWidth(),
-                content = content,
-            )
-        },
-        confirmButton = confirmButton,
-        dismissButton = dismissButton,
-    )
+    CompositionLocalProvider(LocalAppSnackbarManager provides dialogSnackbarManager) {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        content = content,
+                    )
+                    AppSnackbarHost(
+                        manager = dialogSnackbarManager,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+        )
+    }
 }
 
 /**

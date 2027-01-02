@@ -18,10 +18,13 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -194,7 +197,9 @@ class ServerManagementDialogLayoutDesktopTest {
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
-        val duplicateErrorNode = composeRule.onNodeWithText("标签「4K」已存在")
+        val duplicateErrorNode = composeRule.onNode(
+            hasText("标签「4K」已存在") and hasAnyAncestor(isDialog()),
+        )
         duplicateErrorNode.assertIsDisplayed()
         assertEquals(
             LiveRegionMode.Assertive,
@@ -202,7 +207,8 @@ class ServerManagementDialogLayoutDesktopTest {
         )
         maybeSaveEnvScreenshot("tag-editor-duplicate-error.png", dialogTitle = "编辑标签 · ${server.name}")
 
-        kotlinx.coroutines.runBlocking { snackbarManager.dismissCurrent() }
+        composeRule.onNode(hasContentDescription("关闭") and hasAnyAncestor(isDialog()))
+            .performClick()
         composeRule.mainClock.advanceTimeBy(1_000)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("标签「4K」已存在").assertDoesNotExist()
@@ -237,7 +243,9 @@ class ServerManagementDialogLayoutDesktopTest {
             )
         }
 
-        val messageNode = composeRule.onNodeWithText("标签保存失败")
+        val messageNode = composeRule.onNode(
+            hasText("标签保存失败") and hasAnyAncestor(isDialog()),
+        )
         messageNode.assertIsDisplayed()
         assertEquals(
             LiveRegionMode.Assertive,
@@ -274,14 +282,17 @@ class ServerManagementDialogLayoutDesktopTest {
             }
         }
 
-        val initialErrorNode = composeRule.onNodeWithText("Connection timed out")
+        val initialErrorNode = composeRule.onNode(
+            hasText("Connection timed out") and hasAnyAncestor(isDialog()),
+        )
         initialErrorNode.assertIsDisplayed()
         assertEquals(
             LiveRegionMode.Assertive,
             initialErrorNode.fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion),
         )
         assertNull(dialogMessage)
-        kotlinx.coroutines.runBlocking { snackbarManager.dismissCurrent() }
+        composeRule.onNode(hasContentDescription("关闭") and hasAnyAncestor(isDialog()))
+            .performClick()
         composeRule.mainClock.advanceTimeBy(1_000)
         composeRule.waitForIdle()
 
@@ -294,7 +305,9 @@ class ServerManagementDialogLayoutDesktopTest {
         operation = ServerManagementOperation.TestingConnection
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        val testingNode = composeRule.onNodeWithText("正在测试连接…")
+        val testingNode = composeRule.onNode(
+            hasText("正在测试连接…") and hasAnyAncestor(isDialog()),
+        )
         testingNode.assertIsDisplayed()
         assertEquals(
             LiveRegionMode.Polite,

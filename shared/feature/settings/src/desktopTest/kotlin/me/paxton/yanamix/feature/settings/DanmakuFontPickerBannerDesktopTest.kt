@@ -14,6 +14,10 @@ import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -165,7 +169,7 @@ class DanmakuFontPickerBannerDesktopTest {
         mainClock.advanceTimeBy(500)
         waitForIdle()
 
-        onNodeWithText(readFailedLabel).assertIsDisplayed()
+        onNode(hasText(readFailedLabel) and hasAnyAncestor(isDialog())).assertIsDisplayed()
         assertNull(stateFlow.value.fontError)
 
         val dir = System.getenv("YANAMIX_SCREENSHOT_DIR")
@@ -176,7 +180,7 @@ class DanmakuFontPickerBannerDesktopTest {
             assertTrue(ImageIO.write(image, "png", output), "failed to write $output")
         }
 
-        snackbarManager.dismissCurrent()
+        onNode(hasContentDescription(dismissLabel) and hasAnyAncestor(isDialog())).performClick()
         mainClock.advanceTimeBy(1_000)
         waitForIdle()
 

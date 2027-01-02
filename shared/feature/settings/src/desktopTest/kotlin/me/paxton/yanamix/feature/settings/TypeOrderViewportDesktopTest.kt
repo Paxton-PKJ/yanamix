@@ -1,11 +1,23 @@
 package me.paxton.yanamix.feature.settings
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -15,11 +27,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import org.junit.Rule
 import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -1035,6 +1051,56 @@ class TypeOrderViewportDesktopTest {
         composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
         composeRule.waitForIdle()
         assertEquals(expectedOrder, savedOrder)
+    }
+
+    @Test
+    fun incompleteOrderWarningShowsInsideDialogWindowAndDoesNotLeakToOuterHostOnClose() {
+        val strings = aggregationSettingsStrings()
+        val outerSnackbarManager = AppSnackbarManager()
+        var showDialog by mutableStateOf(true)
+
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.setContent {
+                CompositionLocalProvider(LocalAppSnackbarManager provides outerSnackbarManager) {
+                    MaterialTheme {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (showDialog) {
+                                TypeOrderEditorDialog(
+                                    title = "type order",
+                                    items = listOf("a", "b"),
+                                    initialOrder = listOf("a"),
+                                    itemLabel = { it },
+                                    itemKey = { it },
+                                    strings = strings,
+                                    onDismiss = { showDialog = false },
+                                    onSave = {},
+                                )
+                            }
+                            AppSnackbarHost(
+                                manager = outerSnackbarManager,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
+                }
+            }
+            composeRule.mainClock.advanceTimeBy(500)
+            composeRule.waitForIdle()
+
+            composeRule.onNode(hasText(strings.incompleteOrder) and hasAnyAncestor(isDialog()))
+                .assertIsDisplayed()
+            assertFalse(runBlocking { outerSnackbarManager.dismissCurrent() })
+
+            composeRule.onNode(hasText(strings.cancel) and hasAnyAncestor(isDialog())).performClick()
+            composeRule.mainClock.advanceTimeBy(500)
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText(strings.incompleteOrder).assertDoesNotExist()
+            assertFalse(runBlocking { outerSnackbarManager.dismissCurrent() })
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
     }
 
     private fun Rect.intersects(other: Rect): Boolean =

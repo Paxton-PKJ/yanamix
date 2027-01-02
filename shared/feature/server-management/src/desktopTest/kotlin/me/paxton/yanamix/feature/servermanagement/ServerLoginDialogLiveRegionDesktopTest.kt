@@ -15,11 +15,16 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
@@ -38,37 +43,40 @@ class ServerLoginDialogLiveRegionDesktopTest {
         }
 
     @Test
-    fun statusAndErrorMessagesEmitViaSnackbarLiveRegionAndConsumeOneShotMessage() {
+    fun statusAndErrorMessagesEmitInsideDialogWindowWithoutLeakingToOuterHost() {
+        var showDialog by mutableStateOf(true)
         var operation by mutableStateOf(ServerManagementOperation.Idle)
         var message by mutableStateOf<ServerManagementDialogMessage?>(null)
         var clearedCalls = 0
+        val outerSnackbarManager = AppSnackbarManager()
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            val snackbarManager = remember { AppSnackbarManager() }
             CompositionLocalProvider(
                 LocalAppDisplayLanguage provides AppDisplayLanguage.English,
-                LocalAppSnackbarManager provides snackbarManager,
+                LocalAppSnackbarManager provides outerSnackbarManager,
             ) {
                 MaterialTheme {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        ServerLoginDialog(
-                            title = "Add Server",
-                            initialServerUrl = "https://example.invalid",
-                            initialServerName = "Demo",
-                            operation = operation,
-                            message = message,
-                            confirmText = "Sign In",
-                            onDismiss = {},
-                            onDialogMessageCleared = {
-                                clearedCalls++
-                                message = null
-                            },
-                            onTestConnection = {},
-                            onLogin = { _, _, _, _, _ -> },
-                        )
+                        if (showDialog) {
+                            ServerLoginDialog(
+                                title = "Add Server",
+                                initialServerUrl = "https://example.invalid",
+                                initialServerName = "Demo",
+                                operation = operation,
+                                message = message,
+                                confirmText = "Sign In",
+                                onDismiss = { showDialog = false },
+                                onDialogMessageCleared = {
+                                    clearedCalls++
+                                    message = null
+                                },
+                                onTestConnection = {},
+                                onLogin = { _, _, _, _, _ -> },
+                            )
+                        }
                         AppSnackbarHost(
-                            manager = snackbarManager,
+                            manager = outerSnackbarManager,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -88,9 +96,13 @@ class ServerLoginDialogLiveRegionDesktopTest {
         operation = ServerManagementOperation.TestingConnection
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Testing connection…").assertIsDisplayed()
+        composeRule.onNode(hasText("Testing connection…") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
         assertTrue(
-            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Polite), useUnmergedTree = true)
+            composeRule.onAllNodes(
+                hasLiveRegion(LiveRegionMode.Polite) and hasAnyAncestor(isDialog()),
+                useUnmergedTree = true,
+            )
                 .fetchSemanticsNodes()
                 .isNotEmpty(),
         )
@@ -102,11 +114,15 @@ class ServerLoginDialogLiveRegionDesktopTest {
         )
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Invalid credentials").assertIsDisplayed()
+        composeRule.onNode(hasText("Invalid credentials") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
         assertEquals(1, clearedCalls)
         assertNull(message)
         assertTrue(
-            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Assertive), useUnmergedTree = true)
+            composeRule.onAllNodes(
+                hasLiveRegion(LiveRegionMode.Assertive) and hasAnyAncestor(isDialog()),
+                useUnmergedTree = true,
+            )
                 .fetchSemanticsNodes()
                 .isNotEmpty(),
         )
@@ -116,5 +132,12 @@ class ServerLoginDialogLiveRegionDesktopTest {
                 .config
                 .getOrNull(SemanticsProperties.LiveRegion),
         )
+
+        // Closing the dialog must not leave or rebroadcast the error in the background window.
+        showDialog = false
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Invalid credentials").assertDoesNotExist()
+        assertFalse(runBlocking { outerSnackbarManager.dismissCurrent() })
     }
 }

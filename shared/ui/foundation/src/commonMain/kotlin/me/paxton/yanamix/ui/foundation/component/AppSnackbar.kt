@@ -96,6 +96,8 @@ data class AppSnackbarMessage(
     val duration: SnackbarDuration = SnackbarDuration.Short,
     val dedupeKey: String? = null,
     val onAction: (() -> Unit)? = null,
+    val secondaryActionLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
 )
 
 /**
@@ -277,11 +279,13 @@ fun AppSnackbarHost(
     val hostState = remember { SnackbarHostState() }
     val modalOverlayRegistry = LocalModalOverlayRegistry.current
     var currentMessage by remember { mutableStateOf<AppSnackbarMessage?>(null) }
+    var secondaryActionPerformed by remember { mutableStateOf(false) }
 
     LaunchedEffect(manager) {
         while (true) {
             val message = manager.awaitNextMessage()
             currentMessage = message
+            secondaryActionPerformed = false
             val stillActive = manager.registerDismissHandler(message) {
                 hostState.currentSnackbarData?.dismiss()
             }
@@ -297,8 +301,11 @@ fun AppSnackbarHost(
                 )
                 if (result == SnackbarResult.ActionPerformed) {
                     message.onAction?.invoke()
+                } else if (secondaryActionPerformed) {
+                    message.onSecondaryAction?.invoke()
                 }
             } finally {
+                secondaryActionPerformed = false
                 currentMessage = null
                 manager.onFinished(message)
             }
@@ -382,6 +389,31 @@ fun AppSnackbarHost(
                             ),
                         ) {
                             Text(label)
+                        }
+                    }
+                    message?.secondaryActionLabel?.let { secondaryLabel ->
+                        val secondaryInteractionSource = remember { MutableInteractionSource() }
+                        val secondaryFocused by secondaryInteractionSource.collectIsFocusedAsState()
+                        TextButton(
+                            onClick = {
+                                if (!secondaryActionPerformed) {
+                                    secondaryActionPerformed = true
+                                    data.dismiss()
+                                }
+                            },
+                            interactionSource = secondaryInteractionSource,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = severity.contentColor(),
+                            ),
+                            modifier = Modifier.yanamixFocusRing(
+                                focused = secondaryFocused,
+                                shape = ButtonDefaults.textShape,
+                                inset = true,
+                                ringColor = focusRingColor,
+                                haloColor = focusRingHaloColor,
+                            ),
+                        ) {
+                            Text(secondaryLabel)
                         }
                     }
                     val closeInteractionSource = remember { MutableInteractionSource() }
