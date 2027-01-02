@@ -59,13 +59,19 @@ class PlayerInteractionSettingsRealRepositoryIntegrationTest {
                 writeErrors = SettingsWriteErrors(logger) { writeFailures += it },
             )
             advanceUntilIdle()
+            assertTrue(writeFailures.isEmpty(), "读取失败本身不应上报为写入失败")
 
             holder.update { it.copy(showSystemTime = true) }
             advanceUntilIdle()
 
             assertTrue(store.writes.isEmpty(), "解码失败后任何编辑都不得覆写损坏的原件")
             assertEquals(raw, store.values["player.interaction.config"])
-            assertTrue(writeFailures.isEmpty())
+            assertFalse(holder.config.value.showSystemTime, "读取失败后编辑不得修改 UI 状态")
+            assertEquals(1, writeFailures.size)
+            writeFailures.forEach { error ->
+                assertFalse(secret in error.message.orEmpty())
+                assertFalse(raw in error.message.orEmpty())
+            }
             assertTrue(logger.entries.any { it.level == LogLevel.Warning && it.tag == "RealPlayerInteractionSettingsRepository" })
             assertTrue(logger.entries.any { it.level == LogLevel.Error && it.tag == "PlayerInteractionSettingsStateHolder" })
             logger.entries.forEach { entry ->
