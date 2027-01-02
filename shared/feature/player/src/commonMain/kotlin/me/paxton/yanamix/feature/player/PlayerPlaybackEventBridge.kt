@@ -341,7 +341,7 @@ class PlayerPlaybackEventBridge(
             }
             if (terminalReported) return@withLock null
             terminalInFlightCount++
-            val hasPlaybackActivity = started || playingObserved || overrideProgressObserved
+            val hasPlaybackActivity = started || playingObserved
             val needsProgressRecordBeforeStop =
                 hasPlaybackActivity && overrideProgressObserved && !started && !progressReported
             TerminalSnapshot(

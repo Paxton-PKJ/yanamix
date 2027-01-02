@@ -615,6 +615,40 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(listOf(90.seconds), useCase.completedPositions)
     }
 
+    @Test
+    fun closeClearsPreparedSessionWithoutProgressOrStopEvenWithInitialPositionOrProgressObservedFlag() = runTest {
+        // Case 1: Ready + initial PositionChanged (non-zero resume position) without Playing -> close() only.
+        run {
+            val useCase = RecordingPlaybackUseCase()
+            val bridge = bridge(useCase, initialPosition = 120.seconds)
+
+            assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Ready)))
+            assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(120.seconds))))
+            assertIs<DomainResult.Success<Unit>>(
+                bridge.close(finalPosition = 120.seconds, playbackStarted = false, progressObserved = false),
+            )
+
+            assertEquals(listOf(session), useCase.closedSessions)
+            assertTrue(useCase.progressPositions.isEmpty())
+            assertTrue(useCase.stoppedPositions.isEmpty())
+        }
+
+        // Case 2: playbackStarted = false and bridge never saw Playing -> even if progressObserved = true,
+        //         hasPlaybackActivity must stay false so only playbackUseCase.close(session) is invoked.
+        run {
+            val useCase = RecordingPlaybackUseCase()
+            val bridge = bridge(useCase, initialPosition = 120.seconds)
+
+            assertIs<DomainResult.Success<Unit>>(
+                bridge.close(finalPosition = 120.seconds, playbackStarted = false, progressObserved = true),
+            )
+
+            assertEquals(listOf(session), useCase.closedSessions)
+            assertTrue(useCase.progressPositions.isEmpty())
+            assertTrue(useCase.stoppedPositions.isEmpty())
+        }
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",

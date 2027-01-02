@@ -194,7 +194,9 @@ internal class PlayerPlaybackEventQueue(
             }
             event.observedPosition()?.let {
                 latestPosition = it
-                progressObserved = true
+                if (playingObserved) {
+                    progressObserved = true
+                }
             }
             if (event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User) {
                 pendingUserTrackSelection = event
@@ -407,7 +409,9 @@ internal class PlayerPlaybackEventQueue(
             }
             if (snapshot.latestPosition != null) {
                 latestPosition = snapshot.latestPosition
-                progressObserved = true
+                if (playingObserved) {
+                    progressObserved = true
+                }
             }
             val snapshotTrack = snapshot.latestUserTrackSelection
             if (snapshotTrack != null) {
