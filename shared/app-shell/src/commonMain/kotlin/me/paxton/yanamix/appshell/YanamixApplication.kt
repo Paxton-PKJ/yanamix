@@ -52,18 +52,6 @@ fun createYanamixApplication(
     try {
         application.modules(definitions)
         application.createEagerInstances()
-        application.koin.getOrNull<AppLogger>()?.log(
-            level = LogLevel.Info,
-            tag = "YanamixApplication",
-            message = "Application container started (formFactor=${uiFormFactor.name}, realDataSource=${datasourceModule != null})",
-            context = LogContext(
-                operation = "app_startup",
-                extras = mapOf(
-                    "form_factor" to uiFormFactor.name,
-                    "real_data_source" to (datasourceModule != null).toString(),
-                ),
-            ),
-        )
         return application
     } catch (failure: Throwable) {
         try {
