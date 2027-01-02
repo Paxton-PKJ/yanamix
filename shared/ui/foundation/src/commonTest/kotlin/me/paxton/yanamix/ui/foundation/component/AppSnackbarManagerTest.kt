@@ -258,4 +258,100 @@ class AppSnackbarManagerTest {
         assertTrue(manager.show(info1))
         assertTrue(manager.show(warn1))
     }
+
+    @Test
+    fun defaultDurationResolvesToLongForErrorsAndActionableMessagesAndShortOtherwise() {
+        assertEquals(
+            SnackbarDuration.Short,
+            AppSnackbarMessage(text = "info", severity = AppSnackbarSeverity.Info).duration,
+        )
+        assertEquals(
+            SnackbarDuration.Short,
+            AppSnackbarMessage(text = "success", severity = AppSnackbarSeverity.Success).duration,
+        )
+        assertEquals(
+            SnackbarDuration.Short,
+            AppSnackbarMessage(text = "warning", severity = AppSnackbarSeverity.Warning).duration,
+        )
+        assertEquals(
+            SnackbarDuration.Long,
+            AppSnackbarMessage(text = "error", severity = AppSnackbarSeverity.Error).duration,
+        )
+
+        for (severity in AppSnackbarSeverity.entries) {
+            assertEquals(
+                SnackbarDuration.Long,
+                AppSnackbarMessage(
+                    text = "actionable-${severity.name}",
+                    severity = severity,
+                    actionLabel = "Retry",
+                ).duration,
+                "Expected SnackbarDuration.Long for actionable $severity snackbar",
+            )
+        }
+    }
+
+    @Test
+    fun explicitDurationOverrideIsPreservedRegardlessOfSeverityOrAction() {
+        assertEquals(
+            SnackbarDuration.Short,
+            AppSnackbarMessage(
+                text = "short-error",
+                severity = AppSnackbarSeverity.Error,
+                duration = SnackbarDuration.Short,
+            ).duration,
+        )
+        assertEquals(
+            SnackbarDuration.Indefinite,
+            AppSnackbarMessage(
+                text = "indefinite-error",
+                severity = AppSnackbarSeverity.Error,
+                actionLabel = "Retry",
+                duration = SnackbarDuration.Indefinite,
+            ).duration,
+        )
+        assertEquals(
+            SnackbarDuration.Short,
+            AppSnackbarMessage(
+                text = "short-actionable-warning",
+                severity = AppSnackbarSeverity.Warning,
+                actionLabel = "Retry",
+                duration = SnackbarDuration.Short,
+            ).duration,
+        )
+        assertEquals(
+            SnackbarDuration.Long,
+            AppSnackbarMessage(
+                text = "long-info",
+                severity = AppSnackbarSeverity.Info,
+                duration = SnackbarDuration.Long,
+            ).duration,
+        )
+    }
+
+    @Test
+    fun appSnackbarVisualsAlwaysReportsWithDismissActionTrue() {
+        for (severity in AppSnackbarSeverity.entries) {
+            val actionless = AppSnackbarVisuals(
+                message = "msg-${severity.name}",
+                actionLabel = null,
+                duration = defaultSnackbarDuration(severity, null),
+                severity = severity,
+            )
+            assertTrue(actionless.withDismissAction)
+            assertEquals(severity, actionless.severity)
+            assertNull(actionless.actionLabel)
+
+            val actionable = AppSnackbarVisuals(
+                message = "action-${severity.name}",
+                actionLabel = "Retry",
+                duration = defaultSnackbarDuration(severity, "Retry"),
+                severity = severity,
+            )
+            assertTrue(actionable.withDismissAction)
+            assertEquals(severity, actionable.severity)
+            assertEquals("Retry", actionable.actionLabel)
+            assertEquals(SnackbarDuration.Long, actionable.duration)
+        }
+    }
 }
