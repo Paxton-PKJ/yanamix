@@ -1,10 +1,17 @@
 package me.paxton.yanamix.feature.search
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -28,6 +35,9 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import org.junit.Rule
 import org.junit.Test
@@ -52,25 +62,37 @@ class AggregateSearchPartitionHeaderDesktopTest {
         )
         var retriedServer: ServerProfile? = null
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                AggregateSearchScreen(
-                    state = AggregateSearchUiState.Content(
-                        query = "movie",
-                        options = SearchOptions(),
-                        partitions = partitions,
-                        singleServerFallback = false,
-                    ),
-                    onQueryChange = {},
-                    onSearch = {},
-                    onRetry = {},
-                    onPartitionRetry = { retriedServer = it },
-                    onOptionChange = { _, _ -> },
-                    onMediaClick = {},
-                    onPersonClick = {},
-                )
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AggregateSearchScreen(
+                            state = AggregateSearchUiState.Content(
+                                query = "movie",
+                                options = SearchOptions(),
+                                partitions = partitions,
+                                singleServerFallback = false,
+                            ),
+                            onQueryChange = {},
+                            onSearch = {},
+                            onRetry = {},
+                            onPartitionRetry = { retriedServer = it },
+                            onOptionChange = { _, _ -> },
+                            onMediaClick = {},
+                            onPersonClick = {},
+                        )
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
         assertPartitionLayout(
             loadingServer = loadingServer,
@@ -88,6 +110,7 @@ class AggregateSearchPartitionHeaderDesktopTest {
     ) {
         val retryLabel = localized("重试", "Retry")
         val errorLabel = localized("此服务器加载失败：网络或服务端异常", "Failed to load this server: Network or server error")
+        val snackbarErrorText = "${degradedServer.name}: $errorLabel"
 
         composeRule.onNodeWithText(degradedServer.name).performScrollTo()
         composeRule.waitForIdle()
@@ -96,12 +119,14 @@ class AggregateSearchPartitionHeaderDesktopTest {
         retryNodes[0].assertIsNotEnabled()
         retryNodes[1].assertIsEnabled()
         retryNodes[2].assertIsEnabled()
-        composeRule.onAllNodesWithText(retryLabel).assertCountEquals(0)
+        // Only the bottom AppSnackbar action button carries visible retry text; partition headers use icon buttons.
+        composeRule.onAllNodesWithText(retryLabel).assertCountEquals(1)
         val loadingButtonBounds = retryNodes[0].getUnclippedBoundsInRoot()
         val degradedRetryBounds = retryNodes[1].getUnclippedBoundsInRoot()
         val successRetryBounds = retryNodes[2].getUnclippedBoundsInRoot()
         val degradedServerBounds = composeRule.onNodeWithText(degradedServer.name).getUnclippedBoundsInRoot()
-        val errorBounds = composeRule.onNodeWithText(errorLabel).getUnclippedBoundsInRoot()
+        val errorNode = composeRule.onNodeWithText(snackbarErrorText).assertIsDisplayed()
+        val errorBounds = errorNode.getUnclippedBoundsInRoot()
         assertTrue(degradedRetryBounds.right <= degradedServerBounds.left, "retry must lead server name: retry=$degradedRetryBounds server=$degradedServerBounds")
         val degradedGap = degradedServerBounds.left - degradedRetryBounds.right
         assertTrue(
@@ -208,36 +233,51 @@ class AggregateSearchPartitionHeaderDesktopTest {
     @Test
     fun permissionDeniedPartitionShowsLocalizedPermissionReason() {
         val deniedServer = server("search-denied", "Search denied server")
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                AggregateSearchScreen(
-                    state = AggregateSearchUiState.Content(
-                        query = "movie",
-                        options = SearchOptions(),
-                        partitions = listOf(
-                            ServerPartition(
-                                deniedServer,
-                                emptyList(),
-                                PartitionStatus.Degraded(DomainError.PermissionDenied("Emby denied access with HTTP 403.")),
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AggregateSearchScreen(
+                            state = AggregateSearchUiState.Content(
+                                query = "movie",
+                                options = SearchOptions(),
+                                partitions = listOf(
+                                    ServerPartition(
+                                        deniedServer,
+                                        emptyList(),
+                                        PartitionStatus.Degraded(DomainError.PermissionDenied("Emby denied access with HTTP 403.")),
+                                    ),
+                                ),
+                                singleServerFallback = false,
                             ),
-                        ),
-                        singleServerFallback = false,
-                    ),
-                    onQueryChange = {},
-                    onSearch = {},
-                    onRetry = {},
-                    onPartitionRetry = {},
-                    onOptionChange = { _, _ -> },
-                    onMediaClick = {},
-                    onPersonClick = {},
-                )
+                            onQueryChange = {},
+                            onSearch = {},
+                            onRetry = {},
+                            onPartitionRetry = {},
+                            onOptionChange = { _, _ -> },
+                            onMediaClick = {},
+                            onPersonClick = {},
+                        )
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
-        composeRule.onNodeWithText(localized("此服务器加载失败：没有访问权限", "Failed to load this server: Permission denied"))
-            .assertExists()
-        composeRule.onAllNodesWithText(localized("此服务器加载失败：未授权，请重新登录", "Failed to load this server: Unauthorized"))
-            .assertCountEquals(0)
+        composeRule.onNodeWithText(
+            "${deniedServer.name}: ${localized("此服务器加载失败：没有访问权限", "Failed to load this server: Permission denied")}",
+        ).assertIsDisplayed()
+        composeRule.onAllNodesWithText(
+            localized("此服务器加载失败：未授权，请重新登录", "Failed to load this server: Unauthorized"),
+            substring = true,
+        ).assertCountEquals(0)
     }
 
     private fun server(id: String, name: String) = ServerProfile(

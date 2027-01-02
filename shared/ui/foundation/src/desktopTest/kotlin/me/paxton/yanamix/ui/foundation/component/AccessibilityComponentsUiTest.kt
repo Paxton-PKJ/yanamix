@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -44,6 +45,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -646,5 +648,100 @@ class AccessibilityComponentsUiTest {
             countMatchingPixels(settledErrorIcon, errorIconColor, tolerance = 16) > 0,
             "Entering Error snackbar should render Error icon color",
         )
+    }
+
+    @Test
+    fun appSnackbarHostIgnoresStaleSecondaryActionClickAfterSwitchingToNextMessage() = runComposeUiTest {
+        val dismissLabel = resolveAppString(AppDisplayLanguage.English, AppStrings.common_dismiss)
+        val manager = AppSnackbarManager()
+        val hostState = SnackbarHostState()
+        val discarded = mutableListOf<String>()
+        mainClock.autoAdvance = false
+
+        setContent {
+            ProvideAppDisplayLanguage(AppDisplayLanguage.English) {
+                YanamixTheme(colorScheme = DarkColorScheme) {
+                    AppSnackbarHost(manager = manager, hostState = hostState)
+                }
+            }
+        }
+
+        // Queue A (active) followed by B (next), both with secondary Discard actions.
+        runOnIdle {
+            kotlinx.coroutines.runBlocking {
+                manager.show(
+                    AppSnackbarMessage(
+                        text = "Operation A failed",
+                        severity = AppSnackbarSeverity.Error,
+                        actionLabel = "Retry A",
+                        secondaryActionLabel = "Discard A",
+                        duration = SnackbarDuration.Indefinite,
+                        onSecondaryAction = { discarded += "A" },
+                    ),
+                )
+                manager.show(
+                    AppSnackbarMessage(
+                        text = "Operation B failed",
+                        severity = AppSnackbarSeverity.Error,
+                        actionLabel = "Retry B",
+                        secondaryActionLabel = "Discard B",
+                        duration = SnackbarDuration.Indefinite,
+                        onSecondaryAction = { discarded += "B" },
+                    ),
+                )
+            }
+        }
+        mainClock.advanceTimeBy(200L)
+        waitForIdle()
+        assertEquals("Operation A failed", hostState.currentSnackbarData?.visuals?.message)
+        onNodeWithText("Discard A").assertIsDisplayed()
+
+        // Dismiss A and advance partway through A's 75ms exit fade so A's button is still
+        // mounted while B has already become the active SnackbarData.
+        runOnIdle { manager.tryDismissCurrent() }
+        mainClock.advanceTimeBy(25L)
+        waitForIdle()
+        assertEquals("Operation B failed", hostState.currentSnackbarData?.visuals?.message)
+        onNodeWithText("Discard A").assertExists()
+        onNodeWithText("Discard B").assertExists()
+
+        // Invoke A's stale secondary action directly (bypassing B's overlapping pointer hit area);
+        // it must be ignored and must not taint B.
+        onNodeWithText("Discard A").performSemanticsAction(SemanticsActions.OnClick)
+        mainClock.advanceTimeBy(200L)
+        waitForIdle()
+        assertEquals(emptyList(), discarded)
+        onNodeWithText("Operation A failed").assertDoesNotExist()
+        onNodeWithText("Operation B failed").assertIsDisplayed()
+
+        // Closing B must NOT execute B's discard callback.
+        onNodeWithContentDescription(dismissLabel).assertIsDisplayed().performClick()
+        mainClock.advanceTimeBy(200L)
+        waitForIdle()
+        onNodeWithText("Operation B failed").assertDoesNotExist()
+        assertEquals(emptyList(), discarded)
+
+        // Verify a fresh message C still executes its own secondary action when clicked while current.
+        runOnIdle {
+            kotlinx.coroutines.runBlocking {
+                manager.show(
+                    AppSnackbarMessage(
+                        text = "Operation C failed",
+                        severity = AppSnackbarSeverity.Error,
+                        actionLabel = "Retry C",
+                        secondaryActionLabel = "Discard C",
+                        duration = SnackbarDuration.Indefinite,
+                        onSecondaryAction = { discarded += "C" },
+                    ),
+                )
+            }
+        }
+        mainClock.advanceTimeBy(200L)
+        waitForIdle()
+        onNodeWithText("Discard C").assertIsDisplayed().performClick()
+        mainClock.advanceTimeBy(200L)
+        waitForIdle()
+        onNodeWithText("Operation C failed").assertDoesNotExist()
+        assertEquals(listOf("C"), discarded)
     }
 }

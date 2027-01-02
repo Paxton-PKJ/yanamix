@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,9 @@ import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -55,7 +59,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
-import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -84,6 +87,42 @@ fun SettingsScreen(
     onDismissCacheClearError: () -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
+    val snackbarManager = LocalAppSnackbarManager.current
+    val retryLabel = appStringResource(AppStrings.common_retry)
+    val cacheMeasureErrorText = content.cacheMeasureError?.let { error ->
+        appStringResource(AppStrings.settings_cache_measure_failed, error)
+    }
+    val cacheClearErrorText = content.cacheClearError?.let { error ->
+        appStringResource(AppStrings.settings_cache_clear_failed, error)
+    }
+    LaunchedEffect(snackbarManager, cacheMeasureErrorText) {
+        if (cacheMeasureErrorText != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = cacheMeasureErrorText,
+                    severity = AppSnackbarSeverity.Error,
+                    actionLabel = retryLabel,
+                    dedupeKey = "settings-cache-measure-error",
+                    onAction = onRetryMeasureCache,
+                ),
+            )
+            onDismissCacheMeasureError()
+        }
+    }
+    LaunchedEffect(snackbarManager, cacheClearErrorText) {
+        if (cacheClearErrorText != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = cacheClearErrorText,
+                    severity = AppSnackbarSeverity.Error,
+                    actionLabel = retryLabel,
+                    dedupeKey = "settings-cache-clear-error",
+                    onAction = onClearCache,
+                ),
+            )
+            onDismissCacheClearError()
+        }
+    }
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     val appearanceStrings = appearanceStrings()
@@ -241,24 +280,6 @@ fun SettingsScreen(
                         contentPadding = pad,
                         applyRowTestTag = false,
                     )
-
-                    content.cacheMeasureError?.let { error ->
-                        InlineErrorBanner(
-                            message = appStringResource(AppStrings.settings_cache_measure_failed, error),
-                            onRetry = onRetryMeasureCache,
-                            onDismiss = onDismissCacheMeasureError,
-                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
-                        )
-                    }
-
-                    content.cacheClearError?.let { error ->
-                        InlineErrorBanner(
-                            message = appStringResource(AppStrings.settings_cache_clear_failed, error),
-                            onRetry = onClearCache,
-                            onDismiss = onDismissCacheClearError,
-                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
-                        )
-                    }
                 }
             }
 

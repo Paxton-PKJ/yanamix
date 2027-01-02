@@ -114,6 +114,8 @@ data class AppSnackbarMessage(
     val duration: SnackbarDuration = defaultSnackbarDuration(severity, actionLabel),
     val dedupeKey: String? = null,
     val onAction: (() -> Unit)? = null,
+    val secondaryActionLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
 )
 
 /**
@@ -127,8 +129,21 @@ internal data class AppSnackbarVisuals(
     override val actionLabel: String?,
     override val duration: SnackbarDuration,
     val severity: AppSnackbarSeverity,
+    val secondaryActionLabel: String? = null,
 ) : SnackbarVisuals {
     override val withDismissAction: Boolean = true
+
+    @Volatile
+    private var secondaryActionTriggered: Boolean = false
+
+    internal val isSecondaryActionTriggered: Boolean
+        get() = secondaryActionTriggered
+
+    internal fun triggerSecondaryAction(): Boolean {
+        if (secondaryActionTriggered) return false
+        secondaryActionTriggered = true
+        return true
+    }
 }
 
 internal fun appSnackbarSeverityIconTag(severity: AppSnackbarSeverity): String =
@@ -370,17 +385,19 @@ internal fun AppSnackbarHost(
             if (!stillActive) {
                 continue
             }
+            val visuals = AppSnackbarVisuals(
+                message = message.text,
+                actionLabel = message.actionLabel,
+                duration = message.duration,
+                severity = message.severity,
+                secondaryActionLabel = message.secondaryActionLabel,
+            )
             try {
-                val result = hostState.showSnackbar(
-                    AppSnackbarVisuals(
-                        message = message.text,
-                        actionLabel = message.actionLabel,
-                        duration = message.duration,
-                        severity = message.severity,
-                    ),
-                )
+                val result = hostState.showSnackbar(visuals)
                 if (result == SnackbarResult.ActionPerformed) {
                     message.onAction?.invoke()
+                } else if (visuals.isSecondaryActionTriggered) {
+                    message.onSecondaryAction?.invoke()
                 }
             } finally {
                 manager.onFinished(message)
@@ -411,7 +428,8 @@ internal fun AppSnackbarHost(
                 }
             },
     ) { data ->
-        val severity = (data.visuals as? AppSnackbarVisuals)?.severity ?: AppSnackbarSeverity.Info
+        val visuals = data.visuals as? AppSnackbarVisuals
+        val severity = visuals?.severity ?: AppSnackbarSeverity.Info
         val liveRegionRole = if (severity == AppSnackbarSeverity.Error) {
             StatusLiveRegionRole.Alert
         } else {
@@ -466,6 +484,30 @@ internal fun AppSnackbarHost(
                             ),
                         ) {
                             Text(label)
+                        }
+                    }
+                    visuals?.secondaryActionLabel?.let { secondaryLabel ->
+                        val secondaryInteractionSource = remember { MutableInteractionSource() }
+                        val secondaryFocused by secondaryInteractionSource.collectIsFocusedAsState()
+                        TextButton(
+                            onClick = {
+                                if (hostState.currentSnackbarData === data && visuals.triggerSecondaryAction()) {
+                                    data.dismiss()
+                                }
+                            },
+                            interactionSource = secondaryInteractionSource,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = severity.contentColor(),
+                            ),
+                            modifier = Modifier.yanamixFocusRing(
+                                focused = secondaryFocused,
+                                shape = ButtonDefaults.textShape,
+                                inset = true,
+                                ringColor = focusRingColor,
+                                haloColor = focusRingHaloColor,
+                            ),
+                        ) {
+                            Text(secondaryLabel)
                         }
                     }
                     val closeInteractionSource = remember { MutableInteractionSource() }

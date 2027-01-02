@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,8 +77,9 @@ import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -140,16 +142,23 @@ internal fun CrossServerSection(
         }
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
-            AppBanner(
-                message = appStringResource(
-                    AppStrings.details_cross_server_error,
-                    presentDomainError(state.error, LocalAppDisplayLanguage.current),
-                ),
-                severity = AppBannerSeverity.Error,
-                actionLabel = strings.retry,
-                onAction = onFindSameMedia,
-                modifier = titleModifier.fillMaxWidth(),
-            )
+            val snackbarManager = LocalAppSnackbarManager.current
+            val localizedError = presentDomainError(state.error, LocalAppDisplayLanguage.current)
+            val errorMessage = appStringResource(AppStrings.details_cross_server_error, localizedError)
+            LaunchedEffect(snackbarManager, errorMessage) {
+                snackbarManager?.show(
+                    AppSnackbarMessage(
+                        text = errorMessage,
+                        severity = AppSnackbarSeverity.Error,
+                        actionLabel = strings.retry,
+                        dedupeKey = "details-cross-server-error:$localizedError",
+                        onAction = onFindSameMedia,
+                    ),
+                )
+            }
+            Column(modifier = titleModifier) {
+                CrossServerLookupButton(label = strings.retry, onClick = onFindSameMedia)
+            }
         }
         is CrossServerMatchState.Ready -> {
             if (state.singleServerFallback) {
