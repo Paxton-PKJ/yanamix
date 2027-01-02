@@ -27,9 +27,10 @@ object LogRedactor {
 
     // URL query strings across HTTP(S) and media/network schemes (rtsp://, rtsps://, rtmp://,
     // rtmps://, rtp://, srt://, smb://, mms://, etc.): redact all query parameter values while
-    // preserving names. Tolerates existing `[REDACTED]` placeholders so repeated redaction is idempotent.
+    // preserving names. Matches the full query segment up to whitespace, fragment '#', quotes,
+    // or angle brackets so valid query characters such as ')' do not truncate redaction.
     private val URL_ALL_QUERY_REGEX = Regex(
-        """([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#"'<>]+)\?((?:\[REDACTED\]|[^\s#"'<>)\]])+)""",
+        """([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#"'<>]+)\?([^\s#"'<>]+)""",
     )
 
     // URL userinfo: scheme://user:pass@host -> scheme://[REDACTED]@host
@@ -39,7 +40,7 @@ object LogRedactor {
 
     // Sensitive or signed URL query parameters (preserves benign params such as ItemId, maxWidth, quality, tag).
     private val SENSITIVE_QUERY_PARAM_REGEX = Regex(
-        """(?i)([?&](?:api[_-]?key|x[-_]emby[-_]token|x[-_]emby[-_]authorization|x[-_]mediabrowser[-_]token|x[-_]mediabrowser[-_]authorization|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|token|auth|ticket|x[-_]amz[-_]signature|x[-_]amz[-_]credential|x[-_]amz[-_]security[-_]token|x[-_]goog[-_]signature|x[-_]goog[-_]credential|signature|sig|sign|policy|key[-_]pair[-_]id|secret|password|passwd|pwd|pw|client[_-]?secret|app[_-]?secret|server[_-]?secret|private[_-]?key|x[-_]signature|x[-_]appid|x[-_]api[-_]key|session[_-]?token|session[_-]?id|credentials?|cookie|authorization)=)(?:\[REDACTED\]|[^&\s"'<>#)\]}]+)""",
+        """(?i)([?&](?:api[_-]?key|x[-_]emby[-_]token|x[-_]emby[-_]authorization|x[-_]mediabrowser[-_]token|x[-_]mediabrowser[-_]authorization|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|token|auth|ticket|x[-_]amz[-_]signature|x[-_]amz[-_]credential|x[-_]amz[-_]security[-_]token|x[-_]goog[-_]signature|x[-_]goog[-_]credential|signature|sig|sign|policy|key[-_]pair[-_]id|secret|password|passwd|pwd|pw|client[_-]?secret|app[_-]?secret|server[_-]?secret|private[_-]?key|x[-_]signature|x[-_]appid|x[-_]api[-_]key|session[_-]?token|session[_-]?id|credentials?|cookie|authorization)=)([^&\s"'<>#]+)""",
     )
 
     // Multi-token HTTP headers (may contain spaces, commas, semicolons, or quoted parameters).

@@ -328,4 +328,35 @@ class LogRedactorTest {
         assertEquals(strictRedacted, LogRedactor.redact(strictRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES))
         assertEquals(strictRedacted, LogRedactor.redact(liveRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES))
     }
+
+    @Test
+    fun redactsFullUrlQueryValuesContainingRightParenthesisAcrossBothPoliciesIdempotently() {
+        val sample = "https://example.invalid/video?password=pass)tail&quality=720"
+
+        val defaultRedacted = LogRedactor.redact(sample)
+        assertEquals(
+            "https://example.invalid/video?password=${LogRedactor.REDACTED}&quality=720",
+            defaultRedacted,
+        )
+        assertFalse("pass)tail" in defaultRedacted)
+        assertFalse("tail" in defaultRedacted)
+        assertEquals(defaultRedacted, LogRedactor.redact(defaultRedacted))
+
+        val allValuesRedacted = LogRedactor.redact(sample, LogRedactor.UrlQueryPolicy.ALL_VALUES)
+        assertEquals(
+            "https://example.invalid/video?password=${LogRedactor.REDACTED}&quality=${LogRedactor.REDACTED}",
+            allValuesRedacted,
+        )
+        assertFalse("pass)tail" in allValuesRedacted)
+        assertFalse("tail" in allValuesRedacted)
+        assertFalse("720" in allValuesRedacted)
+        assertEquals(
+            allValuesRedacted,
+            LogRedactor.redact(allValuesRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES),
+        )
+        assertEquals(
+            allValuesRedacted,
+            LogRedactor.redact(defaultRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES),
+        )
+    }
 }
