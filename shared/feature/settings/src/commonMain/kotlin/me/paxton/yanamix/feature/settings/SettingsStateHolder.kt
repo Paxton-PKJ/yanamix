@@ -14,6 +14,8 @@ import me.paxton.yanamix.data.cache.CacheSizeMeasurement
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class SettingsStateHolder(
@@ -128,6 +130,16 @@ class SettingsStateHolder(
         _state.value = current.copy(aggregationEnabled = enabled)
         scope.launchSettingsWrite(writeErrors, LogTag, "setAggregationEnabled") {
             settingsRepository.setAggregationEnabled(enabled)
+            writeErrors.reportInfo(
+                tag = LogTag,
+                operation = "settings_updated",
+                message = "Updated setting aggregation_enabled=$enabled",
+                domain = LogDomain.Library,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "aggregation_enabled",
+                    LogContext.EXTRA_SETTING_VALUE to enabled.toString(),
+                ),
+            )
         }
     }
 
@@ -137,6 +149,17 @@ class SettingsStateHolder(
         _state.value = current.copy(preferredAudioLanguage = languageCode)
         scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredAudioLanguage") {
             settingsStore.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, languageCode)
+            val summary = languageCode ?: "default"
+            writeErrors.reportInfo(
+                tag = LogTag,
+                operation = "settings_updated",
+                message = "Updated setting preferred_audio_language=$summary",
+                domain = LogDomain.Playback,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "preferred_audio_language",
+                    LogContext.EXTRA_SETTING_VALUE to summary,
+                ),
+            )
         }
     }
 
@@ -146,6 +169,17 @@ class SettingsStateHolder(
         _state.value = current.copy(preferredSubtitleLanguage = languageCode)
         scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredSubtitleLanguage") {
             settingsStore.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, languageCode)
+            val summary = languageCode ?: "default"
+            writeErrors.reportInfo(
+                tag = LogTag,
+                operation = "settings_updated",
+                message = "Updated setting preferred_subtitle_language=$summary",
+                domain = LogDomain.Playback,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "preferred_subtitle_language",
+                    LogContext.EXTRA_SETTING_VALUE to summary,
+                ),
+            )
         }
     }
 
@@ -206,6 +240,15 @@ class SettingsStateHolder(
                     cacheMaintenance.clearAll()
                     cacheMaintenance.measure()
                 }
+                writeErrors.reportInfo(
+                    tag = LogTag,
+                    operation = "cache_cleared",
+                    message = "Cache clear completed (remainingClearableBytes=${newSize.clearable.totalBytes}, remainingTotalBytes=${newSize.totalBytes})",
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to "cache_clear",
+                        LogContext.EXTRA_SETTING_VALUE to "remaining_bytes=${newSize.totalBytes}",
+                    ),
+                )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {

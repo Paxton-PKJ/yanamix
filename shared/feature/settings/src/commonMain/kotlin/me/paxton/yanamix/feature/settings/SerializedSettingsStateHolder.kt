@@ -57,7 +57,11 @@ internal class SerializedSettingsStateHolder<T>(
         }
     }
 
-    fun update(operation: String, transform: (T) -> T) {
+    fun update(
+        operation: String,
+        transform: (T) -> T,
+        onPersisted: ((T) -> Unit)? = null,
+    ) {
         if (!initialized) initialEdits += transform
         _state.value = transform(_state.value)
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -65,7 +69,8 @@ internal class SerializedSettingsStateHolder<T>(
             operations.withLock {
                 if (loadFailed) return@withLock
                 try {
-                    persist(transform)
+                    val persisted = persist(transform)
+                    onPersisted?.invoke(persisted)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Throwable) {

@@ -332,6 +332,7 @@ val dataRealServerModule get() = module {
                 get<CachingMediaRepository>().onSessionChanged(serverId)
             },
             authSessionLifecycle = get<AuthSessionLifecycle>(),
+            logger = getOrNull(),
         )
     } bind ServerRepository::class
     single {

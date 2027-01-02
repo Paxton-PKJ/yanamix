@@ -1064,5 +1064,34 @@ data class LogContext(
          * 它用于估算测量自身开销的量级，**不是**「测量零开销」的证明。
          */
         const val CACHE_WRITE_LOCK_CLOCK_READS = "cache.write_lock.clock_reads"
+
+        // --- Structured info-log extras for settings, server lifecycle, navigation, and diagnostics ---
+
+        /** [extras] key: stable setting identifier updated by the user. */
+        const val EXTRA_SETTING_KEY = "setting.key"
+
+        /** [extras] key: sanitized, non-sensitive setting value or summary. */
+        const val EXTRA_SETTING_VALUE = "setting.value"
+
+        /** [extras] key: stable server identifier for server lifecycle events. */
+        const val EXTRA_SERVER_ID = "server.id"
+
+        /** [extras] key: scheme + host[:port] sanitized server endpoint (never userinfo, path, or query). */
+        const val EXTRA_SERVER_HOST = "server.host"
+
+        /** [extras] key: source route simple name for navigation transitions. */
+        const val EXTRA_NAV_FROM = "nav.from"
+
+        /** [extras] key: destination route simple name for navigation transitions. */
+        const val EXTRA_NAV_TO = "nav.to"
+
+        /** [extras] key: navigation transition kind (Replace, TabSwitch, Push, Pop, None). */
+        const val EXTRA_NAV_TRANSITION = "nav.transition"
+
+        /** [extras] key: active top-level navigation tab name. */
+        const val EXTRA_NAV_TAB = "nav.tab"
+
+        /** [extras] key: diagnostic action outcome (e.g. saved, shared, failed). */
+        const val EXTRA_DIAGNOSTIC_OUTCOME = "diagnostic.outcome"
     }
 }
