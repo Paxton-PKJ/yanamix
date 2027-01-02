@@ -48,6 +48,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.i18n.presentAggregatePartitionError
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
@@ -199,7 +200,7 @@ class AggregateHistoryStateHolder(
             },
             onFailure = { error ->
                 _state.value = preserveContent?.copy(isRefreshing = false)
-                    ?: AggregateHistoryUiState.Error(error.message)
+                    ?: AggregateHistoryUiState.Error(error)
             },
             fetchPartition = { server ->
                 aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
@@ -235,7 +236,7 @@ sealed interface AggregateHistoryUiState {
         val isRefreshing: Boolean = false,
     ) : AggregateHistoryUiState
 
-    data class Error(val message: String) : AggregateHistoryUiState
+    data class Error(val error: DomainError) : AggregateHistoryUiState
 }
 
 @Composable
@@ -273,7 +274,10 @@ internal fun AggregateHistoryScreen(
                 message = strings.loading,
                 visibilityDelay = PageEntryLoadingIndicatorDelay,
             )
-            is AggregateHistoryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+            is AggregateHistoryUiState.Error -> ErrorState(
+                message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+                onRetry = onRetry,
+            )
             AggregateHistoryUiState.Empty -> EmptyNotice(message = strings.noParticipatingServers)
             is AggregateHistoryUiState.Content -> YanamixRefreshablePage(
                 isRefreshing = state.isRefreshing,

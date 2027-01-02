@@ -869,6 +869,15 @@ class FakeTrackSelectionRepository : TrackSelectionRepository {
         return DomainResult.Success(Unit)
     }
 
+    override suspend fun update(
+        ref: MediaRef,
+        transform: (UserTrackSelection?) -> UserTrackSelection,
+    ): DomainResult<Unit> {
+        storage[ref] = transform(storage[ref])
+        writes.tryEmit(ref)
+        return DomainResult.Success(Unit)
+    }
+
     override fun observe(ref: MediaRef): Flow<UserTrackSelection?> =
         merge(
             flow { emit(storage[ref]) },

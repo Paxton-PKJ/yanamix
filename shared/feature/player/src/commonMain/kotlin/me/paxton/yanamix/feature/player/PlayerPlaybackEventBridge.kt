@@ -25,6 +25,7 @@ class PlayerPlaybackEventBridge(
     private var currentPosition: Duration = initialPosition
     private var started: Boolean = false
     private var playingObserved: Boolean = false
+    private var progressReported: Boolean = false
     private var terminalReported: Boolean = false
     private var terminalInFlightCount: Int = 0
     private val terminalInFlight: Boolean
@@ -45,6 +46,13 @@ class PlayerPlaybackEventBridge(
     internal data class BridgeEventOutcome(
         val result: DomainResult<Unit>,
         val completionReported: Boolean = false,
+        val ignoredAfterTerminal: Boolean = false,
+    )
+
+    private data class TerminalSnapshot(
+        val finalPosition: Duration,
+        val hasPlaybackActivity: Boolean,
+        val needsProgressRecordBeforeStop: Boolean,
     )
 
     suspend fun onEvent(event: PlayerEvent): DomainResult<Unit> = onEventWithOutcome(event).result
@@ -60,13 +68,65 @@ class PlayerPlaybackEventBridge(
         }
     }
 
+    internal suspend fun markPlayingObserved(): Duration = terminalStateMutex.withLock {
+        playingObserved = true
+        currentPosition
+    }
+
+    internal suspend fun reportStartedWithOutcome(position: Duration? = null): BridgeEventOutcome =
+        withPageScope(PlayerPageScope) {
+            val startPosition = terminalStateMutex.withLock {
+                if (started) {
+                    return@withPageScope BridgeEventOutcome(result = DomainResult.Success(Unit))
+                }
+                if (terminalReported || terminalInFlight) {
+                    return@withPageScope BridgeEventOutcome(
+                        result = DomainResult.Success(Unit),
+                        ignoredAfterTerminal = true,
+                    )
+                }
+                position ?: currentPosition
+            }
+            when (val result = playbackUseCase.reportStarted(session, startPosition)) {
+                is DomainResult.Success -> {
+                    val ignored = terminalStateMutex.withLock {
+                        if (terminalReported || terminalInFlight) {
+                            true
+                        } else {
+                            started = true
+                            false
+                        }
+                    }
+                    BridgeEventOutcome(
+                        result = DomainResult.Success(Unit),
+                        ignoredAfterTerminal = ignored,
+                    )
+                }
+                is DomainResult.Failure -> {
+                    val ignored = terminalStateMutex.withLock {
+                        terminalReported || terminalInFlight
+                    }
+                    BridgeEventOutcome(
+                        result = if (ignored) DomainResult.Success(Unit) else result,
+                        ignoredAfterTerminal = ignored,
+                    )
+                }
+            }
+        }
+
     private suspend fun dispatchEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
         is PlayerEvent.PositionChanged -> {
-            currentPosition = event.position.position
-            if ((started || playingObserved) && !terminalReported && !terminalInFlight) {
-                playbackUseCase.reportProgress(
-                    session = session,
-                    position = currentPosition,
+            val positionToReport = terminalStateMutex.withLock {
+                currentPosition = event.position.position
+                if ((started || playingObserved) && !terminalReported && !terminalInFlight) {
+                    currentPosition
+                } else {
+                    null
+                }
+            }
+            if (positionToReport != null) {
+                reportProgressAndMark(
+                    position = positionToReport,
                     reason = PlaybackProgressReason.Periodic,
                     isPaused = false,
                 )
@@ -80,8 +140,8 @@ class PlayerPlaybackEventBridge(
             PlayerState.Playing -> {
                 // Remember that playback reached Playing even when the start request failed. Progress
                 // after that point is still a real user intent and must enter the local-first queue.
-                playingObserved = true
-                reportStartedOnce()
+                val startPosition = markPlayingObserved()
+                reportStartedOnce(startPosition)
             }
             PlayerState.Paused -> reportProgressCheckpoint(isPaused = true)
             PlayerState.Stopped -> reportStoppedOnce()
@@ -102,23 +162,47 @@ class PlayerPlaybackEventBridge(
     suspend fun close(
         finalPosition: Duration? = null,
         playbackStarted: Boolean = false,
+        progressObserved: Boolean = false,
     ): DomainResult<Unit> = withPageScope(PlayerPageScope) {
-        closeInner(finalPosition = finalPosition, playbackStarted = playbackStarted)
+        closeInner(
+            finalPosition = finalPosition,
+            playbackStarted = playbackStarted,
+            progressObserved = progressObserved,
+        )
     }
 
     private suspend fun closeInner(
         finalPosition: Duration?,
         playbackStarted: Boolean,
+        progressObserved: Boolean,
     ): DomainResult<Unit> = reportTerminalNonBlocking(
         overrideFinalPosition = finalPosition,
         overridePlaybackStarted = playbackStarted,
-    ) { resolvedPosition, hasPlaybackActivity ->
+        overrideProgressObserved = progressObserved,
+    ) { snapshot ->
         // 退出与换集时若本会话已进入播放且尚未终态上报，显式通过 reportStopped 持久化最终播放位置；
         // 未起播的预备会话仍走 playbackUseCase.close(session) 清理，不伪造停止上报。
         // 若关闭返回 Failure 或抛出异常（含 CancellationException），terminalReported 保持未置位，
         // 确保后续重试关闭不会假报已完成。
-        if (hasPlaybackActivity) {
-            playbackUseCase.reportStopped(session, resolvedPosition)
+        if (snapshot.hasPlaybackActivity) {
+            if (snapshot.needsProgressRecordBeforeStop) {
+                when (
+                    val progressResult = playbackUseCase.reportProgress(
+                        session = session,
+                        position = snapshot.finalPosition,
+                        reason = PlaybackProgressReason.Checkpoint,
+                        isPaused = false,
+                    )
+                ) {
+                    is DomainResult.Success -> {
+                        terminalStateMutex.withLock {
+                            progressReported = true
+                        }
+                    }
+                    is DomainResult.Failure -> return@reportTerminalNonBlocking progressResult
+                }
+            }
+            playbackUseCase.reportStopped(session, snapshot.finalPosition)
         } else {
             playbackUseCase.close(session)
         }
@@ -131,14 +215,13 @@ class PlayerPlaybackEventBridge(
         if (event.origin != TrackChangeOrigin.User) {
             return DomainResult.Success(Unit)
         }
-        return trackSelectionRepository.set(
-            ref = ref,
-            selection = UserTrackSelection(
+        return trackSelectionRepository.update(ref) { existing ->
+            (existing ?: UserTrackSelection()).copy(
                 videoTrackId = event.selected.videoTrackId,
                 audioTrackId = event.selected.audioTrackId,
                 subtitleTrackId = event.selected.subtitleTrackId,
-            ),
-        )
+            )
+        }
     }
 
     /**
@@ -150,26 +233,23 @@ class PlayerPlaybackEventBridge(
             trackSelectionRepository.get(ref)
         }
 
-    private suspend fun reportStartedOnce(): DomainResult<Unit> {
-        if (started || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
-        return when (val result = playbackUseCase.reportStarted(session, currentPosition)) {
-            is DomainResult.Success -> {
-                started = true
-                result
-            }
-            is DomainResult.Failure -> result
-        }
-    }
+    private suspend fun reportStartedOnce(position: Duration? = null): DomainResult<Unit> =
+        reportStartedWithOutcome(position).result
 
-    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalNonBlocking { finalPosition, _ ->
-        playbackUseCase.reportStopped(session, finalPosition)
+    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalNonBlocking { snapshot ->
+        playbackUseCase.reportStopped(session, snapshot.finalPosition)
     }
 
     private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
-        if ((!started && !playingObserved) || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
-        return playbackUseCase.reportProgress(
-            session = session,
-            position = currentPosition,
+        val positionToReport = terminalStateMutex.withLock {
+            if ((!started && !playingObserved) || terminalReported || terminalInFlight) {
+                null
+            } else {
+                currentPosition
+            }
+        } ?: return DomainResult.Success(Unit)
+        return reportProgressAndMark(
+            position = positionToReport,
             reason = PlaybackProgressReason.Checkpoint,
             isPaused = isPaused,
         )
@@ -179,8 +259,38 @@ class PlayerPlaybackEventBridge(
         position: Duration,
         isPaused: Boolean,
     ): DomainResult<Unit> {
-        currentPosition = position
-        return reportProgressCheckpoint(isPaused)
+        val positionToReport = terminalStateMutex.withLock {
+            currentPosition = position
+            if ((!started && !playingObserved) || terminalReported || terminalInFlight) {
+                null
+            } else {
+                currentPosition
+            }
+        } ?: return DomainResult.Success(Unit)
+        return reportProgressAndMark(
+            position = positionToReport,
+            reason = PlaybackProgressReason.Checkpoint,
+            isPaused = isPaused,
+        )
+    }
+
+    private suspend fun reportProgressAndMark(
+        position: Duration,
+        reason: PlaybackProgressReason,
+        isPaused: Boolean,
+    ): DomainResult<Unit> {
+        val result = playbackUseCase.reportProgress(
+            session = session,
+            position = position,
+            reason = reason,
+            isPaused = isPaused,
+        )
+        if (result is DomainResult.Success) {
+            terminalStateMutex.withLock {
+                progressReported = true
+            }
+        }
+        return result
     }
 
     private suspend fun reportCompletedOnceWithOutcome(): BridgeEventOutcome {
@@ -218,7 +328,8 @@ class PlayerPlaybackEventBridge(
     private suspend fun reportTerminalNonBlocking(
         overrideFinalPosition: Duration? = null,
         overridePlaybackStarted: Boolean = false,
-        report: suspend (finalPosition: Duration, hasPlaybackActivity: Boolean) -> DomainResult<Unit>,
+        overrideProgressObserved: Boolean = false,
+        report: suspend (TerminalSnapshot) -> DomainResult<Unit>,
     ): DomainResult<Unit> = localTerminalMutex.withLock {
         val snapshot = terminalStateMutex.withLock {
             if (overrideFinalPosition != null) {
@@ -229,11 +340,18 @@ class PlayerPlaybackEventBridge(
             }
             if (terminalReported) return@withLock null
             terminalInFlightCount++
-            currentPosition to (started || playingObserved)
+            val hasPlaybackActivity = started || playingObserved
+            val needsProgressRecordBeforeStop =
+                hasPlaybackActivity && overrideProgressObserved && !started && !progressReported
+            TerminalSnapshot(
+                finalPosition = currentPosition,
+                hasPlaybackActivity = hasPlaybackActivity,
+                needsProgressRecordBeforeStop = needsProgressRecordBeforeStop,
+            )
         } ?: return@withLock DomainResult.Success(Unit)
         var succeeded = false
         try {
-            val result = report(snapshot.first, snapshot.second)
+            val result = report(snapshot)
             succeeded = result is DomainResult.Success
             result
         } finally {

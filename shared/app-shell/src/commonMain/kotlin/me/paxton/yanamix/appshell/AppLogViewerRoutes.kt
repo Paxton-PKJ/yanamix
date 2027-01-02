@@ -31,6 +31,7 @@ import me.paxton.yanamix.feature.logviewer.MpvLogViewerUiState
 import me.paxton.yanamix.feature.logviewer.formatVisibleAppLogsForClipboard
 import me.paxton.yanamix.feature.logviewer.formatVisibleMpvLogsForClipboard
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
@@ -65,6 +66,7 @@ internal fun LogViewerEntryContent(
     currentRouteState: State<AppRoute>,
     detachedWindowRenderer: DetachedWindowRenderer?,
     logLevelController: LogLevelController? = null,
+    appLogger: AppLogger? = null,
 ) {
     val currentRoute by currentRouteState
     var logViewerDetached by logViewerDetachedState
@@ -76,11 +78,12 @@ internal fun LogViewerEntryContent(
                 app = LogViewerStateHolder(
                     logStorage = storage,
                     scope = scope,
+                    logger = appLogger,
                 ),
                 // mpvLogStore 为 null（Android / TV，或宿主未接入采集）时为 null，页面
                 // 退化为纯应用日志视图、不显示源切换器——即"不支持 mpv 的端不受影响"。
                 mpv = mpvLogStore?.let { store ->
-                    MpvLogViewerStateHolder(store = store, scope = scope)
+                    MpvLogViewerStateHolder(store = store, scope = scope, logger = appLogger)
                 },
             )
         } ?: throw IllegalStateException("LogStorage not available")

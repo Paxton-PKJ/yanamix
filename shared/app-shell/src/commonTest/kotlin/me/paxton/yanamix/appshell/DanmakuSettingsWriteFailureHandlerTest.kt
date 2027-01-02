@@ -1,5 +1,7 @@
 package me.paxton.yanamix.appshell
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.feature.player.DanmakuBindingSaveOperation
@@ -33,9 +35,13 @@ class DanmakuSettingsWriteFailureHandlerTest {
     }
 
     private class RecordingLogSink : LogSink {
-        val entries = mutableListOf<LogEntry>()
+        private val mutex = Mutex()
+        private val _entries = mutableListOf<LogEntry>()
+        suspend fun snapshot(): List<LogEntry> = mutex.withLock { _entries.toList() }
         override suspend fun append(entry: LogEntry) {
-            entries += entry
+            mutex.withLock {
+                _entries += entry
+            }
         }
     }
 
@@ -116,8 +122,9 @@ class DanmakuSettingsWriteFailureHandlerTest {
             }
         }
 
-        assertEquals(2, recordingSink.entries.size)
-        recordingSink.entries.forEach { entry ->
+        val persistedEntries = recordingSink.snapshot()
+        assertEquals(2, persistedEntries.size)
+        persistedEntries.forEach { entry ->
             assertEquals(LogLevel.Error, entry.level)
             assertEquals("PlayerDanmakuEffect", entry.tag)
             assertTrue(entry.message.contains("设置写入失败: $DanmakuBindingSaveOperation"), entry.message)

@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.player
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -58,17 +59,27 @@ internal class PlayerPlaybackEventQueue(
         val ownership: PlayerSessionErrorGuard.BridgeEventOwnership?,
     )
 
+    private data class PendingStartRequest(
+        val event: PlayerEvent.StateChanged,
+        val ownership: PlayerSessionErrorGuard.BridgeEventOwnership?,
+        val position: Duration,
+    )
+
     init {
         require(compactionWatermark > 0) { "compactionWatermark must be positive: $compactionWatermark" }
     }
 
+    private val queueScope: CoroutineScope = scope
     private val lock = Any()
     private val pending = ArrayDeque<QueuedEvent>()
+    private var pendingStartRequest: PendingStartRequest? = null
+    private var activeStartJob: Job? = null
     private var awaitingSessionStartState: Boolean = awaitingSessionStart
     private var boundSessionEpoch: Long? = expectedSessionEpoch
     private val supersededSessionEpochState: Long? = supersededSessionEpoch
     private var closed: Boolean = false
     private var playingObserved: Boolean = false
+    private var progressObserved: Boolean = false
     private var latestPosition: Duration? = null
     private var pendingUserTrackSelection: PlayerEvent.TracksChanged? = null
     private var lastCompletedUserTrackSelection: PlayerEvent.TracksChanged? = null
@@ -101,6 +112,25 @@ internal class PlayerPlaybackEventQueue(
                     if (!shouldDispatchEvent(event, ownership)) {
                         continue
                     }
+                    if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
+                        val startPosition = bridge.markPlayingObserved()
+                        val shouldLaunchStart = withPlayerEventQueueLock(lock) {
+                            if (closed) {
+                                false
+                            } else {
+                                pendingStartRequest = PendingStartRequest(
+                                    event = event,
+                                    ownership = ownership,
+                                    position = startPosition,
+                                )
+                                activeStartJob?.isActive != true
+                            }
+                        }
+                        if (shouldLaunchStart) {
+                            launchStartLane()
+                        }
+                        continue
+                    }
                     val isUserTrackEvent =
                         event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User
                     if (isUserTrackEvent && isSupersededUserTrackSelection(event)) {
@@ -123,14 +153,7 @@ internal class PlayerPlaybackEventQueue(
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Throwable) {
-                    currentCoroutineContext().ensureActive()
-                    try {
-                        onWorkerFailure?.invoke(event, error)
-                    } catch (callbackCancellation: CancellationException) {
-                        throw callbackCancellation
-                    } catch (_: Throwable) {
-                        // Guard against a throwing diagnostic callback so it cannot kill the worker loop or scope.
-                    }
+                    handleWorkerFailure(event, error)
                 }
             } else {
                 val signal = wakeup.receiveCatching()
@@ -169,7 +192,12 @@ internal class PlayerPlaybackEventQueue(
             if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
                 playingObserved = true
             }
-            event.observedPosition()?.let { latestPosition = it }
+            event.observedPosition()?.let {
+                latestPosition = it
+                if (playingObserved) {
+                    progressObserved = true
+                }
+            }
             if (event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User) {
                 pendingUserTrackSelection = event
             }
@@ -206,18 +234,23 @@ internal class PlayerPlaybackEventQueue(
      * 会保留至 [close] 执行，保证退出/换集时不丢失最终有效位置与已接收的用户选轨。
      */
     fun cancelPending() {
-        withPlayerEventQueueLock(lock) {
+        val startJobToCancel = withPlayerEventQueueLock(lock) {
             closed = true
             pending.clear()
+            pendingStartRequest = null
             pendingUserTrackCount = 0
             pendingRedundantPlayingCount = 0
             hasPlayingInCurrentPendingSegment = false
             pendingSupersededPositionCount = 0
             nextCompactionThreshold = compactionWatermark
             overloaded = false
+            val job = activeStartJob
+            activeStartJob = null
+            job
         }
         wakeup.close()
         workerJob.cancel()
+        startJobToCancel?.cancel()
     }
 
     /**
@@ -296,13 +329,14 @@ internal class PlayerPlaybackEventQueue(
         val closeResult: DomainResult<Unit> = if (bridgeCloseCompleted) {
             DomainResult.Success(Unit)
         } else {
-            val (finalPosition, startedObserved) = withPlayerEventQueueLock(lock) {
-                latestPosition to playingObserved
+            val (finalPosition, startedObserved, hasProgressObserved) = withPlayerEventQueueLock(lock) {
+                Triple(latestPosition, playingObserved, progressObserved)
             }
             try {
                 val result = bridge.close(
                     finalPosition = finalPosition,
                     playbackStarted = startedObserved,
+                    progressObserved = hasProgressObserved,
                 )
                 if (result is DomainResult.Success) {
                     bridgeCloseCompleted = true
@@ -375,6 +409,9 @@ internal class PlayerPlaybackEventQueue(
             }
             if (snapshot.latestPosition != null) {
                 latestPosition = snapshot.latestPosition
+                if (playingObserved) {
+                    progressObserved = true
+                }
             }
             val snapshotTrack = snapshot.latestUserTrackSelection
             if (snapshotTrack != null) {
@@ -396,6 +433,75 @@ internal class PlayerPlaybackEventQueue(
             }
             true
         }
+
+    private fun launchStartLane() {
+        val job = queueScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val thisJob = coroutineContext[Job]
+            try {
+                while (true) {
+                    val request = pollPendingStartRequest() ?: break
+                    ensureActive()
+                    try {
+                        if (!shouldDispatchEvent(request.event, request.ownership)) {
+                            continue
+                        }
+                        val outcome = bridge.reportStartedWithOutcome(request.position)
+                        ensureActive()
+                        val isClosed = withPlayerEventQueueLock(lock) { closed }
+                        if (!isClosed && !outcome.ignoredAfterTerminal) {
+                            onEventOutcome?.invoke(bridge, request.event, outcome, request.ownership)
+                            onEventResult(bridge, request.event, outcome.result)
+                        }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        handleWorkerFailure(request.event, error)
+                    }
+                }
+            } finally {
+                val shouldRelaunch = withPlayerEventQueueLock(lock) {
+                    if (activeStartJob === thisJob) {
+                        activeStartJob = null
+                    }
+                    !closed && pendingStartRequest != null && activeStartJob?.isActive != true
+                }
+                if (shouldRelaunch) {
+                    launchStartLane()
+                }
+            }
+        }
+        val cancelImmediately = withPlayerEventQueueLock(lock) {
+            if (closed) {
+                true
+            } else {
+                if (job.isActive) {
+                    activeStartJob = job
+                }
+                false
+            }
+        }
+        if (cancelImmediately) {
+            job.cancel()
+        }
+    }
+
+    private suspend fun handleWorkerFailure(event: PlayerEvent, error: Throwable) {
+        currentCoroutineContext().ensureActive()
+        try {
+            onWorkerFailure?.invoke(event, error)
+        } catch (callbackCancellation: CancellationException) {
+            throw callbackCancellation
+        } catch (_: Throwable) {
+            // Guard against a throwing diagnostic callback so it cannot kill the worker loop or scope.
+        }
+    }
+
+    private fun pollPendingStartRequest(): PendingStartRequest? = withPlayerEventQueueLock(lock) {
+        if (closed) return null
+        val next = pendingStartRequest
+        pendingStartRequest = null
+        next
+    }
 
     private fun pollNext(): QueuedEvent? = withPlayerEventQueueLock(lock) {
         if (closed) return null

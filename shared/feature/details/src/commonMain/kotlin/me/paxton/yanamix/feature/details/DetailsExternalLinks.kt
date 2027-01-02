@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +50,9 @@ import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableNonTextOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -89,24 +90,27 @@ internal fun ExternalLinksSection(
     }
 
     val uriHandler = LocalUriHandler.current
+    val snackbarManager = LocalAppSnackbarManager.current
     var linkError by remember { mutableStateOf<UiText?>(null) }
+    val linkErrorMessage = linkError?.asString()
+    LaunchedEffect(snackbarManager, linkErrorMessage) {
+        if (linkErrorMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = linkErrorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "details-external-link-error",
+                ),
+            )
+            linkError = null
+        }
+    }
 
     Column(modifier = modifier) {
         ExternalLinkButtons(
             links = links,
             onClick = { url -> linkError = openExternalUri(uriHandler, url) },
         )
-        // 打开失败显式展示错误信息，不伪装成功（与 person-details 外部链接一致）。
-        linkError?.let { message ->
-            Spacer(Modifier.height(spacingS))
-            AppBanner(
-                message = message.asString(),
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                onDismiss = { linkError = null },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 

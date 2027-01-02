@@ -226,4 +226,137 @@ class LogRedactorTest {
         assertEquals("null", LogRedactor.maskIdentifier(null))
         assertEquals(LogRedactor.REDACTED, LogRedactor.maskIdentifier("   "))
     }
+
+    @Test
+    fun redactsMediaBrowserHeadersInlineTokenKeyAliasesAndContextOperation() {
+        val raw = buildString {
+            appendLine("X-MediaBrowser-Token: mb-header-secret-1")
+            appendLine("X-MediaBrowser-Authorization: MediaBrowser Client=\"Yanamix\", Token=\"mb-auth-secret-2\"")
+            appendLine("""MediaBrowser Client="Yanamix", Token="mb-inline-secret-3", DeviceId="dev1"""")
+            appendLine("GET https://emby.test/Items?x-mediabrowser-token=mb-query-4&x-mediabrowser-authorization=mb-qauth-5&ItemId=77")
+            appendLine("""{"id_token":"id-tok-6","server_secret":"srv-sec-7","private_key":"priv-key-8","session_id":"sess-9","ticket":"tkt-10","credential":"cred-11","credentials":"creds-12","ItemId":"77"}""")
+        }
+
+        val redacted = LogRedactor.redact(raw)
+
+        for (secret in listOf(
+            "mb-header-secret-1",
+            "mb-auth-secret-2",
+            "mb-inline-secret-3",
+            "mb-query-4",
+            "mb-qauth-5",
+            "id-tok-6",
+            "srv-sec-7",
+            "priv-key-8",
+            "sess-9",
+            "tkt-10",
+            "cred-11",
+            "creds-12",
+        )) {
+            assertFalse(secret in redacted, "Secret leaked ($secret): $redacted")
+        }
+        assertTrue("X-MediaBrowser-Token: ${LogRedactor.REDACTED}" in redacted)
+        assertTrue("X-MediaBrowser-Authorization: ${LogRedactor.REDACTED}" in redacted)
+        assertTrue("""Token="${LogRedactor.REDACTED}"""" in redacted)
+        assertTrue("ItemId=77" in redacted)
+        assertTrue(""""ItemId":"77"""" in redacted)
+
+        // Double redaction must be strictly idempotent.
+        assertEquals(redacted, LogRedactor.redact(redacted))
+
+        val context = LogContext(
+            domain = LogDomain.Server,
+            operation = "Play /Users/alice/Movies/ep1.mkv?x-mediabrowser-token=op-tok-13",
+            extras = mapOf(
+                "x-mediabrowser-token" to "ext-mb-tok",
+                "x-mediabrowser-authorization" to "ext-mb-auth",
+                "id_token" to "ext-id-tok",
+                "server_secret" to "ext-srv-sec",
+                "private_key" to "ext-priv-key",
+                "session_id" to "ext-sess-id",
+                "ticket" to "ext-ticket",
+                "credential" to "ext-cred",
+                "credentials" to "ext-creds",
+                LogContext.EXTRA_PLAYBACK_SESSION_ID to "playback-sess-ok",
+            ),
+        )
+        val redactedCtx = LogRedactor.redactContext(context)!!
+        assertFalse("alice" in redactedCtx.operation.orEmpty())
+        assertFalse("op-tok-13" in redactedCtx.operation.orEmpty())
+        assertTrue("/Users/${LogRedactor.REDACTED}/Movies/ep1.mkv" in redactedCtx.operation.orEmpty())
+        for (key in listOf(
+            "x-mediabrowser-token",
+            "x-mediabrowser-authorization",
+            "id_token",
+            "server_secret",
+            "private_key",
+            "session_id",
+            "ticket",
+            "credential",
+            "credentials",
+        )) {
+            assertEquals(LogRedactor.REDACTED, redactedCtx.extras?.get(key), "Expected $key to be redacted")
+        }
+        assertEquals("playback-sess-ok", redactedCtx.extras?.get(LogContext.EXTRA_PLAYBACK_SESSION_ID))
+    }
+
+    @Test
+    fun supportsStrictAllQueryValuesPolicyAndRemainsIdempotentAcrossPoliciesAndHomePaths() {
+        val sample = "Opening rtsps://u:p@stream.test:322/live?auth=s1&channel=42#frag " +
+            "from C:\\Users\\Alice\\cache C:/Users/Bob/video /home/carol/tmp /Users/dave/Movies " +
+            "(Bearer tok-1) [Basic tok-2] Digest tok-3 GET /Users/AuthenticateByName"
+
+        val liveRedacted = LogRedactor.redact(sample, LogRedactor.UrlQueryPolicy.SENSITIVE_ONLY)
+        assertTrue("channel=42" in liveRedacted, "Live policy should preserve non-sensitive query param: $liveRedacted")
+        assertFalse("s1" in liveRedacted)
+        assertEquals(liveRedacted, LogRedactor.redact(liveRedacted, LogRedactor.UrlQueryPolicy.SENSITIVE_ONLY))
+
+        val strictRedacted = LogRedactor.redact(sample, LogRedactor.UrlQueryPolicy.ALL_VALUES)
+        assertFalse("channel=42" in strictRedacted)
+        assertTrue("channel=${LogRedactor.REDACTED}" in strictRedacted)
+        assertTrue("rtsps://${LogRedactor.REDACTED}@stream.test:322/live?auth=${LogRedactor.REDACTED}&channel=${LogRedactor.REDACTED}#frag" in strictRedacted)
+        assertTrue("C:\\Users\\${LogRedactor.REDACTED}\\cache" in strictRedacted)
+        assertTrue("C:/Users/${LogRedactor.REDACTED}/video" in strictRedacted)
+        assertTrue("/home/${LogRedactor.REDACTED}/tmp" in strictRedacted)
+        assertTrue("/Users/${LogRedactor.REDACTED}/Movies" in strictRedacted)
+        assertTrue("(Bearer ${LogRedactor.REDACTED})" in strictRedacted)
+        assertTrue("[Basic ${LogRedactor.REDACTED}]" in strictRedacted)
+        assertTrue("Digest ${LogRedactor.REDACTED}" in strictRedacted)
+        assertTrue("GET /Users/AuthenticateByName" in strictRedacted)
+
+        // Idempotent when applied twice or after live redaction.
+        assertEquals(strictRedacted, LogRedactor.redact(strictRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES))
+        assertEquals(strictRedacted, LogRedactor.redact(liveRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES))
+    }
+
+    @Test
+    fun redactsFullUrlQueryValuesContainingRightParenthesisAcrossBothPoliciesIdempotently() {
+        val sample = "https://example.invalid/video?password=pass)tail&quality=720"
+
+        val defaultRedacted = LogRedactor.redact(sample)
+        assertEquals(
+            "https://example.invalid/video?password=${LogRedactor.REDACTED}&quality=720",
+            defaultRedacted,
+        )
+        assertFalse("pass)tail" in defaultRedacted)
+        assertFalse("tail" in defaultRedacted)
+        assertEquals(defaultRedacted, LogRedactor.redact(defaultRedacted))
+
+        val allValuesRedacted = LogRedactor.redact(sample, LogRedactor.UrlQueryPolicy.ALL_VALUES)
+        assertEquals(
+            "https://example.invalid/video?password=${LogRedactor.REDACTED}&quality=${LogRedactor.REDACTED}",
+            allValuesRedacted,
+        )
+        assertFalse("pass)tail" in allValuesRedacted)
+        assertFalse("tail" in allValuesRedacted)
+        assertFalse("720" in allValuesRedacted)
+        assertEquals(
+            allValuesRedacted,
+            LogRedactor.redact(allValuesRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES),
+        )
+        assertEquals(
+            allValuesRedacted,
+            LogRedactor.redact(defaultRedacted, LogRedactor.UrlQueryPolicy.ALL_VALUES),
+        )
+    }
 }

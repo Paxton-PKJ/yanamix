@@ -52,6 +52,7 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -153,6 +154,7 @@ internal class AppRouteHostDependencies(
     val snackbarManager: AppSnackbarManager,
     val detachedWindowRenderer: DetachedWindowRenderer?,
     val logLevelController: LogLevelController? = null,
+    val appLogger: AppLogger? = null,
 )
 
 @Composable
@@ -363,6 +365,7 @@ internal fun AppRouteHost(
                 settingsRepository = dependencies.settingsRepository,
                 navigationLayout = chrome.navigationLayout,
                 windowContentTopPadding = chrome.windowContentTopPadding,
+                appLogger = dependencies.appLogger,
             )
         }
         entry<AppRoute.MediaLibrarySettings> {
@@ -373,6 +376,7 @@ internal fun AppRouteHost(
                 settingsRepository = dependencies.settingsRepository,
                 navigationLayout = chrome.navigationLayout,
                 windowContentTopPadding = chrome.windowContentTopPadding,
+                appLogger = dependencies.appLogger,
             )
         }
         entry<AppRoute.Diagnostics> {
@@ -505,6 +509,7 @@ internal fun AppRouteHost(
                 currentRouteState = state.currentRouteState,
                 detachedWindowRenderer = dependencies.detachedWindowRenderer,
                 logLevelController = dependencies.logLevelController,
+                appLogger = dependencies.appLogger,
             )
         }
     }

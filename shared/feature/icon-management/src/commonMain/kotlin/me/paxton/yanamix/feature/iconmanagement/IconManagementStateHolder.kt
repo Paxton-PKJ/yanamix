@@ -95,6 +95,13 @@ class IconManagementStateHolder(
         }
     }
 
+    fun clearMessage() {
+        val latest = contentOrNull() ?: return
+        if (latest.message != null) {
+            _state.value = latest.copy(message = null)
+        }
+    }
+
     fun reorderPacks(orderedIds: List<IconPackId>) {
         if (contentOrNull() == null) return
         scope.launch {

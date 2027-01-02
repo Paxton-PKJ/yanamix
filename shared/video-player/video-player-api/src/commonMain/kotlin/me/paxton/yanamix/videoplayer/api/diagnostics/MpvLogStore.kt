@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.api.diagnostics
 import java.io.File
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
@@ -14,7 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetention
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetentionPolicy
 import me.paxton.yanamix.platform.api.diagnostics.LogRedactor
+import me.paxton.yanamix.platform.api.logging.reportDiagnosticStorageFailureToStderr
 import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
 import me.paxton.yanamix.platform.api.system.formatLogFileTimestamp
 
@@ -47,6 +51,10 @@ class MpvLogStore(
     private val maxEntries: Int = 5000,
     initialLogsDirectory: File? = null,
     private val redactor: (String) -> String = { it },
+    private val maxRetentionFiles: Int = DEFAULT_MAX_RETENTION_FILES,
+    private val maxRetentionBytes: Long = DEFAULT_MAX_RETENTION_BYTES,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onFailure: (String, Throwable) -> Unit = ::reportMpvLogFailureToStderr,
 ) : MpvLogSink {
 
     @Volatile
@@ -84,6 +92,8 @@ class MpvLogStore(
     val changes: Flow<Unit> = _changes.asSharedFlow()
 
     init {
+        require(maxRetentionFiles > 0) { "maxRetentionFiles must be positive, got $maxRetentionFiles" }
+        require(maxRetentionBytes > 0L) { "maxRetentionBytes must be positive, got $maxRetentionBytes" }
         scope.launch {
             val batch = mutableListOf<Signal>()
             // 每醒来一次就把队列**贪心排空**，整批在一次加锁内落缓冲，并只发一条变更信号。
@@ -116,14 +126,12 @@ class MpvLogStore(
                 _changes.tryEmit(Unit)
                 val targetDir = logsDirectory
                 if (flushPreviousSessionSnapshot != null && targetDir != null) {
-                    scope.launch(Dispatchers.IO) {
-                        runCatching {
-                            writeRedactedSnapshotFile(
-                                snapshot = flushPreviousSessionSnapshot,
-                                directory = targetDir,
-                                timestampMillis = nowMillis(),
-                            )
-                        }
+                    scope.launch(ioDispatcher) {
+                        flushSnapshotOrReport(
+                            snapshot = flushPreviousSessionSnapshot,
+                            directory = targetDir,
+                            timestampMillis = nowMillis(),
+                        )
                     }
                 }
             }
@@ -146,13 +154,48 @@ class MpvLogStore(
         val targetDir = directory ?: return null
         val currentSnapshot = snapshot()
         if (currentSnapshot.entries.isEmpty()) return null
-        return withContext(Dispatchers.IO) {
-            writeRedactedSnapshotFile(
+        return withContext(ioDispatcher) {
+            val written = writeRedactedSnapshotFile(
                 snapshot = currentSnapshot,
                 directory = targetDir,
                 timestampMillis = timestampMillis,
             )
+            pruneSnapshotRetention(directory = targetDir, protectedFile = written)
+            written
         }
+    }
+
+    internal fun flushSnapshotOrReport(
+        snapshot: MpvLogSnapshot,
+        directory: File,
+        timestampMillis: Long,
+        writer: (MpvLogSnapshot, File, Long) -> File = { snap, dir, ts ->
+            writeRedactedSnapshotFile(snapshot = snap, directory = dir, timestampMillis = ts)
+        },
+    ): File? {
+        return try {
+            val written = writer(snapshot, directory, timestampMillis)
+            pruneSnapshotRetention(directory = directory, protectedFile = written)
+            written
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            onFailure("Failed to flush mpv log snapshot in ${directory.absolutePath}", error)
+            null
+        }
+    }
+
+    private fun pruneSnapshotRetention(directory: File, protectedFile: File?) {
+        BoundedFileRetention.prune(
+            directory = directory,
+            policy = BoundedFileRetentionPolicy(
+                maxFiles = maxRetentionFiles,
+                maxTotalBytes = maxRetentionBytes,
+            ),
+            matches = ::isManagedMpvLogFile,
+            protectedFile = protectedFile,
+            onFailure = onFailure,
+        )
     }
 
     override fun beginSession(label: String?) {
@@ -256,6 +299,28 @@ class MpvLogStore(
             }
         }
     }
+
+    companion object {
+        /**
+         * Independent retention limits for `mpv-log-*.txt` snapshots, matching the established
+         * `LaunchLogFileStore` scale (10 files / 20 MiB) while keeping MPV logs isolated from
+         * application logs.
+         */
+        const val DEFAULT_MAX_RETENTION_FILES = 10
+        const val DEFAULT_MAX_RETENTION_BYTES = 20L * 1024L * 1024L
+
+        private const val MPV_LOG_FILE_PREFIX = "mpv-log-"
+        private const val MPV_LOG_FILE_SUFFIX = ".txt"
+
+        private fun isManagedMpvLogFile(file: File): Boolean =
+            file.isFile &&
+                file.name.startsWith(MPV_LOG_FILE_PREFIX) &&
+                file.name.endsWith(MPV_LOG_FILE_SUFFIX)
+    }
+}
+
+private fun reportMpvLogFailureToStderr(message: String, error: Throwable) {
+    reportDiagnosticStorageFailureToStderr("MpvLogStore", message, error)
 }
 
 /**

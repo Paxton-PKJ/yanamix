@@ -3,26 +3,24 @@ package me.paxton.yanamix.data.media
 import me.paxton.yanamix.data.cache.CachedImageOwnerKind
 import me.paxton.yanamix.data.cache.observeInBatches
 import me.paxton.yanamix.data.cache.readEffectiveUserStates
-import me.paxton.yanamix.data.cache.readPendingUserStateOverlays
 import me.paxton.yanamix.data.cache.selectInBatches
 import me.paxton.yanamix.data.cache.readMediaSummaries
 import me.paxton.yanamix.data.cache.readMediaSummary
 import me.paxton.yanamix.data.cache.toCachedMediaSummary
+import me.paxton.yanamix.data.cache.withReadTransaction
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.CoroutineContext
@@ -30,10 +28,12 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.cache.CacheRead
+import me.paxton.yanamix.data.cache.CachedMediaDetail
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CachedMediaItem
 import me.paxton.yanamix.data.cache.CachedMediaUserState
 import me.paxton.yanamix.data.cache.cachedQueryResult.SelectReactiveSnapshotByKey as CachedMediaListSnapshotRow
+import me.paxton.yanamix.data.cache.CachedPersonDetail
 import me.paxton.yanamix.data.cache.CachedPersonList
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CachedPersonListPayload
@@ -41,9 +41,9 @@ import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.cachedMediaJson
+import me.paxton.yanamix.data.cache.resolveEffectiveWatchStatus
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
-import me.paxton.yanamix.data.cache.selectPendingUserStateOverlays
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -156,14 +156,15 @@ internal class MediaCacheSnapshots(
         return CacheRead.Hit(libraries, lastLoadedAtEpochMs)
     }
 
-    internal fun readCachedItems(scope: CacheScope, cacheKey: String): CacheRead<List<MediaItem>> {
-        val rows = cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
-            cacheKey = cacheKey,
-            serverId = scope.serverId.value,
-            userId = scope.userId.value,
-        ).executeAsList()
-        return readCachedItems(rows, scope, cacheKey)
-    }
+    internal fun readCachedItems(scope: CacheScope, cacheKey: String): CacheRead<List<MediaItem>> =
+        cache.withReadTransaction {
+            val rows = cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
+                cacheKey = cacheKey,
+                serverId = scope.serverId.value,
+                userId = scope.userId.value,
+            ).executeAsList()
+            readCachedItems(rows, scope, cacheKey)
+        }
 
     internal fun observeCachedItems(scope: CacheScope, cacheKey: String): Flow<CacheRead<List<MediaItem>>> {
         val snapshot = cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
@@ -172,19 +173,17 @@ internal class MediaCacheSnapshots(
             userId = scope.userId.value,
         )
         // 快照查询本身只依赖 CacheMetadata / CachedQueryResult / CachedMediaItem，不再为通知去
-        // LEFT JOIN 图片与用户态表。这里用两个与快照表集互不相交、且 asFlow() 不会实际执行的触发查询
-        // 分别登记 CachedMediaImage 和 (CachedMediaUserState, PendingOperation) 的表依赖；
-        // conflate() 在多表同一事务提交时合并并发调度器上的紧邻信号，避免重复重读快照。
+        // LEFT JOIN 图片与用户态表。这里用三个与业务表对应的触发查询登记全部表依赖，asFlow()
+        // 仅作合并触发信号，再在 storageContext 上以单一只读快照事务原子重读整份列表。
         val images = cache.cachedMediaImageQueries.countAll()
         val effectiveUserStates = cache.cachedMediaUserStateQueries.selectEffectiveUserStates(
             serverId = scope.serverId.value,
             userId = scope.userId.value,
             mediaIds = emptyList(),
         )
-        return combine(snapshot.asFlow(), images.asFlow(), effectiveUserStates.asFlow()) { query, _, _ -> query }
+        return combine(snapshot.asFlow(), images.asFlow(), effectiveUserStates.asFlow()) { _, _, _ -> Unit }
             .conflate()
-            .mapToList(storageContext)
-            .map { rows -> readCachedItems(rows, scope, cacheKey) }
+            .map { withContext(storageContext) { readCachedItems(scope, cacheKey) } }
     }
 
     internal fun observeDerivedItems(
@@ -203,34 +202,36 @@ internal class MediaCacheSnapshots(
         val idsQuery = cache.cachedMediaLibraryMembershipQueries
             .selectAllMediaIds(scope.serverId.value, scope.userId.value)
         // asFlow registers the query's table dependencies without executing it. The effective-state
-        // query observes both confirmed state and PendingOperation; readDerivedItems still owns the
-        // actual reads, so subscribing adds no readiness/freshness point queries to the SQL budget.
+        // query observes both confirmed state and PendingOperation; readDerivedItems owns the
+        // atomic snapshot read inside withReadTransaction on storageContext.
         val memberAndUserChanges = combine(
             idsQuery.asFlow(),
             cache.cachedMediaUserStateQueries
                 .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, emptyList()).asFlow(),
-        ) { members, _ -> members }
+        ) { _, _ -> Unit }
         val changes = if (kind == DerivedListKind.WatchHistory) {
             combine(
                 memberAndUserChanges,
                 cache.cachedMediaDetailQueries.selectByScope(scope.serverId.value, scope.userId.value).asFlow(),
-            ) { members, _ -> members }
+            ) { _, _ -> Unit }
         } else {
             memberAndUserChanges
         }
         return changes
-            .mapToList(storageContext)
-            .map { ids ->
-                readDerivedItems(
-                    scope = scope,
-                    query = query,
-                    cacheKey = cacheKey,
-                    kind = kind,
-                    memberIds = ids.map(::MediaId),
-                )
+            .conflate()
+            .map {
+                withContext(storageContext) {
+                    readDerivedItems(
+                        scope = scope,
+                        query = query,
+                        cacheKey = cacheKey,
+                        kind = kind,
+                    )
+                }
             }
     }
 
+    @OptIn(ExperimentalAtomicApi::class)
     internal fun readDerivedItems(
         scope: CacheScope,
         query: MediaQuery,
@@ -244,22 +245,24 @@ internal class MediaCacheSnapshots(
             // 维度——带 libraryId 的查询与 CreatedAt/UpdatedAt 同形态退回服务器快照。
             return readCachedItems(scope, cacheKey)
         }
-        val memberIds = cache.cachedMediaLibraryMembershipQueries
-            .selectAllMediaIds(scope.serverId.value, scope.userId.value)
-            .executeAsList()
-            .map(::MediaId)
-        return readDerivedItems(scope, query, cacheKey, kind, memberIds)
+        val readGeneration = sqlCacheLifecycle.currentReadGeneration(scope)
+        return cache.withReadTransaction {
+            val memberIds = cache.cachedMediaLibraryMembershipQueries
+                .selectAllMediaIds(scope.serverId.value, scope.userId.value)
+                .executeAsList()
+                .map(::MediaId)
+            readDerivedItemsInTransaction(scope, query, kind, memberIds, readGeneration)
+        }
     }
 
     @OptIn(ExperimentalAtomicApi::class)
-    private fun readDerivedItems(
+    private fun readDerivedItemsInTransaction(
         scope: CacheScope,
         query: MediaQuery,
-        cacheKey: String,
         kind: DerivedListKind,
         memberIds: List<MediaId>,
+        readGeneration: SqlCacheLifecycle.ReadGeneration,
     ): CacheRead<List<MediaItem>> {
-        val readGeneration = sqlCacheLifecycle.currentReadGeneration(scope)
         val lastLoadedAtEpochMs = derivedLastLoadedAt(scope)
         if (lastLoadedAtEpochMs == null) {
             if (kind == DerivedListKind.WatchHistory || readGeneration.isClearing) {
@@ -649,35 +652,62 @@ internal class MediaCacheSnapshots(
     internal fun readCachedMediaSummary(scope: CacheScope, ref: MediaRef): CacheRead<MediaItem> =
         cache.readMediaSummary(scope, ref.mediaId)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     internal fun observeCachedMediaSummary(scope: CacheScope, ref: MediaRef): Flow<CacheRead<MediaItem>> {
         val mediaId = ref.mediaId.value
-        return cache.cachedMediaItemQueries
+        val itemQuery = cache.cachedMediaItemQueries
             .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
-            .asFlow()
-            .mapToOneOrNull(storageContext)
-            .distinctUntilChanged()
-            .flatMapLatest { row ->
-                if (row == null) return@flatMapLatest flowOf(CacheRead.Miss)
-                combine(
-                    cache.cachedMediaImageQueries
-                        .selectByOwnerIds(
-                            scope.serverId.value,
-                            scope.userId.value,
-                            CachedImageOwnerKind.Media.name,
-                            listOf(mediaId),
-                        )
-                        .asFlow()
-                        .mapToList(storageContext),
-                    cache.cachedMediaUserStateQueries
-                        .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf(mediaId))
-                        .asFlow()
-                        .mapToOneOrNull(storageContext),
-                ) { images, userState ->
-                    row.toCachedMediaSummary(images, userState)
+        val imageTrigger = cache.cachedMediaImageQueries.countAll()
+        val userStateTrigger = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, emptyList())
+        return flow {
+            var lastRead: CacheRead<MediaItem>? = null
+            var lastItemRow: CachedMediaItem? = null
+            var hasItemRow = false
+            var lastImageVersion = -1L
+            var lastUserStateVersion = -1L
+            var imageTriggers = 0L
+            var userStateTriggers = 0L
+            combine(
+                itemQuery.asFlow(),
+                imageTrigger.asFlow().map { ++imageTriggers },
+                userStateTrigger.asFlow().map { ++userStateTriggers },
+            ) { _, imageVersion, userStateVersion -> imageVersion to userStateVersion }
+                .conflate()
+                .collect { (imageVersion, userStateVersion) ->
+                    val secondaryChanged = imageVersion != lastImageVersion || userStateVersion != lastUserStateVersion
+                    val nextRead = withContext(storageContext) {
+                        cache.withReadTransaction {
+                            val row = itemQuery.executeAsOneOrNull()
+                            val previousRead = lastRead
+                            if (!secondaryChanged && hasItemRow && row == lastItemRow && previousRead != null) {
+                                return@withReadTransaction previousRead
+                            }
+                            lastItemRow = row
+                            hasItemRow = true
+                            lastImageVersion = imageVersion
+                            lastUserStateVersion = userStateVersion
+                            if (row == null) {
+                                CacheRead.Miss
+                            } else {
+                                val images = cache.cachedMediaImageQueries
+                                    .selectByOwnerIds(
+                                        scope.serverId.value,
+                                        scope.userId.value,
+                                        CachedImageOwnerKind.Media.name,
+                                        listOf(mediaId),
+                                    )
+                                    .executeAsList()
+                                val userState = cache.cachedMediaUserStateQueries
+                                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf(mediaId))
+                                    .executeAsOneOrNull()
+                                row.toCachedMediaSummary(images, userState)
+                            }
+                        }
+                    }
+                    lastRead = nextRead
+                    emit(nextRead)
                 }
-            }
-            .distinctUntilChanged()
+        }.distinctUntilChanged()
     }
 
     /**
@@ -687,19 +717,26 @@ internal class MediaCacheSnapshots(
      * 只是结构已经不认了。判损坏会在日志里把一次正常的版本演进说成数据损坏。
      * 真正的 Corrupt 只留给「版本对得上、却解不出来」——那才是行确实坏了。
      */
-    internal fun readCachedDetail(scope: CacheScope, ref: MediaRef): CacheRead<MediaDetail> {
-        val row = cache.cachedMediaDetailQueries
-            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
-            .executeAsOneOrNull()
-        return when (val decoded = decodeCachedDetail(row, ref)) {
-            is CacheRead.Hit -> {
-                // 长剧集的集 id 可远超一批（宿主参数上限见 MediaSummaryBatchSize），走分批读。
-                val userStates = cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
-                decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
-            }
-            CacheRead.Miss -> CacheRead.Miss
-            is CacheRead.Corrupt -> decoded
+    internal fun readCachedDetail(scope: CacheScope, ref: MediaRef): CacheRead<MediaDetail> =
+        cache.withReadTransaction {
+            val row = cache.cachedMediaDetailQueries
+                .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
+                .executeAsOneOrNull()
+            readCachedDetailRowInTransaction(scope, ref, row)
         }
+
+    private fun readCachedDetailRowInTransaction(
+        scope: CacheScope,
+        ref: MediaRef,
+        row: CachedMediaDetail?,
+    ): CacheRead<MediaDetail> = when (val decoded = decodeCachedDetail(row, ref)) {
+        is CacheRead.Hit -> {
+            // 长剧集的集 id 可远超一批（宿主参数上限见 MediaSummaryBatchSize），走分批读。
+            val userStates = cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
+            decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
+        }
+        CacheRead.Miss -> CacheRead.Miss
+        is CacheRead.Corrupt -> decoded
     }
 
     /**
@@ -714,66 +751,77 @@ internal class MediaCacheSnapshots(
     ): Map<MediaRef, CacheRead<MediaDetail>> {
         val distinctRefs = refs.distinct()
         if (distinctRefs.isEmpty()) return emptyMap()
-        val rowsById = distinctRefs
-            .map { it.mediaId.value }
-            .selectInBatches { batch ->
-                cache.cachedMediaDetailQueries
-                    .selectByIds(scope.serverId.value, scope.userId.value, batch)
-                    .executeAsList()
-            }
-            .associateBy { it.media_id }
-        val decodedByRef = LinkedHashMap<MediaRef, CacheRead<DecodedMediaDetail>>(distinctRefs.size)
-        val allMediaIds = LinkedHashSet<String>()
-        distinctRefs.forEach { ref ->
-            val decoded = decodeCachedDetail(rowsById[ref.mediaId.value], ref)
-            decodedByRef[ref] = decoded
-            if (decoded is CacheRead.Hit) {
-                allMediaIds.addAll(decoded.value.mediaIds)
-            }
-        }
-        val userStates = if (allMediaIds.isEmpty()) {
-            emptyMap()
-        } else {
-            cache.readEffectiveUserStates(scope, allMediaIds.toList())
-        }
-        val results = LinkedHashMap<MediaRef, CacheRead<MediaDetail>>(distinctRefs.size)
-        decodedByRef.forEach { (ref, decoded) ->
-            results[ref] = when (decoded) {
-                is CacheRead.Hit -> decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
-                CacheRead.Miss -> CacheRead.Miss
-                is CacheRead.Corrupt -> decoded
-            }
-        }
-        return results
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    internal fun observeCachedDetail(scope: CacheScope, ref: MediaRef): Flow<CacheRead<MediaDetail>> =
-        cache.cachedMediaDetailQueries
-            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
-            .asFlow()
-            .mapToOneOrNull(storageContext)
-            .distinctUntilChanged()
-            .flatMapLatest { row ->
-                when (val decoded = decodeCachedDetail(row, ref)) {
-                    is CacheRead.Hit -> decoded.value.mediaIds
-                        .observeInBatches(storageContext) { batch ->
-                            cache.cachedMediaUserStateQueries
-                                .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
-                        }
-                        .map { rows ->
-                            decoded.value.toCacheRead(
-                                scope = scope,
-                                ref = ref,
-                                userStates = rows.associateBy { it.media_id },
-                                lastLoadedAtEpochMs = decoded.lastLoadedAtEpochMs,
-                            )
-                        }
-                    CacheRead.Miss -> flowOf(CacheRead.Miss)
-                    is CacheRead.Corrupt -> flowOf(decoded)
+        return cache.withReadTransaction {
+            val rowsById = distinctRefs
+                .map { it.mediaId.value }
+                .selectInBatches { batch ->
+                    cache.cachedMediaDetailQueries
+                        .selectByIds(scope.serverId.value, scope.userId.value, batch)
+                        .executeAsList()
+                }
+                .associateBy { it.media_id }
+            val decodedByRef = LinkedHashMap<MediaRef, CacheRead<DecodedMediaDetail>>(distinctRefs.size)
+            val allMediaIds = LinkedHashSet<String>()
+            distinctRefs.forEach { ref ->
+                val decoded = decodeCachedDetail(rowsById[ref.mediaId.value], ref)
+                decodedByRef[ref] = decoded
+                if (decoded is CacheRead.Hit) {
+                    allMediaIds.addAll(decoded.value.mediaIds)
                 }
             }
-            .distinctUntilChanged()
+            val userStates = if (allMediaIds.isEmpty()) {
+                emptyMap()
+            } else {
+                cache.readEffectiveUserStates(scope, allMediaIds.toList())
+            }
+            val results = LinkedHashMap<MediaRef, CacheRead<MediaDetail>>(distinctRefs.size)
+            decodedByRef.forEach { (ref, decoded) ->
+                results[ref] = when (decoded) {
+                    is CacheRead.Hit -> decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
+                    CacheRead.Miss -> CacheRead.Miss
+                    is CacheRead.Corrupt -> decoded
+                }
+            }
+            results
+        }
+    }
+
+    internal fun observeCachedDetail(scope: CacheScope, ref: MediaRef): Flow<CacheRead<MediaDetail>> {
+        val detailQuery = cache.cachedMediaDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
+        val userStateTrigger = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, emptyList())
+        return flow {
+            var lastRead: CacheRead<MediaDetail>? = null
+            var lastDetailRow: CachedMediaDetail? = null
+            var hasDetailRow = false
+            var lastUserStateVersion = -1L
+            var userStateTriggers = 0L
+            combine(
+                detailQuery.asFlow(),
+                userStateTrigger.asFlow().map { ++userStateTriggers },
+            ) { _, userStateVersion -> userStateVersion }
+                .conflate()
+                .collect { userStateVersion ->
+                    val userStateChanged = userStateVersion != lastUserStateVersion
+                    val nextRead = withContext(storageContext) {
+                        cache.withReadTransaction {
+                            val row = detailQuery.executeAsOneOrNull()
+                            val previousRead = lastRead
+                            if (!userStateChanged && hasDetailRow && row == lastDetailRow && previousRead != null) {
+                                return@withReadTransaction previousRead
+                            }
+                            lastDetailRow = row
+                            hasDetailRow = true
+                            lastUserStateVersion = userStateVersion
+                            readCachedDetailRowInTransaction(scope, ref, row)
+                        }
+                    }
+                    lastRead = nextRead
+                    emit(nextRead)
+                }
+        }.distinctUntilChanged()
+    }
 
     private fun decodeCachedDetail(
         row: me.paxton.yanamix.data.cache.CachedMediaDetail?,
@@ -818,55 +866,67 @@ internal class MediaCacheSnapshots(
      * `payload_version` 不等按 [CacheRead.Miss] 处理而非 [CacheRead.Corrupt]——旧版本写下的行本身没错，
      * 只是结构已经不认了。真正的 Corrupt 只留给「版本对得上、却解不出来」。
      */
-    internal fun readCachedPersonDetail(scope: CacheScope, ref: PersonRef): CacheRead<PersonDetail> {
-        val row = cache.cachedPersonDetailQueries
-            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
-            .executeAsOneOrNull()
-        return when (val decoded = decodeCachedPersonDetail(row, ref)) {
-            is CacheRead.Hit -> {
-                val userStates = if (decoded.value.mediaIds.isEmpty()) {
-                    emptyMap()
-                } else {
-                    cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
-                }
-                decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
-            }
-            CacheRead.Miss -> CacheRead.Miss
-            is CacheRead.Corrupt -> decoded
+    internal fun readCachedPersonDetail(scope: CacheScope, ref: PersonRef): CacheRead<PersonDetail> =
+        cache.withReadTransaction {
+            val row = cache.cachedPersonDetailQueries
+                .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+                .executeAsOneOrNull()
+            readCachedPersonDetailRowInTransaction(scope, ref, row)
         }
+
+    private fun readCachedPersonDetailRowInTransaction(
+        scope: CacheScope,
+        ref: PersonRef,
+        row: CachedPersonDetail?,
+    ): CacheRead<PersonDetail> = when (val decoded = decodeCachedPersonDetail(row, ref)) {
+        is CacheRead.Hit -> {
+            val userStates = if (decoded.value.mediaIds.isEmpty()) {
+                emptyMap()
+            } else {
+                cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
+            }
+            decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
+        }
+        CacheRead.Miss -> CacheRead.Miss
+        is CacheRead.Corrupt -> decoded
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    internal fun observeCachedPersonDetail(scope: CacheScope, ref: PersonRef): Flow<CacheRead<PersonDetail>> =
-        cache.cachedPersonDetailQueries
+    internal fun observeCachedPersonDetail(scope: CacheScope, ref: PersonRef): Flow<CacheRead<PersonDetail>> {
+        val personQuery = cache.cachedPersonDetailQueries
             .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
-            .asFlow()
-            .mapToOneOrNull(storageContext)
-            .distinctUntilChanged()
-            .flatMapLatest { row ->
-                when (val decoded = decodeCachedPersonDetail(row, ref)) {
-                    is CacheRead.Hit -> if (decoded.value.mediaIds.isEmpty()) {
-                        flowOf(decoded.value.toCacheRead(scope, ref, emptyMap(), decoded.lastLoadedAtEpochMs))
-                    } else {
-                        decoded.value.mediaIds
-                            .observeInBatches(storageContext) { batch ->
-                                cache.cachedMediaUserStateQueries
-                                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+        val userStateTrigger = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, emptyList())
+        return flow {
+            var lastRead: CacheRead<PersonDetail>? = null
+            var lastPersonRow: CachedPersonDetail? = null
+            var hasPersonRow = false
+            var lastUserStateVersion = -1L
+            var userStateTriggers = 0L
+            combine(
+                personQuery.asFlow(),
+                userStateTrigger.asFlow().map { ++userStateTriggers },
+            ) { _, userStateVersion -> userStateVersion }
+                .conflate()
+                .collect { userStateVersion ->
+                    val userStateChanged = userStateVersion != lastUserStateVersion
+                    val nextRead = withContext(storageContext) {
+                        cache.withReadTransaction {
+                            val row = personQuery.executeAsOneOrNull()
+                            val previousRead = lastRead
+                            if (!userStateChanged && hasPersonRow && row == lastPersonRow && previousRead != null) {
+                                return@withReadTransaction previousRead
                             }
-                            .map { rows ->
-                                decoded.value.toCacheRead(
-                                    scope = scope,
-                                    ref = ref,
-                                    userStates = rows.associateBy { it.media_id },
-                                    lastLoadedAtEpochMs = decoded.lastLoadedAtEpochMs,
-                                )
-                            }
+                            lastPersonRow = row
+                            hasPersonRow = true
+                            lastUserStateVersion = userStateVersion
+                            readCachedPersonDetailRowInTransaction(scope, ref, row)
+                        }
                     }
-                    CacheRead.Miss -> flowOf(CacheRead.Miss)
-                    is CacheRead.Corrupt -> flowOf(decoded)
+                    lastRead = nextRead
+                    emit(nextRead)
                 }
-            }
-            .distinctUntilChanged()
+        }.distinctUntilChanged()
+    }
 
     private fun decodeCachedPersonDetail(
         row: me.paxton.yanamix.data.cache.CachedPersonDetail?,
@@ -1018,9 +1078,10 @@ internal class MediaCacheSnapshots(
     internal fun observeEffectiveUserStates(
         scope: CacheScope,
         detail: MediaDetail,
+        minConfirmedCachedAtEpochMs: Long,
     ): Flow<MediaDetail> {
         val mediaIds = mediaIdsFor(detail)
-        return observeEffectiveUserStates(scope, mediaIds)
+        return observeEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
             .map { userStates -> applyEffectiveUserStates(scope, detail, userStates) }
             .distinctUntilChanged()
     }
@@ -1028,10 +1089,11 @@ internal class MediaCacheSnapshots(
     internal fun observeEffectiveUserStates(
         scope: CacheScope,
         detail: PersonDetail,
+        minConfirmedCachedAtEpochMs: Long,
     ): Flow<PersonDetail> {
         val mediaIds = mediaIdsFor(detail)
         if (mediaIds.isEmpty()) return flowOf(detail)
-        return observeEffectiveUserStates(scope, mediaIds)
+        return observeEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
             .map { userStates -> applyEffectiveUserStates(scope, detail, userStates) }
             .distinctUntilChanged()
     }
@@ -1039,13 +1101,19 @@ internal class MediaCacheSnapshots(
     private fun observeEffectiveUserStates(
         scope: CacheScope,
         mediaIds: List<String>,
+        minConfirmedCachedAtEpochMs: Long,
     ): Flow<Map<String, CachedMediaUserState>> {
         val distinctIds = mediaIds.distinct()
         if (distinctIds.isEmpty()) return flowOf(emptyMap())
         return distinctIds
             .observeInBatches(storageContext) { batch ->
                 cache.cachedMediaUserStateQueries
-                    .selectPendingUserStateOverlays(scope.serverId.value, scope.userId.value, batch)
+                    .selectEffectiveUserStates(
+                        serverId = scope.serverId.value,
+                        userId = scope.userId.value,
+                        mediaIds = batch,
+                        minConfirmedCachedAtEpochMs = minConfirmedCachedAtEpochMs,
+                    )
             }
             .map { rows -> rows.associateBy { it.media_id } }
             .distinctUntilChanged()
@@ -1060,9 +1128,13 @@ internal class MediaCacheSnapshots(
     private fun mediaIdsFor(detail: PersonDetail): List<String> =
         (detail.movies + detail.series).map { it.ref.mediaId.value }.distinct()
 
-    internal fun applyEffectiveUserStates(scope: CacheScope, detail: MediaDetail): MediaDetail {
+    internal fun applyEffectiveUserStates(
+        scope: CacheScope,
+        detail: MediaDetail,
+        minConfirmedCachedAtEpochMs: Long = Long.MAX_VALUE,
+    ): MediaDetail {
         val mediaIds = mediaIdsFor(detail)
-        val userStates = cache.readPendingUserStateOverlays(scope, mediaIds)
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
@@ -1136,10 +1208,14 @@ internal class MediaCacheSnapshots(
         return unplayed
     }
 
-    internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {
+    internal fun applyEffectiveUserStates(
+        scope: CacheScope,
+        detail: PersonDetail,
+        minConfirmedCachedAtEpochMs: Long = Long.MAX_VALUE,
+    ): PersonDetail {
         val mediaIds = mediaIdsFor(detail)
         if (mediaIds.isEmpty()) return detail
-        val userStates = cache.readPendingUserStateOverlays(scope, mediaIds)
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds, minConfirmedCachedAtEpochMs)
         return applyEffectiveUserStates(scope, detail, userStates)
     }
 
@@ -1168,7 +1244,11 @@ internal class MediaCacheSnapshots(
         fallback: WatchedState?,
     ): WatchedState? {
         if (watched_status != null) {
-            val status = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return fallback
+            val storedStatus = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return fallback
+            val status = resolveEffectiveWatchStatus(
+                storedStatus = storedStatus,
+                playbackPositionMs = playback_position_ms,
+            ) ?: return fallback
             return WatchedState(
                 serverId = scope.serverId,
                 userId = scope.userId,
@@ -1182,11 +1262,15 @@ internal class MediaCacheSnapshots(
         }
         val positionMs = playback_position_ms
         if (positionMs != null && positionMs > 0L) {
+            val status = resolveEffectiveWatchStatus(
+                storedStatus = fallback?.status,
+                playbackPositionMs = positionMs,
+            ) ?: return fallback
             return WatchedState(
                 serverId = scope.serverId,
                 userId = scope.userId,
                 mediaId = MediaId(media_id),
-                status = WatchStatus.InProgress,
+                status = status,
                 position = PlaybackPosition(
                     position = positionMs.milliseconds,
                     duration = playback_duration_ms?.milliseconds ?: fallback?.position?.duration,

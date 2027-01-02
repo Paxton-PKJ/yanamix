@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,9 +33,9 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
@@ -153,40 +154,40 @@ fun ServerLoginDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val statusMessage = when {
-                operation == ServerManagementOperation.TestingConnection -> appStringResource(AppStrings.server_login_testing_connection)
-                operation == ServerManagementOperation.LoggingIn -> appStringResource(AppStrings.server_login_logging_in)
-                message != null -> message.text
+            val snackbarManager = LocalAppSnackbarManager.current
+            val operationStatusMessage = when (operation) {
+                ServerManagementOperation.TestingConnection -> appStringResource(AppStrings.server_login_testing_connection)
+                ServerManagementOperation.LoggingIn -> appStringResource(AppStrings.server_login_logging_in)
                 else -> null
             }
-            // Keep the live-region container mounted in place alongside ServerEndpointFields inside a
-            // non-spaced Column so status updates announce cleanly without adding an extra 8.dp gap
-            // when statusMessage is null.
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(ServerLoginStatusLiveRegionTag)
-                        .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
-                ) {
-                    statusMessage?.let {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            AppBanner(
-                                message = it,
-                                severity = when {
-                                    operation == ServerManagementOperation.LoggingIn ||
-                                        operation == ServerManagementOperation.TestingConnection -> AppBannerSeverity.Info
-                                    message?.type == ServerManagementDialogMessageType.Success -> AppBannerSeverity.Success
-                                    else -> AppBannerSeverity.Error
-                                },
-                                density = AppBannerDensity.Compact,
-                                announceLiveRegion = false,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                    }
+            LaunchedEffect(snackbarManager, operation, operationStatusMessage) {
+                if (operationStatusMessage != null && snackbarManager != null) {
+                    snackbarManager.show(
+                        AppSnackbarMessage(
+                            text = operationStatusMessage,
+                            severity = AppSnackbarSeverity.Info,
+                            dedupeKey = "server-login-operation:${operation.name}",
+                        ),
+                    )
                 }
+            }
+            LaunchedEffect(snackbarManager, message) {
+                if (message != null && snackbarManager != null) {
+                    snackbarManager.show(
+                        AppSnackbarMessage(
+                            text = message.text,
+                            severity = if (message.type == ServerManagementDialogMessageType.Success) {
+                                AppSnackbarSeverity.Success
+                            } else {
+                                AppSnackbarSeverity.Error
+                            },
+                            dedupeKey = "server-login-message:${message.type.name}:${message.text}",
+                        ),
+                    )
+                    onDialogMessageCleared()
+                }
+            }
+            Column(modifier = Modifier.fillMaxWidth()) {
                 ServerEndpointFields(
                     nameLabel = appStringResource(AppStrings.server_login_name_label),
                     name = serverName,

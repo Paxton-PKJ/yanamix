@@ -27,9 +27,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import androidx.compose.runtime.LaunchedEffect
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -52,7 +53,21 @@ import me.paxton.yanamix.ui.strings.appStringResource
 fun OpenSourceLicensesScreen() {
     val strings = openSourceLicensesStrings()
     val uriHandler = LocalUriHandler.current
+    val snackbarManager = LocalAppSnackbarManager.current
     var linkError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(snackbarManager, linkError) {
+        val message = linkError
+        if (message != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = message,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "open-source-license-link-error",
+                ),
+            )
+            linkError = null
+        }
+    }
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -69,19 +84,6 @@ fun OpenSourceLicensesScreen() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
         )
-
-        // 打开失败显式展示错误信息，不伪装成功。
-        linkError?.let { message ->
-            AppBanner(
-                message = message,
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                onDismiss = { linkError = null },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacingM, vertical = spacingXS),
-            )
-        }
 
         SettingsGroup {
             OpenSourceLicenses.forEachIndexed { index, entry ->

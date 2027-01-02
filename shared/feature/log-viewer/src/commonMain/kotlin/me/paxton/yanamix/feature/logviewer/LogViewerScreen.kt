@@ -690,13 +690,10 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             color = MaterialTheme.colorScheme.onSurface,
         )
-        log.throwableMessage?.let { throwable ->
-            Text(
-                text = throwable,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
+        ThrowableDetails(
+            throwableMessage = log.throwableMessage,
+            stackTrace = log.stackTrace,
+        )
     }
 }
 
@@ -792,12 +789,82 @@ private fun LogEntryCard(log: LogEntry, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
-            // 异常信息（如果有）
-            log.throwableMessage?.let { throwable ->
+            // 异常信息与堆栈跟踪（如果有）
+            ThrowableDetails(
+                throwableMessage = log.throwableMessage,
+                stackTrace = log.stackTrace,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThrowableDetails(
+    throwableMessage: String?,
+    stackTrace: String?,
+    modifier: Modifier = Modifier,
+) {
+    val nonBlankStackTrace = stackTrace?.takeIf { it.isNotBlank() }
+    if (throwableMessage == null && nonBlankStackTrace == null) return
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        throwableMessage?.let { throwable ->
+            Text(
+                text = throwable,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        nonBlankStackTrace?.let { trace ->
+            var expanded by remember(trace) { mutableStateOf(false) }
+            val expandedState = appStringResource(
+                if (expanded) AppStrings.a11y_state_expanded else AppStrings.a11y_state_collapsed,
+            )
+            val toggleLabel = appStringResource(
+                if (expanded) AppStrings.log_viewer_hide_stack_trace else AppStrings.log_viewer_show_stack_trace,
+            )
+
+            Row(
+                modifier = Modifier
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = toggleLabel,
+                        onClick = { expanded = !expanded },
+                    )
+                    .semantics { stateDescription = expandedState }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
                 Text(
-                    text = throwable,
+                    text = toggleLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            if (expanded) {
+                Text(
+                    text = trace,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            shape = RoundedCornerShape(6.dp),
+                        )
+                        .padding(8.dp),
                 )
             }
         }

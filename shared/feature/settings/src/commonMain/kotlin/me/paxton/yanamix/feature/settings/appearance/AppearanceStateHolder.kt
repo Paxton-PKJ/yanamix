@@ -1,15 +1,18 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.feature.settings.launchSettingsWrite
+import me.paxton.yanamix.platform.api.logging.LogContext
 
 private data class FrostedGroup(
     val enabled: Boolean,
@@ -100,61 +103,75 @@ class AppearanceStateHolder(
         )
 
     fun selectThemeMode(mode: ThemeMode) {
-        write("selectThemeMode") { repository.setThemeMode(mode) }
+        write("selectThemeMode", "theme_mode", mode.name) { repository.setThemeMode(mode) }
     }
 
     // 选择预设调色板：走 repository.selectPalette，其内部按 ADR-0031 §2.6 互斥语义
     // 同时关闭系统强调色开关（dynamicColorEnabled=false）——一次点击表达完整意图。
     fun selectPalette(palette: ThemePalette) {
-        write("selectPalette") { repository.selectPalette(palette) }
+        write("selectPalette", "selected_palette", palette.name) { repository.selectPalette(palette) }
     }
 
     fun setAmoledBlack(enabled: Boolean) {
-        write("setAmoledBlack") { repository.setAmoledBlack(enabled) }
+        write("setAmoledBlack", "amoled_black", enabled.toString()) { repository.setAmoledBlack(enabled) }
     }
 
     // 系统强调色开关（ADR-0031 §2.6）：开启后 globalSeed 用系统强调色作种子（app-shell 侧已按
     // dynamicColorEnabled && systemAccentArgb != null 选种子），调色板选择保留为不可用时的回退值
     // （selectPalette 互斥 setter 会同时关本开关，故这里只写本字段不改 selectedPalette）。
     fun setDynamicColorEnabled(enabled: Boolean) {
-        write("setDynamicColorEnabled") { repository.setDynamicColorEnabled(enabled) }
+        write("setDynamicColorEnabled", "dynamic_color_enabled", enabled.toString()) {
+            repository.setDynamicColorEnabled(enabled)
+        }
     }
 
     // 场景动态主题两路开关独立并列（ADR-0031 §4）：媒体库 / 详情页各管自己子树种子色，
     // 互不影响、与 Level 2 色源独立并存，无互斥语义，故各自单独 setter。
     fun setLibraryDynamicThemeEnabled(enabled: Boolean) {
-        write("setLibraryDynamicThemeEnabled") { repository.setLibraryDynamicThemeEnabled(enabled) }
+        write("setLibraryDynamicThemeEnabled", "library_dynamic_theme_enabled", enabled.toString()) {
+            repository.setLibraryDynamicThemeEnabled(enabled)
+        }
     }
 
     fun setDetailDynamicThemeEnabled(enabled: Boolean) {
-        write("setDetailDynamicThemeEnabled") { repository.setDetailDynamicThemeEnabled(enabled) }
+        write("setDetailDynamicThemeEnabled", "detail_dynamic_theme_enabled", enabled.toString()) {
+            repository.setDetailDynamicThemeEnabled(enabled)
+        }
     }
 
     fun setFrostedPageBackgroundEnabled(enabled: Boolean) {
-        write("setFrostedPageBackgroundEnabled") { repository.setFrostedPageBackgroundEnabled(enabled) }
+        write("setFrostedPageBackgroundEnabled", "frosted_page_background_enabled", enabled.toString()) {
+            repository.setFrostedPageBackgroundEnabled(enabled)
+        }
     }
 
     // 毛玻璃三项（内容区遮罩 / 侧边栏遮罩 / 模糊度）仅整页毛玻璃开启时可调、生效；repository 内部钳制区间。
     // 滑块拖动与输入中只预览（更新 flow、不写盘），交互结束时 [commitFrostedPreviews] 把改过的项各写一次。
     // 拖动每帧都会回调，逐帧持久化会让桌面端反复整文件重写 settings.properties。
     private val pendingFrosted = mutableSetOf<FrostedSetting>()
+    private var contentScrimPreviewGeneration = 0L
+    private var sidebarScrimPreviewGeneration = 0L
+    private var blurPreviewGeneration = 0L
 
     fun previewFrostedContentScrimAlpha(alpha: Float) {
+        contentScrimPreviewGeneration++
         repository.previewFrostedContentScrimAlpha(alpha)
         pendingFrosted += FrostedSetting.ContentScrim
     }
 
     fun previewFrostedSidebarScrimAlpha(alpha: Float) {
+        sidebarScrimPreviewGeneration++
         repository.previewFrostedSidebarScrimAlpha(alpha)
         pendingFrosted += FrostedSetting.SidebarScrim
     }
 
     fun previewFrostedBackdropBlurDp(dp: Float) {
+        blurPreviewGeneration++
         repository.previewFrostedBackdropBlurDp(dp)
         pendingFrosted += FrostedSetting.Blur
     }
 
-    /** 持久化预览过的毛玻璃项（当前 flow 值），未预览的项不写。 */
+    /** 持久化预览过的毛玻璃项（当前 flow 值），未预览的项不写；写失败且无更新预览时恢复已持久化值。 */
     fun commitFrostedPreviews() {
         val pending = pendingFrosted.toList()
         pendingFrosted.clear()
@@ -162,22 +179,94 @@ class AppearanceStateHolder(
             when (setting) {
                 FrostedSetting.ContentScrim -> {
                     val alpha = repository.frostedContentScrimAlpha.value
-                    write("setFrostedContentScrimAlpha") { repository.setFrostedContentScrimAlpha(alpha) }
+                    val generation = contentScrimPreviewGeneration
+                    commitFrostedWrite(
+                        operation = "setFrostedContentScrimAlpha",
+                        settingKey = "frosted_content_scrim_alpha",
+                        settingValue = alpha.toString(),
+                        write = { repository.setFrostedContentScrimAlpha(alpha) },
+                        onFailure = {
+                            if (contentScrimPreviewGeneration == generation) {
+                                repository.revertFrostedContentScrimAlphaPreview()
+                            }
+                        },
+                    )
                 }
                 FrostedSetting.SidebarScrim -> {
                     val alpha = repository.frostedSidebarScrimAlpha.value
-                    write("setFrostedSidebarScrimAlpha") { repository.setFrostedSidebarScrimAlpha(alpha) }
+                    val generation = sidebarScrimPreviewGeneration
+                    commitFrostedWrite(
+                        operation = "setFrostedSidebarScrimAlpha",
+                        settingKey = "frosted_sidebar_scrim_alpha",
+                        settingValue = alpha.toString(),
+                        write = { repository.setFrostedSidebarScrimAlpha(alpha) },
+                        onFailure = {
+                            if (sidebarScrimPreviewGeneration == generation) {
+                                repository.revertFrostedSidebarScrimAlphaPreview()
+                            }
+                        },
+                    )
                 }
                 FrostedSetting.Blur -> {
                     val dp = repository.frostedBackdropBlurDp.value
-                    write("setFrostedBackdropBlurDp") { repository.setFrostedBackdropBlurDp(dp) }
+                    val generation = blurPreviewGeneration
+                    commitFrostedWrite(
+                        operation = "setFrostedBackdropBlurDp",
+                        settingKey = "frosted_backdrop_blur_dp",
+                        settingValue = dp.toString(),
+                        write = { repository.setFrostedBackdropBlurDp(dp) },
+                        onFailure = {
+                            if (blurPreviewGeneration == generation) {
+                                repository.revertFrostedBackdropBlurDpPreview()
+                            }
+                        },
+                    )
                 }
             }
         }
     }
 
-    private fun write(operation: String, block: suspend () -> Unit) {
-        scope.launchSettingsWrite(writeErrors, LogTag, operation, block)
+    private fun commitFrostedWrite(
+        operation: String,
+        settingKey: String,
+        settingValue: String,
+        write: suspend () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        scope.launch {
+            try {
+                write()
+                writeErrors.reportInfo(
+                    tag = LogTag,
+                    operation = "settings_updated",
+                    message = "Updated setting $settingKey=$settingValue",
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to settingKey,
+                        LogContext.EXTRA_SETTING_VALUE to settingValue,
+                    ),
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                onFailure()
+                writeErrors.report(LogTag, operation, error)
+            }
+        }
+    }
+
+    private fun write(operation: String, settingKey: String, settingValue: String, block: suspend () -> Unit) {
+        scope.launchSettingsWrite(writeErrors, LogTag, operation) {
+            block()
+            writeErrors.reportInfo(
+                tag = LogTag,
+                operation = "settings_updated",
+                message = "Updated setting $settingKey=$settingValue",
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to settingKey,
+                    LogContext.EXTRA_SETTING_VALUE to settingValue,
+                ),
+            )
+        }
     }
 
     private enum class FrostedSetting { ContentScrim, SidebarScrim, Blur }

@@ -27,6 +27,7 @@ import me.paxton.yanamix.feature.settings.MediaLibrarySettingsRoute
 import me.paxton.yanamix.feature.settings.MediaLibrarySettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
@@ -140,9 +141,10 @@ internal fun AggregationSettingsEntryContent(
     settingsRepository: SettingsRepository,
     navigationLayout: YanamixNavigationLayout,
     windowContentTopPadding: Dp,
+    appLogger: AppLogger? = null,
 ) {
     val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
-        AggregationSettingsStateHolder(settingsRepository, scope)
+        AggregationSettingsStateHolder(settingsRepository, scope, logger = appLogger)
     }
     PageBackAction(
         backLabel = AppRoute.AggregationSettings.backLabel(strings) ?: strings.back,
@@ -166,9 +168,10 @@ internal fun MediaLibrarySettingsEntryContent(
     settingsRepository: SettingsRepository,
     navigationLayout: YanamixNavigationLayout,
     windowContentTopPadding: Dp,
+    appLogger: AppLogger? = null,
 ) {
     val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
-        MediaLibrarySettingsStateHolder(settingsRepository, scope)
+        MediaLibrarySettingsStateHolder(settingsRepository, scope, logger = appLogger)
     }
     PageBackAction(
         backLabel = AppRoute.MediaLibrarySettings.backLabel(strings) ?: strings.back,

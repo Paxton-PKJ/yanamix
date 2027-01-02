@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.platform.api.diagnostics.LogRedactor
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
@@ -43,6 +44,7 @@ class LogViewerStateHolder(
      * 可注入以便测试用 `runTest` 的调度器控制其完成时机（否则 `advanceUntilIdle` 管不到它）。
      */
     private val workDispatcher: CoroutineContext = Dispatchers.Default,
+    private val logger: AppLogger? = null,
 ) {
     private val _state = MutableStateFlow<LogViewerUiState>(LogViewerUiState.Loading)
     val state: StateFlow<LogViewerUiState> = _state.asStateFlow()
@@ -312,6 +314,15 @@ class LogViewerStateHolder(
                 selectedDomains = selectedDomains,
                 availableDomains = emptyList(),
                 matchedCount = 0,
+            )
+            logger?.log(
+                level = LogLevel.Info,
+                tag = "LogViewerStateHolder",
+                message = "Application logs cleared",
+                context = LogContext(
+                    operation = "logs_cleared",
+                    extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "cleared"),
+                ),
             )
         } catch (e: CancellationException) {
             throw e
@@ -732,6 +743,7 @@ private fun LogEntry.matchesQuery(query: String): Boolean =
     tag.contains(query, ignoreCase = true) ||
         message.contains(query, ignoreCase = true) ||
         (throwableMessage?.contains(query, ignoreCase = true) == true) ||
+        (stackTrace?.contains(query, ignoreCase = true) == true) ||
         (context?.operation?.contains(query, ignoreCase = true) == true) ||
         (context?.domain?.name?.contains(query, ignoreCase = true) == true) ||
         (pageScope?.contains(query, ignoreCase = true) == true) ||
@@ -776,6 +788,17 @@ private fun StringBuilder.appendFormattedEntry(entry: LogEntry, indent: String =
         append(indent)
         append("  Throwable: $throwable\n")
     }
+    entry.stackTrace
+        ?.takeIf { it.isNotBlank() }
+        ?.trimEnd('\r', '\n')
+        ?.let { trace ->
+            trace.lineSequence().forEach { line ->
+                append(indent)
+                append("    ")
+                append(line)
+                append('\n')
+            }
+        }
 }
 
 /**

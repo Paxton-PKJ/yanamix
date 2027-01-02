@@ -97,6 +97,7 @@ import me.paxton.yanamix.ui.foundation.media.libraryMediaCardSubtitle
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.state.EmptyState
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -140,7 +141,10 @@ fun LibraryBrowserScreen(
     val strings = libraryBrowserStrings()
     when (state) {
         is LibraryBrowserUiState.Loading -> LoadingState(message = strings.loading, visibilityDelay = PageEntryLoadingIndicatorDelay)
-        is LibraryBrowserUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+        is LibraryBrowserUiState.Error -> ErrorState(
+            message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is LibraryBrowserUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.content.isRefreshing,
             onRefresh = onRefresh,
@@ -176,7 +180,10 @@ fun MediaListScreen(
     val strings = libraryBrowserStrings()
     when (state) {
         is MediaListUiState.Loading -> LoadingState(message = strings.loading, visibilityDelay = PageEntryLoadingIndicatorDelay)
-        is MediaListUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+        is MediaListUiState.Error -> ErrorState(
+            message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is MediaListUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,

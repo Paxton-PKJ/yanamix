@@ -23,6 +23,9 @@ import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleExporter
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleRequest
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportResult
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticManifestInfo
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
@@ -44,6 +47,7 @@ internal class DiagnosticExportController(
     val savedDialogResult: DiagnosticExportResult.Saved?,
     val dismissSavedDialog: () -> Unit,
     val copySavedSummary: () -> Unit,
+    val savedDialogSnackbarManager: AppSnackbarManager = AppSnackbarManager(),
 )
 
 @Composable
@@ -60,12 +64,14 @@ internal fun rememberDiagnosticBundleExportController(
     val koin = getKoin()
     val exporter = remember(koin) { koin.getOrNull<DiagnosticBundleExporter>() }
     val logLevelController = remember(koin) { koin.getOrNull<LogLevelController>() }
+    val appLogger = remember(koin) { koin.getOrNull<AppLogger>() }
     val scope = rememberCoroutineScope()
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
 
     var exportInProgress by remember { mutableStateOf(false) }
     var savedDialogResult by remember { mutableStateOf<DiagnosticExportResult.Saved?>(null) }
+    val savedDialogSnackbarManager = remember { AppSnackbarManager() }
 
     val savedToastTemplate = appStringResource(AppStrings.diagnostics_export_saved_toast)
     val failedToastTemplate = appStringResource(AppStrings.diagnostics_export_failed)
@@ -74,6 +80,15 @@ internal fun rememberDiagnosticBundleExportController(
     val triggerExport: () -> Unit = {
         if (!exportInProgress && exporter != null) {
             exportInProgress = true
+            appLogger?.log(
+                level = LogLevel.Info,
+                tag = "AppDiagnosticExport",
+                message = "Diagnostic bundle export started",
+                context = LogContext(
+                    operation = "diagnostic_export_start",
+                    extras = mapOf("platform" to platformDiagnosticsConfig.platformType),
+                ),
+            )
             scope.launch {
                 try {
                     val logsDir = platformServices.fileSystem.directories.logs
@@ -95,8 +110,27 @@ internal fun rememberDiagnosticBundleExportController(
                         exporter.export(request)
                     }
                     when (result) {
-                        is DiagnosticExportResult.Shared -> Unit
+                        is DiagnosticExportResult.Shared -> {
+                            appLogger?.log(
+                                level = LogLevel.Info,
+                                tag = "AppDiagnosticExport",
+                                message = "Diagnostic bundle export completed (shared)",
+                                context = LogContext(
+                                    operation = "diagnostic_export_success",
+                                    extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "shared"),
+                                ),
+                            )
+                        }
                         is DiagnosticExportResult.Saved -> {
+                            appLogger?.log(
+                                level = LogLevel.Info,
+                                tag = "AppDiagnosticExport",
+                                message = "Diagnostic bundle export completed (saved)",
+                                context = LogContext(
+                                    operation = "diagnostic_export_success",
+                                    extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "saved"),
+                                ),
+                            )
                             if (result.showLocationDialog) {
                                 savedDialogResult = result
                             } else {
@@ -109,6 +143,15 @@ internal fun rememberDiagnosticBundleExportController(
                             }
                         }
                         is DiagnosticExportResult.Failed -> {
+                            appLogger?.log(
+                                level = LogLevel.Warning,
+                                tag = "AppDiagnosticExport",
+                                message = "Diagnostic bundle export failed",
+                                context = LogContext(
+                                    operation = "diagnostic_export_failed",
+                                    extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "failed"),
+                                ),
+                            )
                             snackbarManager?.show(
                                 AppSnackbarMessage(
                                     text = failedToastTemplate.replace("%1\$s", result.message),
@@ -130,12 +173,15 @@ internal fun rememberDiagnosticBundleExportController(
         exportInProgress = exportInProgress,
         export = triggerExport,
         savedDialogResult = savedDialogResult,
-        dismissSavedDialog = { savedDialogResult = null },
+        dismissSavedDialog = {
+            savedDialogResult = null
+            scope.launch { savedDialogSnackbarManager.clear() }
+        },
         copySavedSummary = {
             val summary = savedDialogResult?.summaryText ?: return@DiagnosticExportController
             clipboardManager.setText(AnnotatedString(summary))
             scope.launch {
-                snackbarManager?.show(
+                savedDialogSnackbarManager.show(
                     AppSnackbarMessage(
                         text = summaryCopiedToast,
                         severity = AppSnackbarSeverity.Success,
@@ -144,6 +190,7 @@ internal fun rememberDiagnosticBundleExportController(
                 )
             }
         },
+        savedDialogSnackbarManager = savedDialogSnackbarManager,
     )
 }
 
@@ -153,6 +200,7 @@ internal fun DiagnosticExportSavedDialogHost(controller: DiagnosticExportControl
     YanamixDialog(
         title = appStringResource(AppStrings.diagnostics_export_saved_title),
         onDismissRequest = controller.dismissSavedDialog,
+        snackbarManager = controller.savedDialogSnackbarManager,
         confirmButton = {
             YanamixDialogActions(
                 primaryText = appStringResource(AppStrings.log_viewer_close),

@@ -16,11 +16,16 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.comparisonOrder
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.moved
 
 class AggregationSettingsStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
+    private val logger: AppLogger? = null,
 ) {
     private val _state = MutableStateFlow(
         AggregationSettingsUiState(
@@ -46,16 +51,25 @@ class AggregationSettingsStateHolder(
 
     fun setAggregationEnabled(enabled: Boolean) {
         scope.launch {
-            persist { repository.setAggregationEnabled(enabled) }
+            persist(
+                settingKey = "aggregation_enabled",
+                settingValue = enabled.toString(),
+            ) { repository.setAggregationEnabled(enabled) }
         }
     }
 
     fun setAutomaticRecommendationEnabled(enabled: Boolean) {
-        updatePreferences { copy(automaticServerRecommendationEnabled = enabled) }
+        updatePreferences(
+            settingKey = "cross_server_auto_recommendation_enabled",
+            settingValue = enabled.toString(),
+        ) { copy(automaticServerRecommendationEnabled = enabled) }
     }
 
     fun setMode(mode: CrossServerRecommendationMode) {
-        updatePreferences {
+        updatePreferences(
+            settingKey = "cross_server_recommendation_mode",
+            settingValue = mode.name,
+        ) {
             copy(
                 mode = mode,
                 detailedOrder = if (mode == CrossServerRecommendationMode.Detailed && detailedOrder == null) {
@@ -68,11 +82,17 @@ class AggregationSettingsStateHolder(
     }
 
     fun setBasicPreset(preset: CrossServerRecommendationPreset) {
-        updatePreferences { copy(basicPreset = preset) }
+        updatePreferences(
+            settingKey = "cross_server_recommendation_preset",
+            settingValue = preset.name,
+        ) { copy(basicPreset = preset) }
     }
 
     fun setDetailedOrder(order: List<CrossServerComparisonCriterion>) {
-        updatePreferences { copy(detailedOrder = order) }
+        updatePreferences(
+            settingKey = "cross_server_detailed_order",
+            settingValue = order.joinToString(",") { it.name },
+        ) { copy(detailedOrder = order) }
     }
 
     fun moveDetailedCriterion(criterion: CrossServerComparisonCriterion, direction: Int) {
@@ -88,11 +108,17 @@ class AggregationSettingsStateHolder(
     }
 
     fun setHdrOrder(order: List<CrossServerHdrType>?) {
-        updatePreferences { copy(hdrOrder = order) }
+        updatePreferences(
+            settingKey = "cross_server_hdr_order",
+            settingValue = order?.joinToString(",") { it.name } ?: "default",
+        ) { copy(hdrOrder = order) }
     }
 
     fun setAudioCodecOrder(order: List<CrossServerAudioCodec>?) {
-        updatePreferences { copy(audioCodecOrder = order) }
+        updatePreferences(
+            settingKey = "cross_server_audio_codec_order",
+            settingValue = order?.joinToString(",") { it.name } ?: "default",
+        ) { copy(audioCodecOrder = order) }
     }
 
     fun clearWriteError() {
@@ -100,24 +126,50 @@ class AggregationSettingsStateHolder(
     }
 
     private fun updatePreferences(
+        settingKey: String,
+        settingValue: String,
         transform: CrossServerRecommendationPreferences.() -> CrossServerRecommendationPreferences,
     ) {
         scope.launch {
             preferenceWriteMutex.withLock {
                 val updated = repository.crossServerRecommendationPreferences.value.transform()
-                persist { repository.setCrossServerRecommendationPreferences(updated) }
+                persist(settingKey = settingKey, settingValue = settingValue) {
+                    repository.setCrossServerRecommendationPreferences(updated)
+                }
             }
         }
     }
 
-    private suspend fun persist(write: suspend () -> Unit) {
+    private suspend fun persist(
+        settingKey: String,
+        settingValue: String,
+        write: suspend () -> Unit,
+    ) {
         try {
             write()
             _state.value = _state.value.copy(writeError = null)
+            logger?.log(
+                level = LogLevel.Info,
+                tag = LogTag,
+                message = "Updated setting $settingKey=$settingValue",
+                cause = null,
+                context = LogContext(
+                    domain = LogDomain.Library,
+                    operation = "settings_updated",
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to settingKey,
+                        LogContext.EXTRA_SETTING_VALUE to settingValue,
+                    ),
+                ),
+            )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
             _state.value = _state.value.copy(writeError = error.message ?: error.toString())
         }
+    }
+
+    private companion object {
+        const val LogTag = "AggregationSettingsStateHolder"
     }
 }

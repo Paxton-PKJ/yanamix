@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -23,9 +24,11 @@ import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
+import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -80,6 +83,21 @@ fun SyncCenterContent(
     modifier: Modifier = Modifier,
 ) {
     val displayLanguage = LocalAppDisplayLanguage.current
+    val snackbarManager = LocalAppSnackbarManager.current
+    val actionError = (state as? SyncCenterUiState.Content)?.actionError
+    val actionErrorMessage = actionError?.let { presentDomainError(it, displayLanguage) }
+    LaunchedEffect(snackbarManager, actionError, actionErrorMessage) {
+        if (snackbarManager != null && actionError != null && actionErrorMessage != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = actionErrorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "sync-center-action-error",
+                ),
+            )
+            onDismissActionError()
+        }
+    }
     Column(modifier = modifier.fillMaxSize()) {
         HeaderRow(state = state, onClearAll = onClearAll)
         Column(
@@ -93,12 +111,10 @@ fun SyncCenterContent(
                 SyncCenterUiState.Loading -> StatusText(tag = SyncCenterLoadingTestTag, text = loadingText)
 
                 is SyncCenterUiState.Error -> {
-                    AppBanner(
+                    ErrorState(
                         message = presentDomainError(state.error, displayLanguage),
-                        severity = AppBannerSeverity.Error,
-                        actionLabel = retryText,
-                        onAction = onRetryLoad,
-                        actionTestTag = SyncCenterRetryLoadTestTag,
+                        onRetry = onRetryLoad,
+                        retryTestTag = SyncCenterRetryLoadTestTag,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = spacingS)
@@ -107,25 +123,13 @@ fun SyncCenterContent(
                 }
 
                 is SyncCenterUiState.Content -> {
-                    state.actionError?.let { actionError ->
-                        AppBanner(
-                            message = presentDomainError(actionError, displayLanguage),
-                            severity = AppBannerSeverity.Error,
-                            density = AppBannerDensity.Compact,
-                            dismissLabel = closeText,
-                            onDismiss = onDismissActionError,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = spacingS)
-                                .testTag(SyncCenterActionErrorTestTag),
-                        )
-                    }
                     if (state.groups.isEmpty()) {
                         StatusText(tag = SyncCenterEmptyTestTag, text = emptyQueueText)
                     } else {
                         state.groups.forEach { group ->
                             ServerGroupSection(
                                 group = group,
+                                snackbarManager = snackbarManager,
                                 onCancel = onCancel,
                                 onRetry = onRetry,
                                 onDiscard = onDiscard,
@@ -193,11 +197,27 @@ private fun StatusText(tag: String, text: String) {
 @Composable
 private fun ServerGroupSection(
     group: ServerGroup,
+    snackbarManager: AppSnackbarManager?,
     onCancel: (Long) -> Unit,
     onRetry: (Long) -> Unit,
     onDiscard: (Long) -> Unit,
     onReLogin: (serverId: String) -> Unit,
 ) {
+    val blockedText = blockedServerText
+    val reLoginLabel = reLoginText
+    LaunchedEffect(snackbarManager, group.serverId, group.blocked, blockedText, reLoginLabel) {
+        if (snackbarManager != null && group.blocked) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = "${group.serverName}: $blockedText",
+                    severity = AppSnackbarSeverity.Error,
+                    actionLabel = reLoginLabel,
+                    onAction = { onReLogin(group.serverId) },
+                    dedupeKey = "sync-center-blocked:${group.serverId}",
+                ),
+            )
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth().padding(top = spacingM)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -205,17 +225,14 @@ private fun ServerGroupSection(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
-        }
-        if (group.blocked) {
-            AppBanner(
-                message = blockedServerText,
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                actionLabel = reLoginText,
-                onAction = { onReLogin(group.serverId) },
-                actionTestTag = syncGroupReLoginTestTag(group.serverId),
-                modifier = Modifier.fillMaxWidth().padding(vertical = spacingXS),
-            )
+            if (group.blocked) {
+                TextButton(
+                    onClick = { onReLogin(group.serverId) },
+                    modifier = Modifier.testTag(syncGroupReLoginTestTag(group.serverId)),
+                ) {
+                    Text(reLoginLabel)
+                }
+            }
         }
         group.rows.forEach { row ->
             RowItem(row = row, onCancel = onCancel, onRetry = onRetry, onDiscard = onDiscard)

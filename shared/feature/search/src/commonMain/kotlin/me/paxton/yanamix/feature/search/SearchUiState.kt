@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.search
 
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
 import me.paxton.yanamix.ui.foundation.component.MediaItemFilterOptions
@@ -52,7 +53,7 @@ sealed interface SearchUiState {
         override val options: SearchOptions,
         override val displayStyle: MediaCardDisplayStyle,
         override val suggestions: SearchSuggestionUiState,
-        val message: String,
+        val error: DomainError? = null,
         val messageText: UiText? = null,
     ) : SearchUiState
 }
@@ -61,7 +62,7 @@ sealed interface SearchSuggestionUiState {
     data object Loading : SearchSuggestionUiState
     data class Content(val suggestions: List<String>) : SearchSuggestionUiState
     data class Error(
-        val message: String,
+        val error: DomainError? = null,
         val messageText: UiText? = null,
     ) : SearchSuggestionUiState
 }
@@ -69,7 +70,7 @@ sealed interface SearchSuggestionUiState {
 sealed interface SearchFilterOptionsUiState {
     data object Loading : SearchFilterOptionsUiState
     data class Content(val options: AvailableSearchFilters) : SearchFilterOptionsUiState
-    data class Error(val message: String) : SearchFilterOptionsUiState
+    data class Error(val error: DomainError) : SearchFilterOptionsUiState
 }
 
 data class SearchOptions(
