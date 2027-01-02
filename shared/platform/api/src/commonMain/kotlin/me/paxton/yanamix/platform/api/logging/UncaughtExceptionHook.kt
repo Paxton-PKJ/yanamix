@@ -1,17 +1,33 @@
 package me.paxton.yanamix.platform.api.logging
 
+import java.util.concurrent.atomic.AtomicReference
+
 /**
- * Chaining [Thread.UncaughtExceptionHandler] that records uncaught crashes via [crashReporter],
+ * Chaining [Thread.UncaughtExceptionHandler] that records uncaught crashes via [crashReporterProvider],
  * performs a bounded best-effort flush of persisted logs, guards against recursive crashes,
  * and delegates to [previousHandler].
  */
 class CrashUncaughtExceptionHandler(
-    private val crashReporter: CrashReporter,
+    private val crashReporterProvider: () -> CrashReporter,
     private val platformId: String,
     private val flushLogs: () -> Unit = {},
     private val previousHandler: Thread.UncaughtExceptionHandler? = null,
     private val onInternalFailure: (String, Throwable) -> Unit = ::reportCrashWriterFailureToStderr,
 ) : Thread.UncaughtExceptionHandler {
+    constructor(
+        crashReporter: CrashReporter,
+        platformId: String,
+        flushLogs: () -> Unit = {},
+        previousHandler: Thread.UncaughtExceptionHandler? = null,
+        onInternalFailure: (String, Throwable) -> Unit = ::reportCrashWriterFailureToStderr,
+    ) : this(
+        crashReporterProvider = { crashReporter },
+        platformId = platformId,
+        flushLogs = flushLogs,
+        previousHandler = previousHandler,
+        onInternalFailure = onInternalFailure,
+    )
+
     private val handling = object : ThreadLocal<Boolean>() {
         override fun initialValue(): Boolean = false
     }
@@ -25,7 +41,7 @@ class CrashUncaughtExceptionHandler(
             try {
                 @Suppress("DEPRECATION")
                 val threadId = thread.id.toString()
-                crashReporter.record(
+                crashReporterProvider().record(
                     error = throwable,
                     context = mapOf(
                         "source" to "uncaught_exception",
@@ -58,8 +74,8 @@ class CrashUncaughtExceptionHandler(
 
 /**
  * Installs a chaining [CrashUncaughtExceptionHandler] as the JVM default uncaught exception
- * handler. Returns the previously installed handler so callers with explicit teardown can
- * restore it if desired.
+ * handler. Returns a handle that allows late-binding [PlatformLogResources] and [CrashReporter]
+ * after DI initialization completes, as well as restoring the previously installed handler.
  */
 fun installUncaughtExceptionHandler(
     crashReporter: CrashReporter,
@@ -70,20 +86,47 @@ fun installUncaughtExceptionHandler(
     setDefaultHandler: (Thread.UncaughtExceptionHandler?) -> Unit = Thread::setDefaultUncaughtExceptionHandler,
 ): InstalledUncaughtExceptionHandler {
     val previous = getDefaultHandler()
+    val crashReporterRef = AtomicReference(crashReporter)
+    val logResourcesRef = AtomicReference(platformLogResources)
     val installed = CrashUncaughtExceptionHandler(
-        crashReporter = crashReporter,
+        crashReporterProvider = { crashReporterRef.get() },
         platformId = platformId,
-        flushLogs = { platformLogResources?.flushBestEffort(flushTimeoutMillis) },
+        flushLogs = { logResourcesRef.get()?.flushBestEffort(flushTimeoutMillis) },
         previousHandler = previous,
     )
     setDefaultHandler(installed)
-    return InstalledUncaughtExceptionHandler(installed = installed, previous = previous)
+    return InstalledUncaughtExceptionHandler(
+        installed = installed,
+        previous = previous,
+        crashReporterRef = crashReporterRef,
+        logResourcesRef = logResourcesRef,
+    )
 }
 
-class InstalledUncaughtExceptionHandler(
+class InstalledUncaughtExceptionHandler internal constructor(
     val installed: Thread.UncaughtExceptionHandler,
     val previous: Thread.UncaughtExceptionHandler?,
+    private val crashReporterRef: AtomicReference<CrashReporter>,
+    private val logResourcesRef: AtomicReference<PlatformLogResources?>,
 ) {
+    constructor(
+        installed: Thread.UncaughtExceptionHandler,
+        previous: Thread.UncaughtExceptionHandler?,
+    ) : this(
+        installed = installed,
+        previous = previous,
+        crashReporterRef = AtomicReference(NoopCrashReporter),
+        logResourcesRef = AtomicReference(null),
+    )
+
+    fun bindPlatformLogResources(platformLogResources: PlatformLogResources?) {
+        logResourcesRef.set(platformLogResources)
+    }
+
+    fun bindCrashReporter(crashReporter: CrashReporter) {
+        crashReporterRef.set(crashReporter)
+    }
+
     fun restore(
         getDefaultHandler: () -> Thread.UncaughtExceptionHandler? = Thread::getDefaultUncaughtExceptionHandler,
         setDefaultHandler: (Thread.UncaughtExceptionHandler?) -> Unit = Thread::setDefaultUncaughtExceptionHandler,

@@ -14,6 +14,7 @@ import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import org.koin.core.annotation.KoinInternalApi
+import org.koin.dsl.koinApplication
 
 class AndroidAppFileSystemTest {
     @OptIn(KoinInternalApi::class)
@@ -58,6 +59,46 @@ class AndroidAppFileSystemTest {
             )
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crashReporterUsesAndroidTvPlatformIdWhenIsTvIsTrueAndAndroidMobileOtherwise() {
+        val mobileRoot = createTempDirectory("yanamix-android-mobile-crash").toFile()
+        val tvRoot = createTempDirectory("yanamix-android-tv-crash").toFile()
+        try {
+            val mobileApp = koinApplication(createEagerInstances = false) {
+                modules(androidPlatformModule(TestContext(mobileRoot.resolve("files"), mobileRoot.resolve("cache")), isTv = false))
+            }
+            try {
+                val mobileReporter = mobileApp.koin.get<CrashReporter>()
+                assertTrue(mobileReporter is FileCrashReporter)
+                mobileReporter.record(IllegalStateException("mobile-boom"))
+                val mobileCrash = mobileRoot.resolve("files/logs").listFiles()
+                    ?.single { it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                assertTrue(mobileCrash != null, "Expected mobile crash file to be written")
+                assertTrue("platform: android-mobile" in mobileCrash.readText(Charsets.UTF_8))
+            } finally {
+                mobileApp.close()
+            }
+
+            val tvApp = koinApplication(createEagerInstances = false) {
+                modules(androidPlatformModule(TestContext(tvRoot.resolve("files"), tvRoot.resolve("cache")), isTv = true))
+            }
+            try {
+                val tvReporter = tvApp.koin.get<CrashReporter>()
+                assertTrue(tvReporter is FileCrashReporter)
+                tvReporter.record(IllegalStateException("tv-boom"))
+                val tvCrash = tvRoot.resolve("files/logs").listFiles()
+                    ?.single { it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                assertTrue(tvCrash != null, "Expected tv crash file to be written")
+                assertTrue("platform: android-tv" in tvCrash.readText(Charsets.UTF_8))
+            } finally {
+                tvApp.close()
+            }
+        } finally {
+            mobileRoot.deleteRecursively()
+            tvRoot.deleteRecursively()
         }
     }
 

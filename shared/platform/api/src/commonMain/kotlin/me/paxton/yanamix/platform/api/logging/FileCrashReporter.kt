@@ -2,6 +2,8 @@ package me.paxton.yanamix.platform.api.logging
 
 import java.io.File
 import java.util.IdentityHashMap
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetention
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetentionPolicy
 import me.paxton.yanamix.platform.api.system.formatLogFileTimestamp
 
 /**
@@ -22,8 +24,15 @@ class FileCrashReporter(
     private val threadNameProvider: () -> String = { Thread.currentThread().name },
     private val maxStackTraceLines: Int = StackTraceFormatter.DEFAULT_CRASH_MAX_LINES,
     private val maxStackTraceChars: Int = StackTraceFormatter.DEFAULT_CRASH_MAX_CHARS,
+    private val maxRetentionFiles: Int = DEFAULT_MAX_RETENTION_FILES,
+    private val maxRetentionBytes: Long = DEFAULT_MAX_RETENTION_BYTES,
     private val onFailure: (String, Throwable) -> Unit = ::reportCrashWriterFailureToStderr,
 ) : CrashReporter {
+    init {
+        require(maxRetentionFiles > 0) { "maxRetentionFiles must be positive, got $maxRetentionFiles" }
+        require(maxRetentionBytes > 0L) { "maxRetentionBytes must be positive, got $maxRetentionBytes" }
+    }
+
     private val writeLock = Any()
 
     override fun record(error: Throwable, context: Map<String, String>) {
@@ -45,6 +54,7 @@ class FileCrashReporter(
                 ensureDirectory(logsDirectory)
                 val targetFile = resolveCrashFile(logsDirectory, timestampText)
                 targetFile.writeText(reportText, Charsets.UTF_8)
+                pruneRetentionLocked(newlyWrittenFile = targetFile)
             }
         } catch (writeFailure: Throwable) {
             runCatching {
@@ -53,8 +63,58 @@ class FileCrashReporter(
         }
     }
 
+    private fun pruneRetentionLocked(newlyWrittenFile: File) {
+        BoundedFileRetention.prune(
+            directory = logsDirectory,
+            policy = BoundedFileRetentionPolicy(
+                maxFiles = maxRetentionFiles,
+                maxTotalBytes = maxRetentionBytes,
+            ),
+            matches = ::isCrashReportFile,
+            protectedFile = newlyWrittenFile,
+            comparator = CRASH_FILE_COMPARATOR,
+            onFailure = { message, error ->
+                runCatching { onFailure(message, error) }
+            },
+        )
+    }
+
     companion object {
+        const val DEFAULT_MAX_RETENTION_FILES: Int = 20
+        const val DEFAULT_MAX_RETENTION_BYTES: Long = 5L * 1024L * 1024L
+
+        private const val CRASH_FILE_PREFIX = "crash-"
+        private const val CRASH_FILE_SUFFIX = ".txt"
         private const val MAX_CAUSE_CHAIN_DEPTH = 16
+        private val COLLISION_SUFFIX_REGEX = Regex("^(crash-\\d{8}-\\d{6})(?:-(\\d+))?$")
+
+        private val CRASH_FILE_COMPARATOR = compareBy<File>(
+            { it.lastModified() },
+            { parseCrashFileSortKey(it.name).baseName },
+            { parseCrashFileSortKey(it.name).collisionIndex },
+            { it.name },
+        )
+
+        private data class CrashFileSortKey(
+            val baseName: String,
+            val collisionIndex: Int,
+        )
+
+        private fun parseCrashFileSortKey(fileName: String): CrashFileSortKey {
+            val stem = fileName.removeSuffix(CRASH_FILE_SUFFIX)
+            val match = COLLISION_SUFFIX_REGEX.matchEntire(stem)
+            return if (match != null) {
+                CrashFileSortKey(
+                    baseName = match.groupValues[1],
+                    collisionIndex = match.groupValues[2].toIntOrNull() ?: 0,
+                )
+            } else {
+                CrashFileSortKey(baseName = stem, collisionIndex = 0)
+            }
+        }
+
+        internal fun isCrashReportFile(file: File): Boolean =
+            file.isFile && file.name.startsWith(CRASH_FILE_PREFIX) && file.name.endsWith(CRASH_FILE_SUFFIX)
 
         private fun ensureDirectory(directory: File) {
             if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
@@ -63,12 +123,12 @@ class FileCrashReporter(
         }
 
         internal fun resolveCrashFile(directory: File, timestampText: String): File {
-            val baseName = "crash-$timestampText"
-            val primary = File(directory, "$baseName.txt")
+            val baseName = "$CRASH_FILE_PREFIX$timestampText"
+            val primary = File(directory, "$baseName$CRASH_FILE_SUFFIX")
             if (!primary.exists()) return primary
             var suffix = 1
             while (true) {
-                val candidate = File(directory, "$baseName-$suffix.txt")
+                val candidate = File(directory, "$baseName-$suffix$CRASH_FILE_SUFFIX")
                 if (!candidate.exists()) return candidate
                 suffix++
             }
