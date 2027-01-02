@@ -50,7 +50,7 @@ object StackTraceFormatter {
             "${target::class.qualifiedName ?: target::class.simpleName ?: "Throwable"}: ${target.message.orEmpty()}"
         }
 
-        val sanitized = CrashDiagnosticSanitizer.sanitizeText(raw)
+        val sanitized = LogRedactor.redact(raw)
 
         val normalized = sanitized
             .replace("\r\n", "\n")
