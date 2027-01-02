@@ -67,7 +67,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.HeroEdgeScrim
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
@@ -113,7 +115,10 @@ fun PersonDetailsScreen(
             message = appStringResource(AppStrings.person_details_loading),
             visibilityDelay = PageEntryLoadingIndicatorDelay,
         )
-        is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+        is PersonDetailsUiState.Error -> ErrorState(
+            message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is PersonDetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,

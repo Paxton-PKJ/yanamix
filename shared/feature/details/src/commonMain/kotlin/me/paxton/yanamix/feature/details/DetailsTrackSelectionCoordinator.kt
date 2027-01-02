@@ -84,7 +84,7 @@ internal class DetailsTrackSelectionCoordinator(
                                     tracks = null,
                                     sources = emptyList(),
                                     trackPreviewState = TrackPreviewState.Unavailable,
-                                    tracksError = result.error.message,
+                                    tracksError = result.error,
                                 )
                                 onTrackContextChanged()
                             }
@@ -113,7 +113,7 @@ internal class DetailsTrackSelectionCoordinator(
                                     tracks = null,
                                     sources = emptyList(),
                                     trackPreviewState = TrackPreviewState.Unavailable,
-                                    tracksError = result.error.message,
+                                    tracksError = result.error,
                                 )
                                 onTrackContextChanged()
                             }
