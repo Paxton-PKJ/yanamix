@@ -44,6 +44,7 @@ kotlin {
         }
         getByName("desktopMain") {
             dependencies {
+                implementation(projects.shared.platform.api)
                 implementation(libs.mediamp.api)
                 implementation(libs.mediamp.mpv)
                 implementation(libs.compose.runtime)

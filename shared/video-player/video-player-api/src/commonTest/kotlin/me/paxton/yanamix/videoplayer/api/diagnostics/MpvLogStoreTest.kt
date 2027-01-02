@@ -193,13 +193,13 @@ class MpvLogStoreTest {
             store.write(
                 MpvLogLevels.INFO,
                 "ffmpeg",
-                "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY",
+                "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY&x-mediabrowser-token=MB_TOK_1 from C:\\Users\\Alice\\cache",
                 1L,
             )
             store.write(
                 MpvLogLevels.INFO,
                 "ffmpeg",
-                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB",
+                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB at /home/bob/video.mkv",
                 1L,
             )
 
@@ -212,9 +212,14 @@ class MpvLogStoreTest {
             assertTrue(content.contains("Episode 1"))
             assertTrue(content.contains("ffmpeg"))
             assertFalse(content.contains("MPV_SECRET_KEY"))
+            assertFalse(content.contains("MB_TOK_1"))
             assertFalse(content.contains("user:pw123"))
+            assertFalse(content.contains("Alice"))
+            assertFalse(content.contains("bob"))
             assertFalse(content.contains("sampleA"))
             assertFalse(content.contains("sampleB"))
+            assertTrue(content.contains("C:\\Users\\${LogRedactor.REDACTED}\\cache"))
+            assertTrue(content.contains("/home/${LogRedactor.REDACTED}/video.mkv"))
             assertTrue(
                 content.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
             )

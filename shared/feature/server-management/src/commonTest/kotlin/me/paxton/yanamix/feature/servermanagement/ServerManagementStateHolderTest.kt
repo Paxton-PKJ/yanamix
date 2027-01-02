@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -283,9 +284,10 @@ class ServerManagementStateHolderTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun deleteCallbackRunsOnlyAfterSuccess() = runTest {
         val target = server("s1", "第一台").copy(pinnedToSidebar = true)
+        val userId = UserId("user-s1")
         val successRepository = MemoryServerRepository(listOf(target))
         val successCacheStore = MemoryServerCardDetailsCacheStore()
-        successCacheStore.write(ServerCardDetailsCache(serverId = target.id.value, cachedAt = 1L))
+        successCacheStore.write(ServerCardDetailsCache(serverId = target.id.value, userId = userId.value, cachedAt = 1L))
         val successHolder = newHolder(successRepository, successCacheStore)
         advanceUntilIdle()
         var deleted: ServerProfile? = null
@@ -295,14 +297,14 @@ class ServerManagementStateHolderTest {
 
         assertEquals(target, deleted)
         assertTrue(assertIs<ServerManagementUiState.Content>(successHolder.state.value).servers.isEmpty())
-        assertEquals(null, successCacheStore.read(target.id))
+        assertEquals(null, successCacheStore.read(target.id, userId))
 
         val failureRepository = MemoryServerRepository(
             initialServers = listOf(target),
             deleteResult = DomainResult.Failure(DomainError.ExternalFailure("删除失败")),
         )
         val failureCacheStore = MemoryServerCardDetailsCacheStore()
-        failureCacheStore.write(ServerCardDetailsCache(serverId = target.id.value, cachedAt = 1L))
+        failureCacheStore.write(ServerCardDetailsCache(serverId = target.id.value, userId = userId.value, cachedAt = 1L))
         val failureHolder = newHolder(failureRepository, failureCacheStore)
         advanceUntilIdle()
         var failureCalls = 0
@@ -314,7 +316,7 @@ class ServerManagementStateHolderTest {
         val failed = assertIs<ServerManagementUiState.Content>(failureHolder.state.value)
         assertEquals(listOf(target), failed.servers)
         assertTrue(failed.message.orEmpty().contains("网络或服务端异常"))
-        assertNotNull(failureCacheStore.read(target.id))
+        assertNotNull(failureCacheStore.read(target.id, userId))
     }
 
     @Test
@@ -419,8 +421,11 @@ class ServerManagementStateHolderTest {
         private val entries = mutableMapOf<String, ServerCardDetailsCache>()
         var writeCount: Int = 0
             private set
+        var deleteCount: Int = 0
+            private set
 
-        override suspend fun read(serverId: ServerId): ServerCardDetailsCache? = entries[serverId.value]
+        override suspend fun read(serverId: ServerId, expectedUserId: UserId): ServerCardDetailsCache? =
+            entries[serverId.value]?.takeIf { it.userId != null && it.userId == expectedUserId.value }
 
         override suspend fun write(cache: ServerCardDetailsCache) {
             writeCount++
@@ -429,8 +434,11 @@ class ServerManagementStateHolderTest {
 
         override suspend fun delete(serverId: ServerId) {
             deleteFailure?.let { throw it }
+            deleteCount++
             entries.remove(serverId.value)
         }
+
+        fun rawEntry(serverId: ServerId): ServerCardDetailsCache? = entries[serverId.value]
     }
 
     private class MemoryServerRepository(
@@ -493,7 +501,7 @@ class ServerManagementStateHolderTest {
         override suspend fun logout(serverId: ServerId): DomainResult<Unit> {
             if (logoutResult is DomainResult.Success) {
                 storedServers = storedServers.map { server ->
-                    if (server.id == serverId) server.copy(loggedIn = false) else server
+                    if (server.id == serverId) server.copy(loggedIn = false, loggedInUserId = null) else server
                 }
             }
             return logoutResult
@@ -1103,10 +1111,12 @@ class ServerManagementStateHolderTest {
     fun cardRefreshKeepsCachedFieldsThatFailedToRefresh() = runTest {
         // 已有（已过期）缓存：用户名 / 计数 / 最近播放都有值。本次只有 currentUser 成功。
         // 失败字段必须保留旧值，cachedAt 不前移（否则未刷新的旧值会被当作新鲜值再挡 24 小时自动重试）。
-        val server = server("partial", "部分失败服").copy(loggedIn = true)
+        val userId = UserId("user-partial")
+        val server = server("partial", "部分失败服").copy(loggedIn = true, loggedInUserId = userId)
         val oldLastPlayed = kotlin.time.Instant.parse("2026-07-01T00:00:00Z")
         val oldCache = ServerCardDetailsCache(
             serverId = server.id.value,
+            userId = userId.value,
             username = "Old",
             serverVersion = "4.7.0.0",
             movieCount = 3,
@@ -1142,7 +1152,7 @@ class ServerManagementStateHolderTest {
 
         assertEquals(
             oldCache.copy(username = "Alice", serverVersion = "4.8.0.0"),
-            cacheStore.read(server.id),
+            cacheStore.read(server.id, userId),
         )
         // 刷新失败的字段在界面上保留旧缓存值（已过期也保留），失败只经一次性提示告知。
         val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
@@ -1246,9 +1256,17 @@ class ServerManagementStateHolderTest {
     fun cardRefreshWritesNothingWhenNoCompleteValueExists() = runTest {
         // 全部失败：不写。无旧缓存且部分失败：失败字段没有可保留的旧值，写入只会把失败固化成
         // 24 小时有效的 null，同样不写。
-        val allFailed = server("all-failed", "全失败").copy(loggedIn = true)
-        val partialNoCache = server("partial-new", "无缓存部分失败").copy(loggedIn = true)
-        val oldCache = ServerCardDetailsCache(serverId = allFailed.id.value, username = "Old", movieCount = 9, cachedAt = 1L)
+        val allFailedUserId = UserId("user-all-failed")
+        val partialNewUserId = UserId("user-partial-new")
+        val allFailed = server("all-failed", "全失败").copy(loggedIn = true, loggedInUserId = allFailedUserId)
+        val partialNoCache = server("partial-new", "无缓存部分失败").copy(loggedIn = true, loggedInUserId = partialNewUserId)
+        val oldCache = ServerCardDetailsCache(
+            serverId = allFailed.id.value,
+            userId = allFailedUserId.value,
+            username = "Old",
+            movieCount = 9,
+            cachedAt = 1L,
+        )
         val cacheStore = MemoryServerCardDetailsCacheStore()
         cacheStore.write(oldCache)
         val writesBefore = cacheStore.writeCount
@@ -1282,17 +1300,25 @@ class ServerManagementStateHolderTest {
         advanceUntilIdle()
 
         assertEquals(writesBefore, cacheStore.writeCount)
-        assertEquals(oldCache, cacheStore.read(allFailed.id))
-        assertEquals(null, cacheStore.read(partialNoCache.id))
+        assertEquals(oldCache, cacheStore.read(allFailed.id, allFailedUserId))
+        assertEquals(null, cacheStore.read(partialNoCache.id, partialNewUserId))
     }
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun cardRefreshWithAllFieldsSucceededAdvancesCachedAt() = runTest {
-        val server = server("ok", "全成功").copy(loggedIn = true)
+        val userId = UserId("user-ok")
+        val server = server("ok", "全成功").copy(loggedIn = true, loggedInUserId = userId)
         val lastPlayed = kotlin.time.Instant.parse("2026-07-10T08:00:00Z")
         val cacheStore = MemoryServerCardDetailsCacheStore()
-        cacheStore.write(ServerCardDetailsCache(serverId = server.id.value, username = "Old", cachedAt = 1L))
+        cacheStore.write(
+            ServerCardDetailsCache(
+                serverId = server.id.value,
+                userId = userId.value,
+                username = "Old",
+                cachedAt = 1L,
+            ),
+        )
         ServerManagementStateHolder(
             serverRepo = MemoryServerRepository(
                 initialServers = listOf(server),
@@ -1313,7 +1339,8 @@ class ServerManagementStateHolderTest {
 
         advanceUntilIdle()
 
-        val written = assertNotNull(cacheStore.read(server.id))
+        val written = assertNotNull(cacheStore.read(server.id, userId))
+        assertEquals(userId.value, written.userId)
         assertEquals("Alice", written.username)
         assertEquals(5, written.movieCount)
         assertEquals(6, written.seriesCount)
@@ -1324,7 +1351,8 @@ class ServerManagementStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun cardRefreshExecutesThreeRequestsConcurrently() = runTest {
-        val server = server("concurrent", "并发服").copy(loggedIn = true)
+        val userId = UserId("user-concurrent")
+        val server = server("concurrent", "并发服").copy(loggedIn = true, loggedInUserId = userId)
         val lastPlayed = kotlin.time.Instant.parse("2026-07-12T10:00:00Z")
         val d1 = 100L
         val d2 = 250L
@@ -1348,6 +1376,7 @@ class ServerManagementStateHolderTest {
         cacheStore.write(
             ServerCardDetailsCache(
                 serverId = server.id.value,
+                userId = userId.value,
                 username = "Cached",
                 cachedAt = kotlin.time.Clock.System.now().toEpochMilliseconds(),
             ),
@@ -1401,10 +1430,12 @@ class ServerManagementStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun cardRefreshPartialFailurePreservesCacheAndDeterministicFailureOrder() = runTest {
-        val server = server("partial-concurrent", "并发部分失败服").copy(loggedIn = true)
+        val userId = UserId("user-partial-concurrent")
+        val server = server("partial-concurrent", "并发部分失败服").copy(loggedIn = true, loggedInUserId = userId)
         val oldLastPlayed = kotlin.time.Instant.parse("2026-07-01T00:00:00Z")
         val oldCache = ServerCardDetailsCache(
             serverId = server.id.value,
+            userId = userId.value,
             username = "OldUser",
             serverVersion = "4.7.0.0",
             movieCount = 1,
@@ -1455,7 +1486,7 @@ class ServerManagementStateHolderTest {
         // 仅成功的 collectionCounts 合并入缓存，失败字段和 cachedAt 保持旧值。
         assertEquals(
             oldCache.copy(movieCount = 20, seriesCount = 30),
-            cacheStore.read(server.id),
+            cacheStore.read(server.id, userId),
         )
         val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
         assertEquals("OldUser", assertIs<ServerCardFieldState.Ready<String?>>(details.username).value)
@@ -1570,6 +1601,348 @@ class ServerManagementStateHolderTest {
         assertEquals(listOf(true, true), ready.categories.map { it.visible })
         assertEquals(1, preferenceRepo.getCount)
         assertEquals(0, preferenceRepo.setCount)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun accountSwitchOnSameServerIdDoesNotLeakPreviousUserCache() = runTest {
+        val serverId = ServerId("shared-url")
+        val userA = UserId("user-a")
+        val userB = UserId("user-b")
+        val serverAsA = server(serverId.value, "同址服").copy(loggedIn = true, loggedInUserId = userA)
+        val serverAsB = serverAsA.copy(loggedIn = true, loggedInUserId = userB)
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        // 先写入用户 A 的未过期缓存
+        cacheStore.write(
+            ServerCardDetailsCache(
+                serverId = serverId.value,
+                userId = userA.value,
+                username = "Alice",
+                serverVersion = "4.8.0",
+                movieCount = 99,
+                seriesCount = 88,
+                lastPlayedDate = nowMs - 1_000L,
+                cachedAt = nowMs,
+            ),
+        )
+        var currentServers = listOf(serverAsA)
+        val userBLastPlayed = kotlin.time.Instant.parse("2026-08-01T12:00:00Z")
+        val serverRepo = MemoryServerRepository(
+            initialServers = currentServers,
+            initialCurrentUsers = mapOf(
+                serverId to DomainResult.Success(
+                    AuthenticatedUser(
+                        server = serverAsB.copy(serverVersion = "4.9.1"),
+                        profile = UserProfile(userB, "Bob"),
+                        session = AuthSessionRef("session-b"),
+                    ),
+                ),
+            ),
+            onLogin = {
+                currentServers = listOf(serverAsB)
+                DomainResult.Success(
+                    AuthenticatedUser(
+                        server = serverAsB,
+                        profile = UserProfile(userB, "Bob"),
+                        session = AuthSessionRef("session-b"),
+                    ),
+                )
+            },
+        )
+        val holder = ServerManagementStateHolder(
+            serverRepo = object : ServerRepository by serverRepo {
+                override suspend fun servers(): DomainResult<List<ServerProfile>> = DomainResult.Success(currentServers)
+            },
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(serverId to DomainResult.Success(collectionCounts(movieCount = 2, seriesCount = 3))),
+                initialLastPlayedByServer = mapOf(serverId to DomainResult.Success(userBLastPlayed)),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+        advanceUntilIdle()
+        // 初始用户 A 命中缓存
+        val detailsA = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(serverId)
+        assertEquals("Alice", assertIs<ServerCardFieldState.Ready<String?>>(detailsA.username).value)
+
+        // 切换到用户 B 登录同一服务器
+        var authenticated: ServerProfile? = null
+        holder.login(
+            serverName = serverAsB.name,
+            serverUrl = serverAsB.baseUrl,
+            alternateLines = emptyList(),
+            username = "Bob",
+            password = "secret",
+            onAuthenticated = { authenticated = it },
+        )
+        advanceUntilIdle()
+
+        assertEquals(serverAsB, authenticated)
+        assertTrue(cacheStore.deleteCount >= 1)
+        val detailsB = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(serverId)
+        assertEquals("Bob", assertIs<ServerCardFieldState.Ready<String?>>(detailsB.username).value)
+        assertEquals(
+            ServerCardCollectionCounts(movieCount = 2, seriesCount = 3),
+            assertIs<ServerCardFieldState.Ready<ServerCardCollectionCounts>>(detailsB.collectionCounts).value,
+        )
+        assertEquals(userBLastPlayed, assertIs<ServerCardFieldState.Ready<kotlin.time.Instant?>>(detailsB.lastPlayedDate).value)
+        assertNull(cacheStore.read(serverId, userA))
+        val cachedB = assertNotNull(cacheStore.read(serverId, userB))
+        assertEquals(userB.value, cachedB.userId)
+        assertEquals("Bob", cachedB.username)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun partialRefreshFailureDoesNotMergePreviousUsersCache() = runTest {
+        val serverId = ServerId("isolated-partial")
+        val userA = UserId("user-a")
+        val userB = UserId("user-b")
+        val serverAsB = server(serverId.value, "隔离服").copy(loggedIn = true, loggedInUserId = userB)
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        // 磁盘上残留用户 A 的缓存条目
+        val userACache = ServerCardDetailsCache(
+            serverId = serverId.value,
+            userId = userA.value,
+            username = "Alice",
+            serverVersion = "4.8.0",
+            movieCount = 500,
+            seriesCount = 400,
+            lastPlayedDate = 999_999L,
+            cachedAt = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+        )
+        cacheStore.write(userACache)
+        val writesBefore = cacheStore.writeCount
+
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(serverAsB),
+                initialCurrentUsers = mapOf(
+                    serverId to DomainResult.Success(
+                        AuthenticatedUser(
+                            server = serverAsB.copy(serverVersion = "4.9.0"),
+                            profile = UserProfile(userB, "Bob"),
+                            session = AuthSessionRef("session-b"),
+                        ),
+                    ),
+                ),
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(serverId to DomainResult.Failure(DomainError.ExternalFailure("offline"))),
+                initialLastPlayedByServer = mapOf(serverId to DomainResult.Failure(DomainError.ExternalFailure("offline"))),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+        advanceUntilIdle()
+
+        // 未将用户 A 的缓存字段合并给用户 B，也没有写入混合缓存
+        assertEquals(writesBefore, cacheStore.writeCount)
+        assertNull(cacheStore.read(serverId, userB))
+        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(serverId)
+        assertEquals("Bob", assertIs<ServerCardFieldState.Ready<String?>>(details.username).value)
+        assertIs<ServerCardFieldState.Failure>(details.collectionCounts)
+        assertIs<ServerCardFieldState.Failure>(details.lastPlayedDate)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun logoutInvalidatesServerCardCache() = runTest {
+        val userId = UserId("user-logout")
+        val server = server("logout-cache", "登出清缓存服").copy(loggedIn = true, loggedInUserId = userId)
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        cacheStore.write(
+            ServerCardDetailsCache(
+                serverId = server.id.value,
+                userId = userId.value,
+                username = "Alice",
+                cachedAt = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+            ),
+        )
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(initialServers = listOf(server)),
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+        advanceUntilIdle()
+        assertNotNull(cacheStore.rawEntry(server.id))
+
+        var loggedOutCalled = false
+        holder.logout(server) { loggedOutCalled = true }
+        advanceUntilIdle()
+
+        assertTrue(loggedOutCalled)
+        assertNull(cacheStore.rawEntry(server.id))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun staleInFlightRefreshIsDroppedAfterLogout() = runTest {
+        val userId = UserId("user-race-logout")
+        val server = server("race-logout", "登出竞态服").copy(loggedIn = true, loggedInUserId = userId)
+        val userGate = CompletableDeferred<DomainResult<AuthenticatedUser?>>()
+        var cancelledDuringRefresh = false
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(server),
+                onCurrentUser = {
+                    try {
+                        userGate.await()
+                    } catch (e: CancellationException) {
+                        cancelledDuringRefresh = true
+                        throw e
+                    }
+                },
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(server.id to DomainResult.Success(collectionCounts(movieCount = 7, seriesCount = 8))),
+                initialLastPlayedByServer = mapOf(server.id to DomainResult.Success(kotlin.time.Instant.fromEpochMilliseconds(1000L))),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        runCurrent()
+        holder.logout(server) {}
+        runCurrent()
+
+        userGate.complete(
+            DomainResult.Success(
+                AuthenticatedUser(
+                    server = server,
+                    profile = UserProfile(userId, "Alice"),
+                    session = AuthSessionRef("session-a"),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(cancelledDuringRefresh)
+        assertEquals(0, cacheStore.writeCount)
+        assertNull(cacheStore.rawEntry(server.id))
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertFalse(content.servers.single().loggedIn)
+        assertEquals(ServerCardFieldState.NotRequested, content.cardDetails.getValue(server.id).username)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun staleInFlightRefreshIsDroppedAfterDeleteServer() = runTest {
+        val userId = UserId("user-race-delete")
+        val server = server("race-delete", "删除竞态服").copy(loggedIn = true, loggedInUserId = userId)
+        val userGate = CompletableDeferred<DomainResult<AuthenticatedUser?>>()
+        var cancelledDuringRefresh = false
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(server),
+                onCurrentUser = {
+                    try {
+                        userGate.await()
+                    } catch (e: CancellationException) {
+                        cancelledDuringRefresh = true
+                        throw e
+                    }
+                },
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(server.id to DomainResult.Success(collectionCounts(movieCount = 7, seriesCount = 8))),
+                initialLastPlayedByServer = mapOf(server.id to DomainResult.Success(kotlin.time.Instant.fromEpochMilliseconds(1000L))),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        runCurrent()
+        holder.deleteServer(server) {}
+        runCurrent()
+
+        userGate.complete(
+            DomainResult.Success(
+                AuthenticatedUser(
+                    server = server,
+                    profile = UserProfile(userId, "Alice"),
+                    session = AuthSessionRef("session-a"),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(cancelledDuringRefresh)
+        assertEquals(0, cacheStore.writeCount)
+        assertNull(cacheStore.rawEntry(server.id))
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertTrue(content.servers.isEmpty())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun refreshDiscardsResultWhenCurrentUserReturnsMismatchedUserId() = runTest {
+        val expectedUserId = UserId("user-expected")
+        val wrongUserId = UserId("user-other")
+        val server = server("mismatch", "身份不一致服").copy(loggedIn = true, loggedInUserId = expectedUserId)
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(server),
+                initialCurrentUsers = mapOf(
+                    server.id to DomainResult.Success(
+                        AuthenticatedUser(
+                            server = server,
+                            profile = UserProfile(wrongUserId, "WrongUser"),
+                            session = AuthSessionRef("session-wrong"),
+                        ),
+                    ),
+                ),
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(server.id to DomainResult.Success(collectionCounts(movieCount = 5, seriesCount = 6))),
+                initialLastPlayedByServer = mapOf(server.id to DomainResult.Success(kotlin.time.Instant.fromEpochMilliseconds(2000L))),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(0, cacheStore.writeCount)
+        assertNull(cacheStore.rawEntry(server.id))
+        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
+        assertFalse(details.isRefreshing)
+        assertEquals(ServerCardFieldState.Loading, details.username)
     }
 
     private fun authenticatedUser(server: ServerProfile, displayName: String): AuthenticatedUser = AuthenticatedUser(

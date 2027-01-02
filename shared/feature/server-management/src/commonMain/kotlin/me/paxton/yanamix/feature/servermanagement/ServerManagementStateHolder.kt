@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.servermanagement
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,8 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import kotlin.coroutines.coroutineContext
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
@@ -67,6 +70,9 @@ class ServerManagementStateHolder(
     private var cachedCategoryPreference: LibraryCategoryPreference = LibraryCategoryPreference.Empty
     private val usernameVisibilityWriteMutex = Mutex()
     private val lastPlayedVisibilityWriteMutex = Mutex()
+    private val cardRefreshJobs = mutableMapOf<ServerId, Job>()
+    private val cardRefreshGenerations = mutableMapOf<ServerId, Long>()
+    private var nextCardRefreshGeneration: Long = 0L
 
     init {
         scope.launch { load() }
@@ -186,6 +192,9 @@ class ServerManagementStateHolder(
                 )
             ) {
                 is DomainResult.Success -> {
+                    val serverId = result.value.server.id
+                    invalidateCardRefresh(serverId)
+                    deleteCardDetailsCacheSafely(serverId)
                     load()
                     onAuthenticated(result.value.server)
                 }
@@ -224,6 +233,8 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
+                    invalidateCardRefresh(server.id)
+                    deleteCardDetailsCacheSafely(server.id)
                     load(
                         message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message),
                         messageSeverity = ServerManagementMessageSeverity.Success,
@@ -366,6 +377,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.deleteServer(server.id)) {
                 is DomainResult.Success -> {
+                    invalidateCardRefresh(server.id)
                     val cacheDeleteError = try {
                         cacheStore.delete(server.id)
                         null
@@ -830,6 +842,10 @@ class ServerManagementStateHolder(
                     usernameVisibility = usernameVisibility,
                     lastPlayedVisibility = lastPlayedVisibility,
                 )
+                val loggedInServerIds = loadedServers.filter { it.loggedIn }.mapTo(mutableSetOf()) { it.id }
+                cardRefreshJobs.keys.toList()
+                    .filterNot { it in loggedInServerIds }
+                    .forEach { invalidateCardRefresh(it) }
                 loadCardDetails(loadedServers)
             }
             is DomainResult.Failure -> {
@@ -863,8 +879,11 @@ class ServerManagementStateHolder(
         ServerDisplayMode.List
     }
 
-    private suspend fun readCardDetailsCacheSafely(serverId: ServerId): ServerCardDetailsCache? = try {
-        cacheStore.read(serverId)
+    private suspend fun readCardDetailsCacheSafely(
+        serverId: ServerId,
+        expectedUserId: UserId,
+    ): ServerCardDetailsCache? = try {
+        cacheStore.read(serverId, expectedUserId)
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (error: Throwable) {
@@ -880,6 +899,34 @@ class ServerManagementStateHolder(
         } catch (error: Throwable) {
             onSettingsWriteFailure("writeServerCardDetailsCache", error)
         }
+    }
+
+    private suspend fun deleteCardDetailsCacheSafely(serverId: ServerId) {
+        try {
+            cacheStore.delete(serverId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            onSettingsWriteFailure("deleteServerCardDetailsCache", error)
+        }
+    }
+
+    private fun invalidateCardRefresh(serverId: ServerId): Long {
+        cardRefreshJobs.remove(serverId)?.cancel()
+        val generation = ++nextCardRefreshGeneration
+        cardRefreshGenerations[serverId] = generation
+        return generation
+    }
+
+    private fun isCardRefreshStillValid(
+        serverId: ServerId,
+        generation: Long,
+        expectedUserId: UserId?,
+    ): Boolean {
+        if (cardRefreshGenerations[serverId] != generation) return false
+        val server = currentContent()?.servers?.firstOrNull { it.id == serverId } ?: return false
+        if (!server.loggedIn) return false
+        return server.loggedInUserId == expectedUserId
     }
 
     private suspend fun readUsernameVisibilityState(): ServerUsernameVisibilityState = try {
@@ -904,11 +951,15 @@ class ServerManagementStateHolder(
      * 立即从网络拉取最新信息，更新缓存并刷新 UI。同时验证账号登录状态。
      */
     fun refreshServerCardDetails(serverId: ServerId) {
-        scope.launch {
-            val content = currentContent() ?: return@launch
-            val server = content.servers.firstOrNull { it.id == serverId } ?: return@launch
-            if (!server.loggedIn) return@launch
+        val content = currentContent() ?: return
+        val server = content.servers.firstOrNull { it.id == serverId } ?: return
+        if (!server.loggedIn) return
 
+        val expectedUserId = server.loggedInUserId
+        val generation = invalidateCardRefresh(serverId)
+
+        val job = scope.launch {
+            val currentJob = coroutineContext[Job]
             // 标记为刷新中
             updateCardDetails(serverId) { it.copy(isRefreshing = true) }
 
@@ -925,6 +976,13 @@ class ServerManagementStateHolder(
                     )
                 }
 
+                if (!isCardRefreshStillValid(serverId, generation, expectedUserId)) return@launch
+
+                val fetchedUserId = (currentUserResult as? DomainResult.Success)?.value?.profile?.id
+                if (expectedUserId != null && fetchedUserId != null && fetchedUserId != expectedUserId) {
+                    return@launch
+                }
+
                 // 提取数据
                 val username = (currentUserResult as? DomainResult.Success)?.value?.profile?.displayName
                 val serverVersion = (currentUserResult as? DomainResult.Success)?.value?.server?.serverVersion
@@ -939,21 +997,32 @@ class ServerManagementStateHolder(
                 val lastPlayedSucceeded = lastPlayedResult is DomainResult.Success
                 val countsSucceeded = countsResult is DomainResult.Success
                 val allSucceeded = userSucceeded && lastPlayedSucceeded && countsSucceeded
+                val cacheUserId = expectedUserId ?: fetchedUserId
                 // 有字段失败时才读一次已存缓存：既供部分成功合并，也作为界面上失败字段的旧值来源。
-                val storedCache = if (allSucceeded) null else readCardDetailsCacheSafely(serverId)
+                val storedCache = if (allSucceeded || cacheUserId == null) {
+                    null
+                } else {
+                    readCardDetailsCacheSafely(serverId, cacheUserId)
+                }
+                if (!isCardRefreshStillValid(serverId, generation, expectedUserId)) return@launch
+
                 val cache = if (allSucceeded) {
-                    ServerCardDetailsCache(
-                        serverId = serverId.value,
-                        username = username,
-                        serverVersion = serverVersion,
-                        movieCount = counts?.movieCount,
-                        seriesCount = counts?.seriesCount,
-                        lastPlayedDate = lastPlayedDate?.toEpochMilliseconds(),
-                        cachedAt = now.toEpochMilliseconds(),
-                    )
+                    cacheUserId?.let {
+                        ServerCardDetailsCache(
+                            serverId = serverId.value,
+                            userId = it.value,
+                            username = username,
+                            serverVersion = serverVersion,
+                            movieCount = counts?.movieCount,
+                            seriesCount = counts?.seriesCount,
+                            lastPlayedDate = lastPlayedDate?.toEpochMilliseconds(),
+                            cachedAt = now.toEpochMilliseconds(),
+                        )
+                    }
                 } else if (userSucceeded || lastPlayedSucceeded || countsSucceeded) {
                     storedCache?.let { previous ->
                         previous.copy(
+                            userId = cacheUserId?.value ?: previous.userId,
                             username = if (userSucceeded) username else previous.username,
                             serverVersion = if (userSucceeded) serverVersion else previous.serverVersion,
                             movieCount = if (countsSucceeded) counts?.movieCount else previous.movieCount,
@@ -969,6 +1038,7 @@ class ServerManagementStateHolder(
                     null
                 }
                 cache?.let { writeCardDetailsCacheSafely(it) }
+                if (!isCardRefreshStillValid(serverId, generation, expectedUserId)) return@launch
 
                 // 更新卡片详情状态：失败字段保留旧值（本页已显示的 Ready 优先，其次已存缓存，即使已过期），
                 // 两者都没有时才显示失败；失败只经 notifyCardRefreshFailed 一次性提示，不清空卡片。
@@ -1037,10 +1107,18 @@ class ServerManagementStateHolder(
                     )
                 }
             } finally {
-                updateCardDetails(serverId) {
-                    if (it.isRefreshing) it.copy(isRefreshing = false) else it
+                if (cardRefreshJobs[serverId] === currentJob) {
+                    cardRefreshJobs.remove(serverId)
+                }
+                if (cardRefreshGenerations[serverId] == generation) {
+                    updateCardDetails(serverId) {
+                        if (it.isRefreshing) it.copy(isRefreshing = false) else it
+                    }
                 }
             }
+        }
+        if (job.isActive) {
+            cardRefreshJobs[serverId] = job
         }
     }
 
@@ -1067,42 +1145,60 @@ class ServerManagementStateHolder(
 
     private fun loadCardDetails(servers: List<ServerProfile>) {
         servers.filter { it.loggedIn }.forEach { server ->
-            scope.launch {
-                // 1. 先尝试读取缓存
-                val cache = readCardDetailsCacheSafely(server.id)
-                val now = kotlin.time.Clock.System.now()
-                val cacheExpired = cache?.let {
-                    ServerCardDetailsCache.isExpired(
-                        cachedAt = kotlin.time.Instant.fromEpochMilliseconds(it.cachedAt),
-                        now = now,
-                    )
-                } ?: true
-
-                // 2. 如果缓存有效，立即显示缓存数据
-                if (cache != null && !cacheExpired) {
-                    val cachedAt = kotlin.time.Instant.fromEpochMilliseconds(cache.cachedAt)
-                    cache.serverVersion?.let { updateServerVersion(server.id, it) }
-                    updateCardDetails(server.id) {
-                        it.copy(
-                            username = ServerCardFieldState.Ready(cache.username),
-                            lastPlayedDate = ServerCardFieldState.Ready(
-                                cache.lastPlayedDate?.let { ms -> kotlin.time.Instant.fromEpochMilliseconds(ms) },
-                            ),
-                            collectionCounts = ServerCardFieldState.Ready(
-                                ServerCardCollectionCounts(
-                                    movieCount = cache.movieCount,
-                                    seriesCount = cache.seriesCount,
-                                ),
-                            ),
-                            serverVersion = cache.serverVersion,
-                            cachedAt = cachedAt,
-                        )
+            val expectedUserId = server.loggedInUserId
+            val generation = invalidateCardRefresh(server.id)
+            val job = scope.launch {
+                val currentJob = coroutineContext[Job]
+                try {
+                    // 1. 先尝试读取缓存
+                    val cache = expectedUserId?.let { readCardDetailsCacheSafely(server.id, it) }
+                    if (!isCardRefreshStillValid(server.id, generation, expectedUserId)) {
+                        return@launch
                     }
-                    return@launch
-                }
+                    val now = kotlin.time.Clock.System.now()
+                    val cacheExpired = cache?.let {
+                        ServerCardDetailsCache.isExpired(
+                            cachedAt = kotlin.time.Instant.fromEpochMilliseconds(it.cachedAt),
+                            now = now,
+                        )
+                    } ?: true
 
-                // 3. 缓存不存在或已过期，自动触发刷新
-                refreshServerCardDetails(server.id)
+                    // 2. 如果缓存有效，立即显示缓存数据
+                    if (cache != null && !cacheExpired) {
+                        val cachedAt = kotlin.time.Instant.fromEpochMilliseconds(cache.cachedAt)
+                        cache.serverVersion?.let { updateServerVersion(server.id, it) }
+                        updateCardDetails(server.id) {
+                            it.copy(
+                                username = ServerCardFieldState.Ready(cache.username),
+                                lastPlayedDate = ServerCardFieldState.Ready(
+                                    cache.lastPlayedDate?.let { ms -> kotlin.time.Instant.fromEpochMilliseconds(ms) },
+                                ),
+                                collectionCounts = ServerCardFieldState.Ready(
+                                    ServerCardCollectionCounts(
+                                        movieCount = cache.movieCount,
+                                        seriesCount = cache.seriesCount,
+                                    ),
+                                ),
+                                serverVersion = cache.serverVersion,
+                                cachedAt = cachedAt,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    // 3. 缓存不存在或已过期，自动触发刷新
+                    if (cardRefreshJobs[server.id] === currentJob) {
+                        cardRefreshJobs.remove(server.id)
+                    }
+                    refreshServerCardDetails(server.id)
+                } finally {
+                    if (cardRefreshJobs[server.id] === currentJob) {
+                        cardRefreshJobs.remove(server.id)
+                    }
+                }
+            }
+            if (job.isActive) {
+                cardRefreshJobs[server.id] = job
             }
         }
     }

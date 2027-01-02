@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.servermanagement
 
 import kotlinx.serialization.Serializable
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
 
@@ -14,6 +15,7 @@ import kotlin.time.Instant
 @Serializable
 data class ServerCardDetailsCache(
     val serverId: String,
+    val userId: String? = null,
     val username: String? = null,
     val serverVersion: String? = null,
     val movieCount: Int? = null,
@@ -36,7 +38,7 @@ data class ServerCardDetailsCache(
  * 由 app-shell 注入具体实现（基于 SettingsStore 或专用 KV 存储）。
  */
 interface ServerCardDetailsCacheStore {
-    suspend fun read(serverId: ServerId): ServerCardDetailsCache?
+    suspend fun read(serverId: ServerId, expectedUserId: UserId): ServerCardDetailsCache?
     suspend fun write(cache: ServerCardDetailsCache)
     suspend fun delete(serverId: ServerId)
 }

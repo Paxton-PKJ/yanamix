@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.cache
 
 import app.cash.sqldelight.Query
+import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlPreparedStatement
@@ -62,9 +63,10 @@ internal class SerializedWriteSqliteDriver(
      * 生产只有这一个取值，故不是故障开关（工单 §4）。
      */
     private val connect: (String, Properties) -> Connection = ::openSqliteConnection,
-) : JdbcDriver() {
+) : JdbcDriver(), ReadSnapshotSqlDriver {
     private val url = "jdbc:sqlite:${databaseFile.absolutePath}"
     private val connections = ThreadLocal<Connection>()
+    private val readTransactionConnection = ThreadLocal<Connection?>()
     private val listeners = linkedMapOf<String, MutableSet<Query.Listener>>()
 
     /** 应用级写锁。公平：等待者按到达顺序获得，避免长等待者被后来者反复插队。无等待超时。 */
@@ -204,9 +206,66 @@ internal class SerializedWriteSqliteDriver(
         }
     }
 
+    // ---------- 只读快照事务 ----------
+
+    /**
+     * 在非阻塞只读快照事务内执行 [body]（`PRAGMA query_only = ON` + `BEGIN DEFERRED TRANSACTION`）。
+     *
+     * - 不获取 [writeLock]，允许与在途写事务在 WAL 模式下并发读取同一快照；
+     * - 当前线程若已处于外层只读事务或写事务中，则直接复用外层事务与连接；
+     * - 事务结束（正常返回或异常抛出）时一律结束事务并关闭连接，不留长活读游标阻挡 WAL checkpoint（ADR-0074）；
+     * - 活动只读事务内禁止任何写语句（[execute]）或写事务（[newTransaction] / [beginTransaction]）。
+     */
+    override fun <R> withReadTransaction(body: () -> R): R {
+        if (readTransactionConnection.get() != null || transaction != null) {
+            return body()
+        }
+        val connection = connect(url, properties)
+        var transactionStarted = false
+        var bodyFailure: Throwable? = null
+        try {
+            connection.prepareStatement(ENABLE_QUERY_ONLY).use(PreparedStatement::execute)
+            connection.prepareStatement(BEGIN_DEFERRED_TRANSACTION).use(PreparedStatement::execute)
+            transactionStarted = true
+            readTransactionConnection.set(connection)
+            return body()
+        } catch (error: Throwable) {
+            bodyFailure = error
+            throw error
+        } finally {
+            readTransactionConnection.remove()
+            val endFailure = if (transactionStarted) {
+                if (bodyFailure == null) endReadTransactionStatement(connection) else rollbackStatement(connection)
+            } else {
+                null
+            }
+            val closeFailure = closeReadConnection(connection)
+            if (bodyFailure != null) {
+                bodyFailure.attachSuppressed(endFailure)
+                bodyFailure.attachSuppressed(closeFailure)
+            } else {
+                if (endFailure != null) {
+                    logReadFailure(phase = PHASE_COMMIT, error = endFailure, additionalCloseFailure = closeFailure)
+                } else if (closeFailure != null) {
+                    logReadFailure(phase = PHASE_CLOSE, error = closeFailure)
+                }
+            }
+        }
+    }
+
     // ---------- 事务 ----------
 
+    override fun newTransaction(): QueryResult<Transacter.Transaction> {
+        check(readTransactionConnection.get() == null) {
+            "Cannot start a write transaction inside an active read-only snapshot transaction."
+        }
+        return super.newTransaction()
+    }
+
     override fun Connection.beginTransaction() {
+        check(readTransactionConnection.get() == null) {
+            "Cannot start a write transaction inside an active read-only snapshot transaction."
+        }
         // 只有最外层事务会走到这里（JdbcDriver.newTransaction 仅在 enclosing == null 时调用），
         // 因此下面的失败复位与解锁都只作用于最外层。
         //
@@ -314,6 +373,9 @@ internal class SerializedWriteSqliteDriver(
         parameters: Int,
         binders: (SqlPreparedStatement.() -> Unit)?,
     ): QueryResult<Long> {
+        check(readTransactionConnection.get() == null) {
+            "Cannot execute a write statement inside an active read-only snapshot transaction."
+        }
         if (transaction != null) return super.execute(identifier, sql, parameters, binders)
         return withStandaloneConnection(holdWriteLock = true) { connection ->
             QueryResult.Value(
@@ -331,6 +393,13 @@ internal class SerializedWriteSqliteDriver(
         parameters: Int,
         binders: (SqlPreparedStatement.() -> Unit)?,
     ): QueryResult<R> {
+        readTransactionConnection.get()?.let { connection ->
+            return connection.prepareStatement(sql).use { statement ->
+                JdbcPreparedStatement(statement)
+                    .apply { if (binders != null) binders() }
+                    .executeQuery(mapper)
+            }
+        }
         // 读不取写锁：本单只串行化写入（ADR-0073 §3）。
         if (transaction != null) return super.executeQuery(identifier, sql, mapper, parameters, binders)
         return withStandaloneConnection(holdWriteLock = false) { connection ->
@@ -466,6 +535,20 @@ internal class SerializedWriteSqliteDriver(
     /** 一次尝试，不新增重试循环。 */
     private fun rollbackStatement(connection: Connection): Throwable? = try {
         connection.prepareStatement(ROLLBACK_TRANSACTION).use(PreparedStatement::execute)
+        null
+    } catch (error: Throwable) {
+        error
+    }
+
+    private fun endReadTransactionStatement(connection: Connection): Throwable? = try {
+        connection.prepareStatement(END_TRANSACTION).use(PreparedStatement::execute)
+        null
+    } catch (error: Throwable) {
+        error
+    }
+
+    private fun closeReadConnection(connection: Connection): Throwable? = try {
+        connection.close()
         null
     } catch (error: Throwable) {
         error
@@ -632,6 +715,42 @@ internal class SerializedWriteSqliteDriver(
         else -> "Database write"
     }
 
+    private fun logReadFailure(
+        phase: String,
+        error: Throwable,
+        additionalCloseFailure: Throwable? = null,
+    ) {
+        logReadFailureEntry(phase = phase, error = error)
+        if (additionalCloseFailure != null) {
+            logReadFailureEntry(phase = PHASE_CLOSE, error = additionalCloseFailure)
+        }
+    }
+
+    private fun logReadFailureEntry(phase: String, error: Throwable) {
+        val description = "${error::class.simpleName}: ${error.message}"
+        logger.log(
+            level = LogLevel.Error,
+            tag = LOG_TAG,
+            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese ->
+                    "数据库只读事务 $phase 失败：$description"
+                else ->
+                    "Database read transaction $phase failed: $description"
+            },
+            cause = error,
+            context = LogContext(
+                domain = null,
+                operation = readOperation(),
+                extras = mapOf(LogContext.EXTRA_DB_WRITE_PHASE to phase),
+            ),
+        )
+    }
+
+    private fun readOperation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "数据库读取"
+        else -> "Database read"
+    }
+
     // ---------- 日志：日志模式 ----------
 
     /**
@@ -762,6 +881,8 @@ internal class SerializedWriteSqliteDriver(
     private companion object {
         const val LOG_TAG = "SerializedWriteSqliteDriver"
         const val BEGIN_IMMEDIATE_TRANSACTION = "BEGIN IMMEDIATE TRANSACTION"
+        const val BEGIN_DEFERRED_TRANSACTION = "BEGIN DEFERRED TRANSACTION"
+        const val ENABLE_QUERY_ONLY = "PRAGMA query_only = ON"
         const val END_TRANSACTION = "END TRANSACTION"
         const val ROLLBACK_TRANSACTION = "ROLLBACK TRANSACTION"
         const val REQUEST_WAL_JOURNAL_MODE = "PRAGMA journal_mode=WAL"
