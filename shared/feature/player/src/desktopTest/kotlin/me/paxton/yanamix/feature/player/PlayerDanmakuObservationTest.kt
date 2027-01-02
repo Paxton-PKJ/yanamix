@@ -1,14 +1,24 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -420,7 +430,9 @@ class PlayerDanmakuObservationTest {
         val media = testMedia(id = "ep-1", title = "Frieren")
         lateinit var capturedPanelState: DanmakuPanelState
 
+        mainClock.autoAdvance = false
         setContent {
+            val snackbarManager = remember { AppSnackbarManager() }
             val controller = rememberPlayerDanmakuController(
                 player = FakeMediaPlayer(),
                 media = media,
@@ -431,8 +443,17 @@ class PlayerDanmakuObservationTest {
                 logger = storageLogger,
             )
             capturedPanelState = controller.panelState
-            controller.panelContent()
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    controller.panelContent()
+                    AppSnackbarHost(
+                        manager = snackbarManager,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
         }
+        mainClock.advanceTimeBy(1_000)
         waitForIdle()
 
         // config/fonts/blocklist 均健康，仅 danmaku.sources 损坏。
@@ -444,11 +465,13 @@ class PlayerDanmakuObservationTest {
 
         // 打开手动选择弹窗并首次搜索：应展示安全的本地化设置读取失败提示，而不是回到空占位。
         onNodeWithText("手动选择").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
         onNodeWithContentDescription("搜索").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
-        onNodeWithText("弹幕源设置读取失败", substring = true).assertExists()
+        onNodeWithText("弹幕源设置读取失败", substring = true).assertIsDisplayed()
         runOnIdle {
             assertTrue(writes.isEmpty(), "手动搜索失败后不得补写或覆盖原始 sources 配置")
         }
@@ -458,6 +481,7 @@ class PlayerDanmakuObservationTest {
             sourcesCorrupt = false
         }
         onNodeWithContentDescription("搜索").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
         onNodeWithText("弹幕源设置读取失败", substring = true).assertDoesNotExist()
@@ -468,9 +492,10 @@ class PlayerDanmakuObservationTest {
             sourcesCorrupt = true
         }
         onNodeWithContentDescription("搜索").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
-        onNodeWithText("弹幕源设置读取失败", substring = true).assertExists()
+        onNodeWithText("弹幕源设置读取失败", substring = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { storageLogger.close() }
         val snapshot = synchronized(entries) { entries.toList() }
@@ -611,7 +636,9 @@ class PlayerDanmakuObservationTest {
         }
         lateinit var capturedPanelState: DanmakuPanelState
 
+        mainClock.autoAdvance = false
         setContent {
+            val snackbarManager = remember { AppSnackbarManager() }
             val controller = rememberPlayerDanmakuController(
                 player = FakeMediaPlayer(),
                 media = testMedia(id = "ep-3", title = "Frieren"),
@@ -621,29 +648,42 @@ class PlayerDanmakuObservationTest {
                 danmakuFontStore = FontStore,
             )
             capturedPanelState = controller.panelState
-            controller.panelContent()
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    controller.panelContent()
+                    AppSnackbarHost(
+                        manager = snackbarManager,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
         }
+        mainClock.advanceTimeBy(1_000)
         waitForIdle()
 
         onNodeWithText("手动选择").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
         onNodeWithContentDescription("搜索").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
         val netError = assertNotNull(capturedPanelState.manualSearchError)
         assertTrue("网络" in netError, "网络失败应展示网络异常提示: $netError")
         assertTrue("设置读取失败" !in netError, "网络失败不得统一标为设置读取失败: $netError")
         assertTrue(secretUrl !in netError, "面板错误不得透传原始 URL: $netError")
-        onNodeWithText("网络异常", substring = true).assertExists()
+        onNodeWithText("网络异常", substring = true).assertIsDisplayed()
 
         nextFailure = me.paxton.yanamix.domain.error.DomainError.ResponseFailure("bad gateway $secretUrl", statusCode = 502)
         onNodeWithContentDescription("搜索").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
         val responseError = assertNotNull(capturedPanelState.manualSearchError)
         assertTrue("502" in responseError, "响应异常应保留必要状态码: $responseError")
         assertTrue("设置读取失败" !in responseError, "响应异常不得标为设置读取失败: $responseError")
         assertTrue(secretUrl !in responseError, "面板错误不得透传原始 URL: $responseError")
+        onNodeWithText("502", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -697,7 +737,9 @@ class PlayerDanmakuObservationTest {
         val media = testMedia(id = "ep-panel-33", title = "Frieren")
         lateinit var capturedPanelState: DanmakuPanelState
 
+        mainClock.autoAdvance = false
         setContent {
+            val snackbarManager = remember { AppSnackbarManager() }
             val controller = rememberPlayerDanmakuController(
                 player = FakeMediaPlayer(),
                 media = media,
@@ -708,16 +750,27 @@ class PlayerDanmakuObservationTest {
                 logger = storageLogger,
             )
             capturedPanelState = controller.panelState
-            controller.panelContent()
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    controller.panelContent()
+                    AppSnackbarHost(
+                        manager = snackbarManager,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
         }
+        mainClock.advanceTimeBy(1_000)
         waitForIdle()
 
         onNodeWithText("手动选择").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
         onNodeWithContentDescription("搜索").performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
-        onNodeWithText("HTTP 502", substring = true).assertExists()
+        onNodeWithText("HTTP 502", substring = true).assertIsDisplayed()
         onNodeWithText(secretHost, substring = true).assertDoesNotExist()
         onNodeWithText("panel_marker_33", substring = true).assertDoesNotExist()
         onNodeWithText("panel_sig_33", substring = true).assertDoesNotExist()
