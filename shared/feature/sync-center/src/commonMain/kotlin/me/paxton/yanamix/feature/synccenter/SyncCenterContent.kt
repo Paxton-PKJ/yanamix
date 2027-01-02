@@ -18,18 +18,28 @@ import androidx.compose.ui.platform.testTag
 import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.appPluralStringResource
 
 internal const val SyncCenterLoadingTestTag = "sync-empty-loading"
 internal const val SyncCenterEmptyTestTag = "sync-empty-none"
+internal const val SyncCenterErrorTestTag = "sync-empty-error"
+internal const val SyncCenterRetryLoadTestTag = "sync-retry-load"
+internal const val SyncCenterActionErrorTestTag = "sync-action-error"
 internal const val SyncClearTestTag = "sync-clear"
 internal const val SyncClearConfirmTestTag = "sync-clear-confirm"
 
@@ -65,8 +75,11 @@ fun SyncCenterContent(
     onConfirmClear: () -> Unit,
     onDismissClear: () -> Unit,
     onReLogin: (serverId: String) -> Unit,
+    onRetryLoad: () -> Unit = {},
+    onDismissActionError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val displayLanguage = LocalAppDisplayLanguage.current
     Column(modifier = modifier.fillMaxSize()) {
         HeaderRow(state = state, onClearAll = onClearAll)
         Column(
@@ -79,7 +92,34 @@ fun SyncCenterContent(
             when (state) {
                 SyncCenterUiState.Loading -> StatusText(tag = SyncCenterLoadingTestTag, text = loadingText)
 
-                is SyncCenterUiState.Content ->
+                is SyncCenterUiState.Error -> {
+                    AppBanner(
+                        message = presentDomainError(state.error, displayLanguage),
+                        severity = AppBannerSeverity.Error,
+                        actionLabel = retryText,
+                        onAction = onRetryLoad,
+                        actionTestTag = SyncCenterRetryLoadTestTag,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = spacingS)
+                            .testTag(SyncCenterErrorTestTag),
+                    )
+                }
+
+                is SyncCenterUiState.Content -> {
+                    state.actionError?.let { actionError ->
+                        AppBanner(
+                            message = presentDomainError(actionError, displayLanguage),
+                            severity = AppBannerSeverity.Error,
+                            density = AppBannerDensity.Compact,
+                            dismissLabel = closeText,
+                            onDismiss = onDismissActionError,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = spacingS)
+                                .testTag(SyncCenterActionErrorTestTag),
+                        )
+                    }
                     if (state.groups.isEmpty()) {
                         StatusText(tag = SyncCenterEmptyTestTag, text = emptyQueueText)
                     } else {
@@ -93,6 +133,7 @@ fun SyncCenterContent(
                             )
                         }
                     }
+                }
             }
         }
     }
@@ -164,19 +205,17 @@ private fun ServerGroupSection(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
-            if (group.blocked) {
-                Text(
-                    text = blockedServerText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(
-                    onClick = { onReLogin(group.serverId) },
-                    modifier = Modifier.testTag(syncGroupReLoginTestTag(group.serverId)),
-                ) {
-                    Text(reLoginText)
-                }
-            }
+        }
+        if (group.blocked) {
+            AppBanner(
+                message = blockedServerText,
+                severity = AppBannerSeverity.Error,
+                density = AppBannerDensity.Compact,
+                actionLabel = reLoginText,
+                onAction = { onReLogin(group.serverId) },
+                actionTestTag = syncGroupReLoginTestTag(group.serverId),
+                modifier = Modifier.fillMaxWidth().padding(vertical = spacingXS),
+            )
         }
         group.rows.forEach { row ->
             RowItem(row = row, onCancel = onCancel, onRetry = onRetry, onDiscard = onDiscard)
@@ -292,6 +331,7 @@ private fun ClearQueueDialog(inFlightCount: Int, onConfirm: () -> Unit, onDismis
 private val syncTitleText: String @Composable get() = appStringResource(AppStrings.sync_center_title)
 private val clearText: String @Composable get() = appStringResource(AppStrings.sync_center_clear)
 private val cancelText: String @Composable get() = appStringResource(AppStrings.common_cancel)
+private val closeText: String @Composable get() = appStringResource(AppStrings.common_close)
 private val retryText: String @Composable get() = appStringResource(AppStrings.sync_center_retry)
 private val discardText: String @Composable get() = appStringResource(AppStrings.sync_center_discard)
 private val reLoginText: String @Composable get() = appStringResource(AppStrings.sync_center_relogin)

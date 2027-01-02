@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
@@ -19,10 +20,13 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogLevel
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.ui.DanmakuHost
 import me.paxton.yanamix.danmaku.ui.DanmakuHostState
 import me.paxton.yanamix.danmaku.ui.DanmakuPlaybackDiagnosticEvent
+import me.paxton.yanamix.danmaku.ui.LocalDanmakuDiagnosticLogger
 import me.paxton.yanamix.danmaku.ui.rememberDanmakuHostState
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -133,7 +137,11 @@ internal fun rememberPlayerDanmakuController(
 
     panelState.updateConfig(config)
 
-    val danmakuState = rememberDanmakuHostState(if (diagnosticStrokeOff) config.copy(strokeWidth = 0f) else config)
+    val danmakuDiagnosticLogger = remember(logger) { logger.toDanmakuDiagnosticLogger() }
+    val danmakuState = rememberDanmakuHostState(
+        config = if (diagnosticStrokeOff) config.copy(strokeWidth = 0f) else config,
+        diagnosticLogger = danmakuDiagnosticLogger,
+    )
     // 字体/粗体解析放在 danmakuContent lambda 内（见 lambda 处注释），不在此外层作用域解析。
     // 不在此保留 `resolvedDanmaku` 副本：弹幕数据的唯一持有者就是 Host 的 `DanmakuHostState`（各加载路径
     // 经 repopulate 装载），seek 由 `danmakuState.seek(posMs)` 在已装载数据上换位置——不再需要（也不再允许）
@@ -209,11 +217,10 @@ internal fun rememberPlayerDanmakuController(
     // 消失，emitNewDanmaku 后续用新谓词跳过）。不放 danmakuContent lambda 内：lambda 实际在 overlay 独立 composition
     // invoke，跨 composition 订阅 collectAsState 不可靠（字体靠同 composition 的 danmakuState.config 生效，不能证明
     // blocklist 跨 composition 订阅成立）。setBlockPredicate 是普通函数，可在 LaunchedEffect 调用，无需走 composable 参数。
-    LaunchedEffect(blocklist) {
+    LaunchedEffect(blocklist, logger) {
         val active = blocklist.filter { it.enabled }
         val keywords = active.filterNot { it.isRegex }.map { it.pattern }
-        val regexes = active.filter { it.isRegex }
-            .mapNotNull { runCatching { Regex(it.pattern) }.getOrNull() }
+        val regexes = compileBlocklistRegexes(active, logger)
         danmakuState.setBlockPredicate { danmaku ->
             val text = danmaku.text
             keywords.any { text.contains(it, ignoreCase = true) } ||
@@ -308,7 +315,9 @@ internal fun rememberPlayerDanmakuController(
             val fontFamily = rememberFontFamilyFromFile(
                 selectedFont?.let { danmakuFontStore.fontFile(it.fileName).value },
             )
-            DanmakuHost(state = danmakuState, fontFamily = fontFamily, bold = liveConfig.bold)
+            CompositionLocalProvider(LocalDanmakuDiagnosticLogger provides danmakuDiagnosticLogger) {
+                DanmakuHost(state = danmakuState, fontFamily = fontFamily, bold = liveConfig.bold)
+            }
         }
     } else {
         null
@@ -420,6 +429,24 @@ internal suspend fun collectPlayerDanmakuEvents(
 }
 
 internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.Danmaku)
+
+internal fun AppLogger?.toDanmakuDiagnosticLogger(): DanmakuDiagnosticLogger {
+    val appLogger = this ?: return DanmakuDiagnosticLogger.Noop
+    return DanmakuDiagnosticLogger { level, tag, message, cause ->
+        appLogger.log(
+            level = when (level) {
+                DanmakuDiagnosticLogLevel.Debug -> LogLevel.Debug
+                DanmakuDiagnosticLogLevel.Info -> LogLevel.Info
+                DanmakuDiagnosticLogLevel.Warning -> LogLevel.Warning
+                DanmakuDiagnosticLogLevel.Error -> LogLevel.Error
+            },
+            tag = tag,
+            message = message,
+            cause = cause,
+            context = danmakuUiLogContext(),
+        )
+    }
+}
 
 /**
  * 播放器弹幕编排的受监督子作用域：以 `SupervisorJob` 隔离单条装载/搜索/计数/设置写入异常，

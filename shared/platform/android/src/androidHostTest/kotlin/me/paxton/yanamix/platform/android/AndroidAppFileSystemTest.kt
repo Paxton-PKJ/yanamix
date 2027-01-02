@@ -5,8 +5,12 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.FileCrashReporter
+import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import org.koin.core.annotation.KoinInternalApi
@@ -32,6 +36,29 @@ class AndroidAppFileSystemTest {
             tokenStoreFactory.beanDefinition.callbacks.onClose != null,
             "androidPlatformModule must register onClose lifecycle hook for CachingTokenStore",
         )
+    }
+
+    @OptIn(KoinInternalApi::class)
+    @Test
+    fun crashReporterResolvesToFileCrashReporterInsteadOfNoop() {
+        val root = createTempDirectory("yanamix-android-crash-binding").toFile()
+        try {
+            val module = androidPlatformModule(TestContext(root.resolve("files"), root.resolve("cache")))
+            val crashFactory = module.mappings.values.firstOrNull { factory ->
+                factory.beanDefinition.primaryType == FileCrashReporter::class &&
+                    CrashReporter::class in factory.beanDefinition.secondaryTypes
+            }
+            assertTrue(
+                crashFactory != null,
+                "androidPlatformModule must bind FileCrashReporter to CrashReporter",
+            )
+            assertFalse(
+                module.mappings.values.any { it.beanDefinition.primaryType == NoopCrashReporter::class },
+                "androidPlatformModule must not bind NoopCrashReporter",
+            )
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

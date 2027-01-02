@@ -22,6 +22,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -42,6 +43,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationBadge
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationBadgeSeverity
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import org.junit.Rule
 import org.junit.Test
@@ -132,7 +134,7 @@ class StatusLiveRegionDesktopTest {
     }
 
     @Test
-    fun loadingEmptyAndErrorStatesExposePoliteLiveRegionsAndExcludeDecorativeBang() {
+    fun loadingEmptyUsePoliteAndErrorStateUsesAssertiveLiveRegionAndExcludesDecorativeBang() {
         var mode by mutableStateOf("loading")
 
         composeRule.setContent {
@@ -156,7 +158,7 @@ class StatusLiveRegionDesktopTest {
         mode = "error"
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Network timeout")
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
+            .assert(hasLiveRegion(LiveRegionMode.Assertive))
         // Decorative "!" must be excluded from accessibility semantics.
         assertTrue(composeRule.onAllNodesWithText("!", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
@@ -280,5 +282,33 @@ class StatusLiveRegionDesktopTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Failed to load filters")
             .assert(hasLiveRegion(LiveRegionMode.Polite))
+    }
+
+    @Test
+    fun inlineErrorBannerExposesPoliteLiveRegionAndInvokesRetryAndDismiss() {
+        var retryClicks = 0
+        var dismissClicks = 0
+
+        composeRule.setContent {
+            MaterialTheme {
+                InlineErrorBanner(
+                    message = "Cache measurement failed",
+                    onRetry = { retryClicks += 1 },
+                    retryLabel = "Retry now",
+                    onDismiss = { dismissClicks += 1 },
+                    dismissLabel = "Dismiss banner",
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Cache measurement failed")
+            .assert(hasLiveRegion(LiveRegionMode.Polite))
+        composeRule.onNodeWithText("Retry now").performClick()
+        composeRule.onNodeWithText("Dismiss banner").performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(1, retryClicks)
+            assertEquals(1, dismissClicks)
+        }
     }
 }

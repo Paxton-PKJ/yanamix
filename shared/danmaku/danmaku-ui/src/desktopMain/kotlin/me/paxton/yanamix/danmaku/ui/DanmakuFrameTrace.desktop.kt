@@ -1,5 +1,9 @@
 package me.paxton.yanamix.danmaku.ui
 
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
+import me.paxton.yanamix.danmaku.api.error
+import me.paxton.yanamix.danmaku.api.info
+
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.lang.management.ThreadMXBean
@@ -114,7 +118,10 @@ internal class JavaThreadCpuTimeSource private constructor(
  * 帧 CSV 为 `danmaku-frame-trace-<UUID>.csv`，时间线 sidecar 为 `danmaku-frame-trace-<UUID>.timeline.csv`，检查点
  * sidecar（仅启用时）为 `danmaku-frame-trace-<UUID>.checkpoints.csv`（三者同 UUID）。
  */
-internal actual fun openDanmakuFrameTrace(modeName: String): DanmakuFrameTrace? {
+internal actual fun openDanmakuFrameTrace(
+    modeName: String,
+    logger: DanmakuDiagnosticLogger,
+): DanmakuFrameTrace? {
     val raw = System.getProperty(DANMAKU_TRACE_DIR_PROPERTY)
     val checkpointsEnabled = parseDanmakuCheckpoints(System.getProperty(DANMAKU_CHECKPOINTS_PROPERTY))
     if (raw == null) {
@@ -145,6 +152,7 @@ internal actual fun openDanmakuFrameTrace(modeName: String): DanmakuFrameTrace? 
         modeName = modeName,
         checkpointsOn = checkpointsEnabled,
         cpuTimeSource = cpuTimeSource,
+        logger = logger,
     )
 }
 
@@ -176,6 +184,7 @@ internal class DesktopDanmakuFrameTrace(
     private val cpuTimeSource: ThreadCpuTimeSource? = null,
     /** 单调时钟（与帧 CSV 同源）；默认 [SystemNanoClock]（直接 `System.nanoTime()`），测试可注入同一 [NanoClock] 接口。 */
     private val nanoClock: NanoClock = SystemNanoClock,
+    private val logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
 ) : DanmakuFrameTrace {
 
     /** 同 UUID 的时间线 sidecar（帧 CSV 名去掉 `.csv` 后追加 `.timeline.csv`）。 */
@@ -554,12 +563,14 @@ internal class DesktopDanmakuFrameTrace(
             ).use { writer -> buffer.appendCsv(writer, sessionId, modeName) }
             // 无 REPLACE_EXISTING / 无 ATOMIC_MOVE：目标为独立 UUID 名，若已存在则显式失败而非覆盖。
             Files.move(tmp.toPath(), targetFile.toPath())
-            println("[Yanamix danmaku] frame trace export complete: ${targetFile.absolutePath} rows=$rows")
+            logger.info("DanmakuFrameTrace", "Frame trace export complete: ${targetFile.absolutePath} rows=$rows")
         } catch (e: Exception) {
             // 只捕获 Exception：VM 级 Error（如 OOM）**不**吞掉、**不**伪装 export complete，任其自然抛出。
-            System.err.println(
-                "[Yanamix danmaku] frame trace export FAILED for ${targetFile.absolutePath}: $e" +
+            logger.error(
+                tag = "DanmakuFrameTrace",
+                message = "Frame trace export failed for ${targetFile.absolutePath}: $e" +
                     " (existing bytes kept; partial data, if any, at ${tmp.absolutePath})",
+                cause = e,
             )
         }
     }
@@ -576,13 +587,16 @@ internal class DesktopDanmakuFrameTrace(
                 StandardOpenOption.WRITE,
             ).use { writer -> timeline.appendCsv(writer, sessionId) }
             Files.move(tmp.toPath(), timelineFile.toPath())
-            println(
-                "[Yanamix danmaku] timeline sidecar export complete: ${timelineFile.absolutePath} markers=$markers",
+            logger.info(
+                tag = "DanmakuFrameTrace",
+                message = "Timeline sidecar export complete: ${timelineFile.absolutePath} markers=$markers",
             )
         } catch (e: Exception) {
-            System.err.println(
-                "[Yanamix danmaku] timeline sidecar export FAILED for ${timelineFile.absolutePath}: $e" +
+            logger.error(
+                tag = "DanmakuFrameTrace",
+                message = "Timeline sidecar export failed for ${timelineFile.absolutePath}: $e" +
                     " (existing bytes kept; partial data, if any, at ${tmp.absolutePath})",
+                cause = e,
             )
         }
     }
@@ -607,14 +621,17 @@ internal class DesktopDanmakuFrameTrace(
             ).use { writer -> cp.appendCsv(writer, sessionId) }
             Files.move(tmp.toPath(), checkpointsFile.toPath())
             // 统计告知：真实 0 / 不可用(-1) / 异常 分别报告（不把不可用当 0）。
-            println(
-                "[Yanamix danmaku] checkpoint sidecar export complete: ${checkpointsFile.absolutePath} rows=$rows " +
+            logger.info(
+                tag = "DanmakuFrameTrace",
+                message = "Checkpoint sidecar export complete: ${checkpointsFile.absolutePath} rows=$rows " +
                     "cpu_valid=${total - unavailable - error} cpu_zero=$zero cpu_unavailable=$unavailable cpu_error=$error",
             )
         } catch (e: Exception) {
-            System.err.println(
-                "[Yanamix danmaku] checkpoint sidecar export FAILED for ${checkpointsFile.absolutePath}: $e" +
+            logger.error(
+                tag = "DanmakuFrameTrace",
+                message = "Checkpoint sidecar export failed for ${checkpointsFile.absolutePath}: $e" +
                     " (existing bytes kept; partial data, if any, at ${tmp.absolutePath})",
+                cause = e,
             )
         }
     }

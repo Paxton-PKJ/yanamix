@@ -51,9 +51,9 @@ internal fun CachedMediaItem.toDomain(
     if (aggregate_version != CachedMediaAggregateVersion || projected_commit_id <= 0L) return null
     // P7.3：观看态唯一真相是独立表（ADR-0065）；无独立行或 watched_status 为 null 且无正进度
     // （四列全空、零/非正位置、仅时长、仅时间戳）= 未知/无观看记录（watchedState == null），
-    // 不得把未知伪装为明确的 Unwatched。当 watched_status 为 null 且 playback_position_ms > 0
-    // （如待同步/已确认的 SetProgress）时，仅在读侧派生 InProgress 供展示与续播，不写回伪造的
-    // watched_status；非空但无法解析则判损坏。
+    // 不得把未知伪装为明确的 Unwatched。当 watched_status 为 null 或 Unwatched 且
+    // playback_position_ms > 0（如待同步/已确认的 SetProgress / ReportStop）时，仅在读侧派生
+    // InProgress 供展示与续播，不写回伪造的 watched_status；Watched 保持不变；非空但无法解析则判损坏。
     val watched = when (
         val restored = userState?.toRestoredWatchedState(
             serverId = ServerId(server_id),
@@ -99,22 +99,36 @@ internal sealed interface RestoredWatchedState {
     data object Corrupt : RestoredWatchedState
 }
 
+/**
+ * 读侧统一观看态派生规则，与服务端 `EmbyMediaMapper.toWatchedState` 优先级一致：
+ * 1. 已观看（[WatchStatus.Watched]）优先级最高，即使存在正播放位置也不降级为 [WatchStatus.InProgress]。
+ * 2. 其余状态（`null` 或 [WatchStatus.Unwatched]）在 `playbackPositionMs > 0L` 时于读侧派生
+ *    [WatchStatus.InProgress]，不向持久化表写回伪造的 `watched_status`（ADR-0068）。
+ * 3. 无正播放位置时保持原状（`Unwatched` 仍为 `Unwatched`，`null` 仍为未知 `null`）。
+ */
+internal fun resolveEffectiveWatchStatus(
+    storedStatus: WatchStatus?,
+    playbackPositionMs: Long?,
+): WatchStatus? = when {
+    storedStatus == WatchStatus.Watched -> WatchStatus.Watched
+    playbackPositionMs != null && playbackPositionMs > 0L -> WatchStatus.InProgress
+    else -> storedStatus
+}
+
 internal fun CachedMediaUserState.toRestoredWatchedState(
     serverId: ServerId,
     userId: UserId,
     mediaId: MediaId,
 ): RestoredWatchedState {
-    val status = when (val raw = watched_status) {
-        null -> {
-            if (playback_position_ms != null && playback_position_ms > 0L) {
-                WatchStatus.InProgress
-            } else {
-                return RestoredWatchedState.Valid(null)
-            }
-        }
+    val storedStatus = when (val raw = watched_status) {
+        null -> null
         else -> WatchStatus.entries.firstOrNull { it.name == raw }
             ?: return RestoredWatchedState.Corrupt
     }
+    val status = resolveEffectiveWatchStatus(
+        storedStatus = storedStatus,
+        playbackPositionMs = playback_position_ms,
+    ) ?: return RestoredWatchedState.Valid(null)
     return RestoredWatchedState.Valid(
         WatchedState(
             serverId = serverId,

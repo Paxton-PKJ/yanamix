@@ -19,6 +19,7 @@ import me.paxton.yanamix.domain.image.ImageRequestPolicy
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.network.HttpOrigin
 
 /**
@@ -177,16 +178,17 @@ private fun HttpClient.installImageHttpInterceptor(
             logger.log(
                 LogLevel.Verbose,
                 tag = imageHttpLogTag,
-                message = "${request.method.value} $url → 已取消",
+                message = "${request.method.value} ${LogRedactor.redactUrl(url)} → 已取消",
                 context = LogContext(),
             )
             throw cancellation
         } catch (error: Throwable) {
+            val safeError = LogRedactor.redact(error.message ?: error::class.simpleName ?: "Unknown error")
             logger.log(
                 LogLevel.Warning,
                 tag = imageHttpLogTag,
-                message = "${request.method.value} $url → 请求失败: ${error.message ?: error::class.simpleName}",
-                cause = error,
+                message = "${request.method.value} ${LogRedactor.redactUrl(url)} → 请求失败: $safeError",
+                cause = LogRedactor.redactThrowable(error),
                 context = LogContext(),
             )
             throw error
@@ -194,7 +196,7 @@ private fun HttpClient.installImageHttpInterceptor(
         logger.log(
             LogLevel.Verbose,
             tag = imageHttpLogTag,
-            message = "${call.request.method.value} ${call.request.url} → ${call.response.status.value}",
+            message = "${call.request.method.value} ${LogRedactor.redactUrl(call.request.url.toString())} → ${call.response.status.value}",
             context = LogContext(
                 extras = mapOf(LogContext.EXTRA_HTTP_STATUS to call.response.status.value.toString()),
             ),

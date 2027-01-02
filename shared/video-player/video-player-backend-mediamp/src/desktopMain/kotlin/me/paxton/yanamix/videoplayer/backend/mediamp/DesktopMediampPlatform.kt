@@ -22,12 +22,19 @@ import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
 import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
+import me.paxton.yanamix.videoplayer.api.diagnostics.warn
 import org.koin.core.scope.Scope
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
 
-internal actual fun Scope.platformMediampFactory(): MediaPlayerFactory = mediampMediaPlayerFactory()
+internal actual fun Scope.platformMediampFactory(
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)?,
+): MediaPlayerFactory = mediampMediaPlayerFactory(
+    diagnosticLogger = getOrNull<PlayerDiagnosticLogger>() ?: PlayerDiagnosticLogger.Noop,
+    onBackgroundFailure = onBackgroundFailure,
+)
 
 /** Desktop-only engine and cache options are sampled on entry to the player route. */
 fun mediampMediaPlayerFactory(
@@ -36,6 +43,9 @@ fun mediampMediaPlayerFactory(
     engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState? = null,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayerFactory = mediampMediaPlayerFactoryForOs(
     osName = System.getProperty("os.name").orEmpty(),
     cacheSettings = cacheSettings,
@@ -43,6 +53,9 @@ fun mediampMediaPlayerFactory(
     engineSettingsFlow = engineSettingsFlow,
     logSink = logSink,
     initialVolumeState = initialVolumeState,
+    diagnosticLogger = diagnosticLogger,
+    onBackgroundFailure = onBackgroundFailure,
+    logRedactor = logRedactor,
 )
 
 internal fun mediampMediaPlayerFactoryForOs(
@@ -52,7 +65,10 @@ internal fun mediampMediaPlayerFactoryForOs(
     engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     logSink: MpvLogSink = MpvLogSink.Noop,
     initialVolumeState: PlayerVolumeState? = null,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     findLinuxLibmpv: () -> File? = ::findSystemLibmpv,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayerFactory {
     val normalizedOs = osName.lowercase()
     val resolvedCacheSettings = cacheSettings ?: desktopDefaultCacheSettings()
@@ -63,6 +79,9 @@ internal fun mediampMediaPlayerFactoryForOs(
             engineSettingsFlow = engineSettingsFlow,
             logSink = logSink,
             initialVolumeState = initialVolumeState,
+            diagnosticLogger = diagnosticLogger,
+            onBackgroundFailure = onBackgroundFailure,
+            logRedactor = logRedactor,
         )
         "linux" in normalizedOs -> {
             val systemLibmpv = findLinuxLibmpv()
@@ -74,6 +93,9 @@ internal fun mediampMediaPlayerFactoryForOs(
                     engineSettingsFlow = engineSettingsFlow,
                     logSink = logSink,
                     initialVolumeState = initialVolumeState,
+                    diagnosticLogger = diagnosticLogger,
+                    onBackgroundFailure = onBackgroundFailure,
+                    logRedactor = logRedactor,
                 )
             } else {
                 UnavailableMediampMediaPlayerFactory(
@@ -183,6 +205,9 @@ internal class WindowsMediampMediaPlayerFactory(
     private val engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     internal val initialVolumeState: PlayerVolumeState? = null,
+    private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
+    private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
 
@@ -194,6 +219,9 @@ internal class WindowsMediampMediaPlayerFactory(
         engineSettingsFlow = engineSettingsFlow,
         logSink = logSink,
         initialVolumeState = initialVolumeState,
+        diagnosticLogger = diagnosticLogger,
+        onBackgroundFailure = onBackgroundFailure,
+        logRedactor = logRedactor,
     )
 }
 
@@ -209,7 +237,10 @@ internal class LinuxMediampMediaPlayerFactory(
     private val engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     private val logSink: MpvLogSink = MpvLogSink.Noop,
     internal val initialVolumeState: PlayerVolumeState? = null,
+    private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     private val prepareSystemLibmpv: (File) -> Unit = ::loadLinuxSystemLibmpv,
+    private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
+    private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) : MediaPlayerFactory {
     override val capabilities = mediampLinuxCapabilities()
 
@@ -221,7 +252,10 @@ internal class LinuxMediampMediaPlayerFactory(
         engineSettingsFlow = engineSettingsFlow,
         logSink = logSink,
         initialVolumeState = initialVolumeState,
+        diagnosticLogger = diagnosticLogger,
         beforeCreateNativePlayer = { prepareSystemLibmpv(libmpvFile) },
+        onBackgroundFailure = onBackgroundFailure,
+        logRedactor = logRedactor,
     )
 }
 
@@ -242,9 +276,12 @@ private suspend fun createDesktopMediampPlayer(
     engineSettingsFlow: Flow<PlayerEngineSettings>,
     logSink: MpvLogSink,
     initialVolumeState: PlayerVolumeState? = null,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     beforeCreateNativePlayer: () -> Unit = {},
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ): MediaPlayer {
-    installMediampLogBridge(logSink)
+    installMediampLogBridge(logSink, logRedactor)
     val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
     val effectiveInitialVolumeState = resolvedInitialVolumeState(initialVolumeState, customOptions)
     // MpvMediampPlayer 构造会加载 native runtime（Windows 零配置从 classpath 解包 DLL；Linux 走系统
@@ -276,12 +313,12 @@ private suspend fun createDesktopMediampPlayer(
                 if (!handle.option("blend-subtitles", "video") && requiredFailure == null) {
                     requiredFailure = "MediaMP runtime rejected blend-subtitles=video."
                 }
-                applyCacheSettings(handle, cacheSettings, handle::option)
-                applyNetworkSettings(handle, handle::option)
+                applyCacheSettings(handle, cacheSettings, handle::option, diagnosticLogger, logRedactor)
+                applyNetworkSettings(handle, diagnosticLogger = diagnosticLogger, writeOption = handle::option)
                 // 持久化音量与静音：仅在用户自定义 mpv 参数未显式设置 volume/mute 时应用。
-                applyInitialVolumeOptions(handle, initialVolumeState, customOptions)
+                applyInitialVolumeOptions(handle, initialVolumeState, customOptions, diagnosticLogger)
                 // 用户有效项最后写入，覆盖上游默认与上面的项目必需项（含重复键原顺序）。
-                applyCustomMpvOptions(handle, customOptions)
+                applyCustomMpvOptions(handle, customOptions, diagnosticLogger, logRedactor)
             },
         )
         requiredFailure?.let { message ->
@@ -293,6 +330,8 @@ private suspend fun createDesktopMediampPlayer(
         applyCustomMpvOptions(
             player.impl as MPVHandle,
             mpvOptionsReappliedAfterInitialize(customOptions),
+            diagnosticLogger,
+            logRedactor,
         )
         player
     }
@@ -307,15 +346,114 @@ private suspend fun createDesktopMediampPlayer(
         diskCacheDir = cacheSettings.diskCacheDir,
         logSink = logSink,
         initialVolumeState = effectiveInitialVolumeState,
+        diagnosticLogger = diagnosticLogger,
+        onBackgroundFailure = onBackgroundFailure,
     )
 }
 
-internal fun applyCustomMpvOptions(handle: MPVHandle, options: List<MpvOption>) {
+internal fun applyCustomMpvOptions(
+    handle: MPVHandle,
+    options: List<MpvOption>,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+) {
     options.forEach { option ->
         if (!handle.option(option.name, option.value)) {
-            System.err.println("[Yanamix mediamp][warn] mpv rejected custom option ${option.name}=${option.value}; the option may require initialization-time configuration")
+            val formatted = formatCustomMpvOptionForLog(option, logRedactor)
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "mpv rejected custom option $formatted; the option may require initialization-time configuration",
+            )
         }
     }
+}
+
+private const val MPV_REDACTED = "[REDACTED]"
+
+private val SENSITIVE_MPV_OPTION_NAMES = setOf(
+    "http-header-fields",
+    "http-proxy",
+    "cookies-file",
+    "tls-key-file",
+    "ytdl-raw-options",
+    "referrer",
+)
+
+private val SENSITIVE_MPV_OPTION_TOKENS = listOf(
+    "header",
+    "proxy",
+    "cookie",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "auth",
+    "credential",
+)
+
+private val MPV_OPTION_LIST_MODIFIER_SUFFIXES = listOf(
+    "-append",
+    "-pre",
+    "-add",
+    "-set",
+    "-del",
+    "-remove",
+    "-toggle",
+    "-clr",
+)
+
+internal fun isSensitiveMpvOptionName(name: String): Boolean {
+    var normalized = name.trim().lowercase().removePrefix("--")
+    for (suffix in MPV_OPTION_LIST_MODIFIER_SUFFIXES) {
+        if (normalized.endsWith(suffix)) {
+            normalized = normalized.removeSuffix(suffix)
+            break
+        }
+    }
+    if (normalized in SENSITIVE_MPV_OPTION_NAMES) return true
+    return SENSITIVE_MPV_OPTION_TOKENS.any { token -> token in normalized }
+}
+
+internal fun formatCustomMpvOptionForLog(
+    option: MpvOption,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+): String {
+    val safeValue = if (isSensitiveMpvOptionName(option.name)) {
+        MPV_REDACTED
+    } else {
+        logRedactor(option.value)
+    }
+    return "${option.name}=$safeValue"
+}
+
+private val MPV_URL_USERINFO_REGEX = Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@"'<>?#]+)@""")
+private val MPV_SENSITIVE_QUERY_PARAM_REGEX = Regex(
+    """(?i)([?&](?:api[_-]?key|x[-_]emby[-_]token|access[_-]?token|refresh[_-]?token|token|auth|x[-_]amz[-_]signature|x[-_]amz[-_]credential|x[-_]amz[-_]security[-_]token|x[-_]goog[-_]signature|x[-_]goog[-_]credential|signature|sig|sign|policy|key[-_]pair[-_]id|secret|password|passwd|pw|client[_-]?secret|x[-_]signature|x[-_]appid|x[-_]api[-_]key|session[_-]?token)=)([^&\s"'<>#]+)""",
+)
+private val MPV_MULTI_TOKEN_HEADER_REGEX = Regex(
+    """(?im)(\b(?:proxy[-_]|x[-_]emby[-_])?authorization["']?\s*[:=]\s*|\b(?:set[-_])?cookie["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\r\n<}\])]+)""",
+)
+private val MPV_AUTH_SCHEME_REGEX = Regex("""(?i)\b(Bearer|Basic|Digest)\s+([^\s,;'"&<>}\])]+)""")
+private val MPV_CREDENTIAL_PAIR_REGEX = Regex(
+    """(?i)(\b(?:x[-_]emby[-_]token|x[-_]signature|x[-_]appid|x[-_]api[-_]key|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|app[-_]?secret|app[-_]?id|session[-_]?token|token|password|passwd|pw|secret|signature|sign)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;'"<>}\])]+)""",
+)
+private val MPV_WINDOWS_HOME_REGEX = Regex("""(?i)\b([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s"'<>|,;)\]}]+)""")
+private val MPV_LINUX_HOME_REGEX = Regex("""(?<![A-Za-z0-9_.:/-])(/home/)([^/\s"'<>|,;)\]}]+)""")
+private val MPV_MACOS_HOME_REGEX = Regex(
+    """(?<![A-Za-z0-9_.:/-])(?<!\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s)(/Users/)([^/\s"'<>|,;)\]}]+)""",
+)
+
+internal fun redactMpvDiagnosticLine(input: String): String {
+    if (input.isEmpty()) return input
+    var result = MPV_URL_USERINFO_REGEX.replace(input) { "${it.groupValues[1]}$MPV_REDACTED@" }
+    result = MPV_SENSITIVE_QUERY_PARAM_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
+    result = MPV_MULTI_TOKEN_HEADER_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
+    result = MPV_AUTH_SCHEME_REGEX.replace(result) { "${it.groupValues[1]} $MPV_REDACTED" }
+    result = MPV_CREDENTIAL_PAIR_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
+    result = MPV_WINDOWS_HOME_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
+    result = MPV_LINUX_HOME_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
+    result = MPV_MACOS_HOME_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
+    return result
 }
 
 /**
@@ -345,10 +483,14 @@ internal fun applyInitialVolumeOptions(
     handle: MPVHandle,
     initialVolumeState: PlayerVolumeState?,
     customOptions: List<MpvOption>,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
 ) {
     initialVolumeMpvOptions(initialVolumeState, customOptions).forEach { option ->
         if (!handle.option(option.name, option.value)) {
-            System.err.println("[Yanamix mediamp][warn] mpv rejected initial audio option ${option.name}=${option.value}")
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "mpv rejected initial audio option ${option.name}=${option.value}",
+            )
         }
     }
 }
@@ -482,6 +624,8 @@ internal fun applyCacheSettings(
     handle: MPVHandle,
     settings: PlayerCacheSettings,
     writeOption: (String, String) -> Boolean = handle::setPropertyString,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
 ) {
     // 写失败不阻断播放（只是回退体验退回上游默认），但显式记录，不静默吞掉。
     val properties = buildList {
@@ -505,7 +649,10 @@ internal fun applyCacheSettings(
     }
     properties.forEach { (name, value) ->
         if (!writeOption(name, value)) {
-            System.err.println("[Yanamix mediamp][warn] mpv rejected $name=$value; cache behaviour falls back to upstream defaults")
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "mpv rejected $name=${logRedactor(value)}; cache behaviour falls back to upstream defaults",
+            )
         }
     }
 }
@@ -529,21 +676,26 @@ internal fun mediampDefaultNetworkOptions(): List<Pair<String, String>> = listOf
  * 在 `mpv_initialize` 之前写入默认网络超时与重连选项，调用顺序位于 [applyCacheSettings] 之后、
  * [applyCustomMpvOptions] 之前，以便用户自定义选项覆盖或扩展默认值。
  *
- * 写失败不阻断播放（回退为上游默认行为），但显式输出 `[Yanamix mediamp][warn]` 告警。
+ * 写失败不阻断播放（回退为上游默认行为），但显式通过 [diagnosticLogger] 记录告警。
  */
 internal fun applyNetworkSettings(
     handle: MPVHandle,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     writeOption: (String, String) -> Boolean = handle::option,
 ) {
-    applyNetworkSettings(writeOption)
+    applyNetworkSettings(diagnosticLogger = diagnosticLogger, writeOption = writeOption)
 }
 
 internal fun applyNetworkSettings(
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     writeOption: (String, String) -> Boolean,
 ) {
     mediampDefaultNetworkOptions().forEach { (name, value) ->
         if (!writeOption(name, value)) {
-            System.err.println("[Yanamix mediamp][warn] mpv rejected network option $name=$value; network behaviour falls back to upstream defaults")
+            diagnosticLogger.warn(
+                tag = "DesktopMediamp",
+                message = "mpv rejected network option $name=$value; network behaviour falls back to upstream defaults",
+            )
         }
     }
 }
@@ -558,16 +710,16 @@ private val logBridgeInstalled = java.util.concurrent.atomic.AtomicBoolean(false
  * 无 sink 的默认工厂创建过一次播放器）都会静默失效——典型的"看起来接上了、实际没数据"。
  */
 private val activeLogSink = java.util.concurrent.atomic.AtomicReference(MpvLogSink.Noop)
+private val activeLogRedactor = java.util.concurrent.atomic.AtomicReference<(String) -> String>(::redactMpvDiagnosticLine)
 
 /**
- * 把 MediaMP 后端（mpv 本体 / JNI 层 / mediamp Kotlin 层）的日志同时送往两处：
- * 既有的 System.err（便于开发期在控制台看），以及应用内的 [MpvLogSink]（驱动日志查看器的「mpv 日志」源）。
+ * 把 MediaMP 后端（mpv 本体 / JNI 层 / mediamp Kotlin 层）的日志送往应用内的 [MpvLogSink]
+ * （驱动日志查看器的「mpv 日志」源），不再在 mpv 事件循环线程上同步写控制台，避免阻塞与重复输出。
  *
  * 仅安装一次（MPVLog 为全局单槽 handler），但采集去向可经 [activeLogSink] 重定向。
  *
- * ## 两处的级别口径有意不同
+ * ## 级别口径
  *
- * - **System.err 仍只输出 V 以上（`level <= INFO`）**：这是控制台冗长度过滤，行为与本次改动前完全一致。
  * - **sink 收全部到达的级别**（含 `V`）：查看器自带等级筛选与环形缓冲，而 `V` 恰是排查解码/VO/demux 问题
  *   最有价值的一档；在采集端就丢掉它，等于让查看器永远看不到。MediaMP 的 native 层固定执行
  *   `mpv_request_log_messages(ctx, "terminal-default")` + `msg-level=all=v`，故实际到达的最细一档就是 `V`，
@@ -581,26 +733,63 @@ private val activeLogSink = java.util.concurrent.atomic.AtomicReference(MpvLogSi
  * 通知，表现为播放状态/进度失准。故此处只允许做廉价、非阻塞的动作；[MpvLogSink] 的契约与
  * `MpvLogStore` 的实现（单次无锁入队）正是为此而定。
  */
-private fun installMediampLogBridge(logSink: MpvLogSink) {
+private fun installMediampLogBridge(
+    logSink: MpvLogSink,
+    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+) {
     activeLogSink.set(logSink)
+    activeLogRedactor.set(logRedactor)
     if (!logBridgeInstalled.compareAndSet(false, true)) return
     MPVHandle.setLogHandler { message ->
-        me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.engineLog(
-            "mediamp", message.prefix, message.level.toString(), message.line,
-        )
-        if (message.level <= MPVLog.INFO) {
-            val severity = when {
-                message.level <= MPVLog.ERROR -> "error"
-                message.level <= MPVLog.WARN -> "warn"
-                else -> "info"
-            }
-            System.err.println("[Yanamix mediamp][$severity][${message.prefix}] ${message.line}")
-        }
-        activeLogSink.get().write(
-            rawLevel = message.level,
+        dispatchMediampLogMessage(
+            level = message.level,
             prefix = message.prefix,
             line = message.line,
             instanceHandle = message.instanceHandle,
+            logSink = activeLogSink.get(),
+            logRedactor = activeLogRedactor.get(),
+            traceEnabled = me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.isEnabled,
+            emitTrace = { prefix, level, line ->
+                me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.engineLog(
+                    "mediamp", prefix, level, line,
+                )
+            },
         )
     }
+}
+
+internal fun dispatchMediampLogMessage(
+    level: Int,
+    prefix: String,
+    line: String,
+    instanceHandle: Long,
+    logSink: MpvLogSink,
+    logRedactor: (String) -> String,
+    traceEnabled: Boolean,
+    emitTrace: (prefix: String, level: String, line: String) -> Unit,
+    emitStderr: ((String) -> Unit)? = null,
+) {
+    val logToStderr = emitStderr != null && level <= MPVLog.INFO
+    val redactedLine = if (traceEnabled || logToStderr) {
+        logRedactor(line)
+    } else {
+        null
+    }
+    if (traceEnabled) {
+        emitTrace(prefix, level.toString(), redactedLine!!)
+    }
+    if (logToStderr) {
+        val severity = when {
+            level <= MPVLog.ERROR -> "error"
+            level <= MPVLog.WARN -> "warn"
+            else -> "info"
+        }
+        emitStderr.invoke("[Yanamix mediamp][$severity][$prefix] $redactedLine")
+    }
+    logSink.write(
+        rawLevel = level,
+        prefix = prefix,
+        line = line,
+        instanceHandle = instanceHandle,
+    )
 }

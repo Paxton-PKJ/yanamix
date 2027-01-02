@@ -49,7 +49,13 @@ class RealTrackSelectionRepository(
         DomainResult.Success(selections[ref.mediaId.value]?.toDomain())
     }
 
-    override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> = withStorageErrorMapping {
+    override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> =
+        update(ref) { selection }
+
+    override suspend fun update(
+        ref: MediaRef,
+        transform: (UserTrackSelection?) -> UserTrackSelection,
+    ): DomainResult<Unit> = withStorageErrorMapping {
         writes.withLock {
             val userId = readUserId(ref.serverId)
                 ?: return@withLock DomainResult.Failure(
@@ -63,7 +69,8 @@ class RealTrackSelectionRepository(
                 )
             }
             val selections = readSelections(ref.serverId, userId).toMutableMap()
-            selections[ref.mediaId.value] = selection.toDto()
+            val updated = transform(selections[ref.mediaId.value]?.toDomain())
+            selections[ref.mediaId.value] = updated.toDto()
             settingsStore.writeString(selectionKey(ref.serverId, userId), json.encodeToString(selections))
             val currentRevision = revisions.value[ref] ?: 0L
             revisions.value = revisions.value + (ref to (currentRevision + 1L))

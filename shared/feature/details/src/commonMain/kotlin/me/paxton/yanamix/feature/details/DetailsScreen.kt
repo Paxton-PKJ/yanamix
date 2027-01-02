@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,7 +64,11 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -77,7 +82,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
 import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
+
+internal const val DetailsFailedOperationsErrorTestTag = "details-failed-operations-error"
 
 @Composable
 fun DetailsScreen(
@@ -91,6 +99,7 @@ fun DetailsScreen(
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
+    onRetryTracks: () -> Unit = {},
     onToggleFavorite: () -> Unit,
     onClearFavoriteError: () -> Unit,
     onToggleWatched: () -> Unit,
@@ -174,6 +183,7 @@ fun DetailsScreen(
                 onCrossServerMatchClick = onCrossServerMatchClick,
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
                 onFindSameMediaAcrossServers = onFindSameMediaAcrossServers,
+                onRetryTracks = onRetryTracks,
                 contentPadding = contentPadding,
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 onPageBackdropChange = onPageBackdropChange,
@@ -208,6 +218,7 @@ private fun DetailsContent(
     onCrossServerMatchClick: (MediaRef) -> Unit,
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
     onFindSameMediaAcrossServers: () -> Unit,
+    onRetryTracks: () -> Unit = {},
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
     onPageBackdropChange: (String?) -> Unit,
@@ -336,6 +347,18 @@ private fun DetailsContent(
                 )
             }
 
+            state.tracksError?.let { errorMessage ->
+                Spacer(Modifier.height(spacingS))
+                AppBanner(
+                    message = errorMessage,
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    actionLabel = appStringResource(AppStrings.common_retry),
+                    onAction = onRetryTracks,
+                    modifier = horizontal.fillMaxWidth(),
+                )
+            }
+
             // 简介块：与选轨器过渡完全解耦，只在简介文本变化时自身 crossfade。
             // 竖屏时简介在选轨器下方，切集时随内容淡入淡出即可，不受选轨器加载态影响。
             AnimatedContent(
@@ -368,61 +391,52 @@ private fun DetailsContent(
 
             state.favoriteError?.let { message ->
                 Spacer(Modifier.height(spacingS))
-                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论与同一缓动（ADR-0050）。
-                // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
-                val errorColor = pageForegroundPairColor(
-                    whenForegroundLight = Color(0xFFFFB4AB),
-                    whenForegroundDark = Color(0xFFB3261E),
-                )
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = errorColor,
-                    modifier = horizontal.statusLiveRegion(StatusLiveRegionRole.Status),
+                AppBanner(
+                    message = message,
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    modifier = horizontal.fillMaxWidth(),
                 )
             }
 
             (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
                 Spacer(Modifier.height(spacingS))
-                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论与同一缓动（ADR-0050）。
-                // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
-                val errorColor = pageForegroundPairColor(
-                    whenForegroundLight = Color(0xFFFFB4AB),
-                    whenForegroundDark = Color(0xFFB3261E),
-                )
-                Text(
-                    text = if (state.seasonWatchedRefreshError != null) {
+                AppBanner(
+                    message = if (state.seasonWatchedRefreshError != null) {
                         appStringResource(AppStrings.details_season_watched_refresh_error, message)
                     } else {
                         appStringResource(AppStrings.details_watched_error, message)
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = errorColor,
-                    modifier = horizontal.statusLiveRegion(StatusLiveRegionRole.Status),
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    modifier = horizontal.fillMaxWidth(),
+                )
+            }
+
+            state.failedOperationsError?.let { error ->
+                Spacer(Modifier.height(spacingS))
+                AppBanner(
+                    message = presentDomainError(error, LocalAppDisplayLanguage.current),
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    modifier = horizontal
+                        .fillMaxWidth()
+                        .testTag(DetailsFailedOperationsErrorTestTag),
                 )
             }
 
             state.failedOperations.forEach { operation ->
                 Spacer(Modifier.height(spacingS))
-                Column(modifier = horizontal, verticalArrangement = Arrangement.spacedBy(spacingXS)) {
-                    Text(
-                        text = failedOperationLabel(operation),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = pageForegroundPairColor(
-                            whenForegroundLight = Color(0xFFFFB4AB),
-                            whenForegroundDark = Color(0xFFB3261E),
-                        ),
-                        modifier = Modifier.statusLiveRegion(StatusLiveRegionRole.Status),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
-                        Button(onClick = { onRetryFailed(operation.id) }) {
-                            Text(appStringResource(AppStrings.common_retry))
-                        }
-                        Button(onClick = { onDiscardFailed(operation.id) }) {
-                            Text(appStringResource(AppStrings.common_discard))
-                        }
-                    }
-                }
+                AppBanner(
+                    message = failedOperationLabel(operation),
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    actionLabel = appStringResource(AppStrings.common_retry),
+                    onAction = { onRetryFailed(operation.id) },
+                    secondaryActionLabel = appStringResource(AppStrings.common_discard),
+                    onSecondaryAction = { onDiscardFailed(operation.id) },
+                    modifier = horizontal.fillMaxWidth(),
+                )
             }
 
             if (detail.type == MediaType.Series && state.seasonEpisodes.isNotEmpty()) {

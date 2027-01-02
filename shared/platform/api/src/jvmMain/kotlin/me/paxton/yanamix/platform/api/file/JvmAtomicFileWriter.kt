@@ -18,6 +18,8 @@ import java.nio.file.NotDirectoryException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 /**
  * Atomically replaces [target] by staging content into a unique temporary file in the same parent
@@ -44,6 +46,7 @@ class AtomicFileWriter(
     private val sleep: (millis: Long) -> Unit = Thread::sleep,
     private val isWindows: Boolean = isWindowsOs(),
     private val retryDelaysMs: LongArray = DEFAULT_WINDOWS_MOVE_RETRY_DELAYS_MS,
+    private val logger: AppLogger? = null,
 ) {
     fun write(target: File, write: (OutputStream) -> Unit) {
         val targetPath = target.absoluteFile.toPath().normalize()
@@ -71,9 +74,11 @@ class AtomicFileWriter(
                     if (primaryFailure != null) {
                         primaryFailure.addSuppressed(cleanupFailure)
                     } else {
-                        System.err.println(
-                            "[Yanamix atomic-file-writer][warn] could not delete temporary file " +
-                                "${tempPath.toAbsolutePath()}: ${cleanupFailure.message}",
+                        logger?.log(
+                            level = LogLevel.Warning,
+                            tag = "AtomicFileWriter",
+                            message = "Could not delete temporary file ${tempPath.toAbsolutePath()}: ${cleanupFailure.message}",
+                            cause = cleanupFailure,
                         )
                     }
                 }

@@ -36,7 +36,9 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerErrorCode
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerErrorCode
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
@@ -218,17 +220,19 @@ class VideoPlayerUiPageLockTest {
             }
             waitForIdle()
 
+            val expectedError = presentPlayerErrorCode(PlayerErrorCode.PlaybackFailed)
             player.triggerFatalError(PlayerError.PlaybackFailed("boom"))
             waitForIdle()
-            onNodeWithText("boom").assertExists()
+            onNodeWithText(expectedError).assertExists()
+            onNodeWithText("boom", substring = true).assertDoesNotExist()
 
             lock.lock()
             waitForIdle()
-            onNodeWithText("boom").assertDoesNotExist()
+            onNodeWithText(expectedError).assertDoesNotExist()
 
             lock.unlock()
             waitForIdle()
-            onNodeWithText("boom").assertExists()
+            onNodeWithText(expectedError).assertExists()
         }
     }
 
@@ -257,6 +261,7 @@ class VideoPlayerUiPageLockTest {
             waitForIdle()
             assertEquals(1, player.bindCount, "precondition: 视频 surface 已绑定一次")
 
+            val expectedError = presentPlayerErrorCode(PlayerErrorCode.PlaybackFailed)
             lock.lock()
             waitForIdle()
             // 锁定后播放器转入内部错误态。
@@ -265,11 +270,12 @@ class VideoPlayerUiPageLockTest {
 
             assertEquals(1, player.bindCount, "锁态内部错误不得重新绑定 surface")
             assertEquals(0, player.unbindCount, "锁态内部错误不得卸载 surface")
-            onNodeWithText("boom").assertDoesNotExist()
+            onNodeWithText(expectedError).assertDoesNotExist()
 
             lock.unlock()
             waitForIdle()
-            onNodeWithText("boom").assertExists("解锁后按最新错误状态重现")
+            onNodeWithText(expectedError).assertExists("解锁后按最新错误状态重现")
+            onNodeWithText("boom", substring = true).assertDoesNotExist()
         }
     }
 
@@ -293,10 +299,12 @@ class VideoPlayerUiPageLockTest {
             }
             waitForIdle()
 
+            val expectedError = presentPlayerErrorCode(PlayerErrorCode.PlaybackFailed)
             player.triggerFatalError(PlayerError.PlaybackFailed("standalone boom"))
             waitForIdle()
 
-            onNodeWithText("standalone boom").assertExists()
+            onNodeWithText(expectedError).assertExists()
+            onNodeWithText("standalone boom", substring = true).assertDoesNotExist()
             onNodeWithText("重试").assertDoesNotExist()
             onNodeWithText(exitLabel).assertExists().performClick()
             waitForIdle()
@@ -326,10 +334,12 @@ class VideoPlayerUiPageLockTest {
             }
             waitForIdle()
 
+            val expectedError = presentPlayerErrorCode(PlayerErrorCode.PlaybackFailed)
             player.triggerFatalError(PlayerError.PlaybackFailed("standalone retryable"))
             waitForIdle()
 
-            onNodeWithText("standalone retryable").assertExists()
+            onNodeWithText(expectedError).assertExists()
+            onNodeWithText("standalone retryable", substring = true).assertDoesNotExist()
             onNodeWithText("重试").assertExists().performClick()
             onNodeWithText(exitLabel).assertExists().performClick()
             waitForIdle()

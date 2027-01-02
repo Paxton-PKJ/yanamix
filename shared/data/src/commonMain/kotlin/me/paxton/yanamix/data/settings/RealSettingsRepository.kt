@@ -48,6 +48,7 @@ import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 
 // 主题设置仓库（ADR-0031 v1.1 方案 A）：在 SettingsStore 之上维护 StateFlow 缓存供 UI/组合层订阅，
 // 写入时先持久化再更新 flow。SettingsStore 接口本身不动，所有响应式能力集中在此。
@@ -89,13 +90,16 @@ class RealSettingsRepository(
     // 首次无键时不写盘，读侧回退默认。取值钳制到 [FrostedScrimAlphaMin, FrostedScrimAlphaMax]。
     private val _frostedContentScrimAlpha = MutableStateFlow(DefaultFrostedContentScrimAlpha)
     override val frostedContentScrimAlpha: StateFlow<Float> = _frostedContentScrimAlpha.asStateFlow()
+    private var persistedFrostedContentScrimAlpha: Float = DefaultFrostedContentScrimAlpha
 
     private val _frostedSidebarScrimAlpha = MutableStateFlow(DefaultFrostedSidebarScrimAlpha)
     override val frostedSidebarScrimAlpha: StateFlow<Float> = _frostedSidebarScrimAlpha.asStateFlow()
+    private var persistedFrostedSidebarScrimAlpha: Float = DefaultFrostedSidebarScrimAlpha
 
     // 毛玻璃背景模糊半径（dp）：用户可调的模糊强度，越低越清晰、越高越模糊。
     private val _frostedBackdropBlurDp = MutableStateFlow(DefaultFrostedBackdropBlurDp)
     override val frostedBackdropBlurDp: StateFlow<Float> = _frostedBackdropBlurDp.asStateFlow()
+    private var persistedFrostedBackdropBlurDp: Float = DefaultFrostedBackdropBlurDp
 
     // 聚合模式总开关（ADR-0042）：app 级布尔偏好，与每服务器「参与聚合」标记
     // （ServerProfile.participatesInAggregation）是两个独立概念。总开关 OFF 时聚合搜索 / 聚合收藏 /
@@ -158,15 +162,18 @@ class RealSettingsRepository(
         _frostedPageBackgroundEnabled.value = readSettingSafely(KeyFrostedPageBackgroundEnabled, _frostedPageBackgroundEnabled.value) {
             store.readBoolean(KeyFrostedPageBackgroundEnabled) ?: true
         }
-        _frostedContentScrimAlpha.value = readSettingSafely(KeyFrostedContentScrimAlpha, _frostedContentScrimAlpha.value) {
+        persistedFrostedContentScrimAlpha = readSettingSafely(KeyFrostedContentScrimAlpha, persistedFrostedContentScrimAlpha) {
             readScrimAlpha(KeyFrostedContentScrimAlpha, DefaultFrostedContentScrimAlpha)
         }
-        _frostedSidebarScrimAlpha.value = readSettingSafely(KeyFrostedSidebarScrimAlpha, _frostedSidebarScrimAlpha.value) {
+        _frostedContentScrimAlpha.value = persistedFrostedContentScrimAlpha
+        persistedFrostedSidebarScrimAlpha = readSettingSafely(KeyFrostedSidebarScrimAlpha, persistedFrostedSidebarScrimAlpha) {
             readScrimAlpha(KeyFrostedSidebarScrimAlpha, DefaultFrostedSidebarScrimAlpha)
         }
-        _frostedBackdropBlurDp.value = readSettingSafely(KeyFrostedBackdropBlurDp, _frostedBackdropBlurDp.value) {
+        _frostedSidebarScrimAlpha.value = persistedFrostedSidebarScrimAlpha
+        persistedFrostedBackdropBlurDp = readSettingSafely(KeyFrostedBackdropBlurDp, persistedFrostedBackdropBlurDp) {
             readFloatSetting(KeyFrostedBackdropBlurDp, DefaultFrostedBackdropBlurDp, FrostedBackdropBlurMin, FrostedBackdropBlurMax)
         }
+        _frostedBackdropBlurDp.value = persistedFrostedBackdropBlurDp
         _aggregationEnabled.value = readSettingSafely(KeyAggregationEnabled, _aggregationEnabled.value) {
             store.readBoolean(KeyAggregationEnabled) ?: false
         }
@@ -245,8 +252,12 @@ class RealSettingsRepository(
     // Q6-b 互斥语义：点某个调色板 → 自动关掉动态色彩开关并写入选中项。
     // 一次点击表达完整意图，用户不用先关开关再点调色板。
     override suspend fun selectPalette(palette: ThemePalette) = writeMutex.withLock {
-        store.writeString(KeySelectedPalette, palette.name)
-        store.writeBoolean(KeyDynamicColorEnabled, false)
+        store.writeBatch(
+            listOf(
+                SettingsStoreEntry.StringEntry(KeySelectedPalette, palette.name),
+                SettingsStoreEntry.BooleanEntry(KeyDynamicColorEnabled, false),
+            ),
+        )
         _selectedPalette.value = palette
         _dynamicColorEnabled.value = false
     }
@@ -275,18 +286,21 @@ class RealSettingsRepository(
     override suspend fun setFrostedContentScrimAlpha(alpha: Float) = writeMutex.withLock {
         val clamped = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
         store.writeString(KeyFrostedContentScrimAlpha, clamped.toString())
+        persistedFrostedContentScrimAlpha = clamped
         _frostedContentScrimAlpha.value = clamped
     }
 
     override suspend fun setFrostedSidebarScrimAlpha(alpha: Float) = writeMutex.withLock {
         val clamped = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
         store.writeString(KeyFrostedSidebarScrimAlpha, clamped.toString())
+        persistedFrostedSidebarScrimAlpha = clamped
         _frostedSidebarScrimAlpha.value = clamped
     }
 
     override suspend fun setFrostedBackdropBlurDp(dp: Float) = writeMutex.withLock {
         val clamped = dp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
         store.writeString(KeyFrostedBackdropBlurDp, clamped.toString())
+        persistedFrostedBackdropBlurDp = clamped
         _frostedBackdropBlurDp.value = clamped
     }
 
@@ -302,6 +316,18 @@ class RealSettingsRepository(
 
     override fun previewFrostedBackdropBlurDp(dp: Float) {
         _frostedBackdropBlurDp.value = dp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
+    }
+
+    override fun revertFrostedContentScrimAlphaPreview() {
+        _frostedContentScrimAlpha.value = persistedFrostedContentScrimAlpha
+    }
+
+    override fun revertFrostedSidebarScrimAlphaPreview() {
+        _frostedSidebarScrimAlpha.value = persistedFrostedSidebarScrimAlpha
+    }
+
+    override fun revertFrostedBackdropBlurDpPreview() {
+        _frostedBackdropBlurDp.value = persistedFrostedBackdropBlurDp
     }
 
     // 读取并钳制毛玻璃遮罩强度：无键 / 非法值时回退默认（非静默兜底——缺省即首次使用，无既有用户选择）。

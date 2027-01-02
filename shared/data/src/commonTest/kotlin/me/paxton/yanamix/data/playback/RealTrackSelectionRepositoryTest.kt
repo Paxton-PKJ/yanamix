@@ -329,6 +329,168 @@ class RealTrackSelectionRepositoryTest {
     }
 
     @Test
+    fun updatePreservesPreferredSourceIdAndReEmitsToObserver() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        val initial = UserTrackSelection(
+            videoTrackId = "0",
+            audioTrackId = "1",
+            subtitleTrackId = "4",
+            preferredSourceId = "source-2",
+        )
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, initial))
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).take(2).toList(emissions) }
+        runCurrent()
+
+        assertIs<DomainResult.Success<Unit>>(
+            repo.update(ref) { existing ->
+                (existing ?: UserTrackSelection()).copy(
+                    videoTrackId = "0",
+                    audioTrackId = "2",
+                    subtitleTrackId = null,
+                )
+            },
+        )
+        collector.join()
+
+        val expected = UserTrackSelection(
+            videoTrackId = "0",
+            audioTrackId = "2",
+            subtitleTrackId = null,
+            preferredSourceId = "source-2",
+        )
+        assertEquals(listOf<UserTrackSelection?>(initial, expected), emissions)
+        assertEquals(expected, (repo.get(ref) as DomainResult.Success).value)
+    }
+
+    @Test
+    fun updatePassesNullWhenNoSelectionExistsYet() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        var seenExisting: UserTrackSelection? = UserTrackSelection(preferredSourceId = "sentinel")
+
+        assertIs<DomainResult.Success<Unit>>(
+            repo.update(ref) { existing ->
+                seenExisting = existing
+                (existing ?: UserTrackSelection()).copy(audioTrackId = "2", subtitleTrackId = "5")
+            },
+        )
+
+        assertNull(seenExisting)
+        assertEquals(
+            UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5", preferredSourceId = null),
+            (repo.get(ref) as DomainResult.Success).value,
+        )
+    }
+
+    @Test
+    fun updateWithoutSessionReturnsUnauthorizedWithoutBumpingRevisions() = runTest {
+        val store = MemorySettingsStore()
+        val repo = RealTrackSelectionRepository(store)
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).toList(emissions) }
+        runCurrent()
+
+        val failure = assertIs<DomainResult.Failure>(
+            repo.update(ref) { (it ?: UserTrackSelection()).copy(audioTrackId = "1") },
+        )
+        assertIs<DomainError.Unauthorized>(failure.error)
+        runCurrent()
+
+        assertEquals(listOf<UserTrackSelection?>(null), emissions)
+        collector.cancel()
+    }
+
+    @Test
+    fun updateMapsStorageFailureAndPropagatesCancellationWithoutBumpingRevisions() = runTest {
+        val backing = mutableMapOf("emby.servers" to sessionJson)
+        var failWrite = false
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = backing[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (failWrite && key.startsWith("trackSelection.")) {
+                    throw IllegalStateException("disk full")
+                }
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealTrackSelectionRepository(store)
+        val initial = UserTrackSelection(preferredSourceId = "source-1")
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, initial))
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).toList(emissions) }
+        runCurrent()
+
+        failWrite = true
+        val failure = assertIs<DomainResult.Failure>(
+            repo.update(ref) { (it ?: UserTrackSelection()).copy(audioTrackId = "3") },
+        )
+        assertIs<DomainError.ExternalFailure>(failure.error)
+        runCurrent()
+
+        assertEquals(listOf<UserTrackSelection?>(initial), emissions)
+        assertEquals(initial, (repo.get(ref) as DomainResult.Success).value)
+        collector.cancel()
+
+        val cancellingRepo = RealTrackSelectionRepository(CancellingSettingsStore())
+        assertFailsWith<CancellationException> {
+            cancellingRepo.update(ref) { (it ?: UserTrackSelection()).copy(audioTrackId = "3") }
+        }
+    }
+
+    @Test
+    fun concurrentUpdateCallsForSameMediaPreserveBothFields() = runTest {
+        val backing = mutableMapOf("emby.servers" to sessionJson)
+        val firstSelectionReadEntered = CompletableDeferred<Unit>()
+        val releaseFirstSelectionRead = CompletableDeferred<Unit>()
+        var selectionReads = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val value = backing[key]
+                if (key.startsWith("trackSelection.") && ++selectionReads == 1) {
+                    firstSelectionReadEntered.complete(Unit)
+                    releaseFirstSelectionRead.await()
+                }
+                return value
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealTrackSelectionRepository(store)
+
+        val first = async {
+            repo.update(ref) { (it ?: UserTrackSelection()).copy(preferredSourceId = "source-2") }
+        }
+        firstSelectionReadEntered.await()
+        val second = async {
+            repo.update(ref) { (it ?: UserTrackSelection()).copy(audioTrackId = "3", subtitleTrackId = "7") }
+        }
+        releaseFirstSelectionRead.complete(Unit)
+
+        assertIs<DomainResult.Success<Unit>>(first.await())
+        assertIs<DomainResult.Success<Unit>>(second.await())
+        assertEquals(
+            UserTrackSelection(
+                audioTrackId = "3",
+                subtitleTrackId = "7",
+                preferredSourceId = "source-2",
+            ),
+            (repo.get(ref) as DomainResult.Success).value,
+        )
+    }
+
+    @Test
     fun clearServerDeletesAllIndexedUserKeysAndIndexWithoutTouchingOtherServers() = runTest {
         val store = MemorySettingsStore()
         val otherServerId = ServerId("server-2")

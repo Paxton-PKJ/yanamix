@@ -6,7 +6,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -54,48 +56,66 @@ class DesktopMediampSessionEpochIntegrationTest {
                 val surface = surfaceResult.value
 
                 val collected = mutableListOf<PlayerEvent>()
+                val ep1PlayingCollected = CompletableDeferred<Unit>()
+                val ep1PositionCollected = CompletableDeferred<Unit>()
+                var expectedEpoch1: Long? = null
                 val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-                    player.events.collect { collected += it }
+                    player.events.collect { event ->
+                        collected += event
+                        val targetEpoch = expectedEpoch1
+                        if (targetEpoch != null && event.sessionEpoch == targetEpoch) {
+                            if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
+                                ep1PlayingCollected.complete(Unit)
+                            }
+                            if (event is PlayerEvent.PositionChanged && event.position.position == 30.seconds) {
+                                ep1PositionCollected.complete(Unit)
+                            }
+                        }
+                    }
                 }
+                try {
+                    // Load episode 1.
+                    assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep1", "s1"), null))
+                    val epoch1 = assertNotNull(player.currentSessionEpoch)
+                    expectedEpoch1 = epoch1
+                    assertEquals(epoch1, player.currentSessionSnapshot().sessionEpoch)
 
-                // Load episode 1.
-                assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep1", "s1"), null))
-                val epoch1 = assertNotNull(player.currentSessionEpoch)
-                assertEquals(epoch1, player.currentSessionSnapshot().sessionEpoch)
+                    fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = false)
+                    withTimeout(5_000) {
+                        ep1PlayingCollected.await()
+                    }
+                    fake.positionFlow.value = 30_000L
+                    withTimeout(5_000) {
+                        ep1PositionCollected.await()
+                    }
 
-                fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = false)
-                withTimeout(5_000) {
-                    player.events.first { it is PlayerEvent.StateChanged && it.to == PlayerState.Playing && it.sessionEpoch == epoch1 }
+                    // Switch to episode 2.
+                    assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep2", "s2"), null))
+                    val epoch2 = assertNotNull(player.currentSessionEpoch)
+                    assertEquals(epoch1 + 1L, epoch2)
+                    assertEquals(epoch2, player.currentSessionSnapshot().sessionEpoch)
+
+                    // Late subscriber after episode switch still receives the retained untagged SurfaceChanged.
+                    val lateSurface = withTimeout(5_000) {
+                        player.events.first { it is PlayerEvent.SurfaceChanged }
+                    }
+                    assertEquals(PlayerEvent.SurfaceChanged(surface), lateSurface)
+                    assertNull(lateSurface.sessionEpoch)
+                    assertTrue(lateSurface.matchesSessionEpoch(epoch2))
+
+                    // Verify every session-scoped event emitted for epoch1/epoch2 carries a non-null sessionEpoch.
+                    collector.cancelAndJoin()
+                    val sessionScopedEvents = collected.filter {
+                        it !is PlayerEvent.SurfaceChanged && it !is PlayerEvent.SpeedChanged
+                    }
+                    assertTrue(sessionScopedEvents.isNotEmpty())
+                    assertTrue(
+                        sessionScopedEvents.all { it.sessionEpoch == epoch1 || it.sessionEpoch == epoch2 },
+                        "All session-scoped events must be tagged with their origin epoch, got: $sessionScopedEvents",
+                    )
+                } finally {
+                    collector.cancelAndJoin()
                 }
-                fake.positionFlow.value = 30_000L
-                withTimeout(5_000) {
-                    player.events.first { it is PlayerEvent.PositionChanged && it.position.position == 30.seconds && it.sessionEpoch == epoch1 }
-                }
-
-                // Switch to episode 2.
-                assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep2", "s2"), null))
-                val epoch2 = assertNotNull(player.currentSessionEpoch)
-                assertEquals(epoch1 + 1L, epoch2)
-                assertEquals(epoch2, player.currentSessionSnapshot().sessionEpoch)
-
-                // Late subscriber after episode switch still receives the retained untagged SurfaceChanged.
-                val lateSurface = withTimeout(5_000) {
-                    player.events.first { it is PlayerEvent.SurfaceChanged }
-                }
-                assertEquals(PlayerEvent.SurfaceChanged(surface), lateSurface)
-                assertNull(lateSurface.sessionEpoch)
-                assertTrue(lateSurface.matchesSessionEpoch(epoch2))
-
-                // Verify every session-scoped event emitted for epoch1/epoch2 carries a non-null sessionEpoch.
-                collector.cancel()
-                val sessionScopedEvents = collected.filter {
-                    it !is PlayerEvent.SurfaceChanged && it !is PlayerEvent.SpeedChanged
-                }
-                assertTrue(sessionScopedEvents.isNotEmpty())
-                assertTrue(
-                    sessionScopedEvents.all { it.sessionEpoch == epoch1 || it.sessionEpoch == epoch2 },
-                    "All session-scoped events must be tagged with their origin epoch, got: $sessionScopedEvents",
-                )
             } finally {
                 player.release()
                 fake.shutdown()

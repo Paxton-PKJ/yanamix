@@ -9,6 +9,8 @@ import jdk.jfr.StackTrace
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import me.paxton.yanamix.appshell.DiagnosticPlaybackScenario
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal const val PLAYBACK_SCENARIO = "yanamix.diagnostics.playbackScenario"
 internal const val PLAYBACK_SCENARIO_RESULT = "yanamix.diagnostics.playbackScenarioResult"
@@ -38,6 +40,7 @@ internal class DesktopPlaybackScenario private constructor(
     override val danmakuVisibleSegments: List<Boolean>,
     override val danmakuStrokeOff: Boolean,
     override val segmentStrokeOff: List<Boolean?>,
+    private val logger: AppLogger? = null,
 ) : DiagnosticPlaybackScenario {
     private val done = AtomicBoolean()
     @Volatile var closeApplication: (() -> Unit)? = null
@@ -52,7 +55,11 @@ internal class DesktopPlaybackScenario private constructor(
             it.nano = System.nanoTime()
             it.commit()
         }
-        println("[Yanamix scenario] $step segment=$segment danmaku=$danmakuVisible position=$position")
+        logger?.log(
+            LogLevel.Info,
+            "DesktopPlaybackScenario",
+            "[Yanamix scenario] $step segment=$segment danmaku=$danmakuVisible position=$position",
+        )
     }
 
     override fun finished(failure: String?) {
@@ -68,13 +75,13 @@ internal class DesktopPlaybackScenario private constructor(
     }
 
     companion object {
-        fun fromSystemProperty(): DesktopPlaybackScenario? {
+        fun fromSystemProperty(logger: AppLogger? = null): DesktopPlaybackScenario? {
             val spec = System.getProperty(PLAYBACK_SCENARIO) ?: return null
             check(System.getProperty(UNIFIED_CAPTURE_DIR) != null) { "Playback scenario requires unified capture" }
-            return parse(spec)
+            return parse(spec, logger = logger)
         }
 
-        fun parse(spec: String): DesktopPlaybackScenario {
+        fun parse(spec: String, logger: AppLogger? = null): DesktopPlaybackScenario {
             val fields = spec.split(';').associate { part ->
                 val pair = part.split('=', limit = 2)
                 require(pair.size == 2 && pair[0].isNotBlank() && pair[1].isNotBlank()) { "Invalid playback scenario field: $part" }
@@ -99,7 +106,7 @@ internal class DesktopPlaybackScenario private constructor(
                 }
             }
             val segmentStroke = tokens.map { if (it == "on-nostroke") true else null }
-            return DesktopPlaybackScenario(fields.getValue("mediaId"), start, end, segments, strokeOff, segmentStroke)
+            return DesktopPlaybackScenario(fields.getValue("mediaId"), start, end, segments, strokeOff, segmentStroke, logger)
         }
     }
 }

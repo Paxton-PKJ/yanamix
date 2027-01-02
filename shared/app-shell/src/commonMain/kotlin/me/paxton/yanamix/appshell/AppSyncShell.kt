@@ -1,12 +1,17 @@
 package me.paxton.yanamix.appshell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.SyncQueueObserver
@@ -14,7 +19,6 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.feature.synccenter.SyncCenterContent
 import me.paxton.yanamix.feature.synccenter.SyncCenterStateHolder
-import kotlinx.coroutines.CoroutineScope
 import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
 import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
@@ -54,13 +58,27 @@ internal fun rememberAppSyncQueue(
     val syncShellUiState: SyncQueueShellUiState? = rememberSyncQueueShellUiState(syncQueueObserver?.state).value
     // 同步中心内容 holder：在壳层记住**一次**（切标签不重建，同聚合历史 holder 的策略）——holder 内部对
     // 队列的订阅只建一次，若随标签重建，「订阅建立次数」就会随切换标签增长（.3 的 SubscriptionCount 判据）。
-    val syncCenterHolder = remember(syncQueueObserver, pendingOperationStore, serverRepo) {
+    // 使用独立受监督子作用域隔离异常与取消，不直接挂在 appScope 上。
+    val syncCenterScope = remember(syncQueueObserver, pendingOperationStore, serverRepo, appScope) {
         if (syncQueueObserver != null && pendingOperationStore != null) {
+            isolatedSupervisedChildScope(appScope)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(syncCenterScope) {
+        onDispose {
+            syncCenterScope?.cancel()
+        }
+    }
+    val syncCenterHolder = remember(syncQueueObserver, pendingOperationStore, serverRepo, syncCenterScope) {
+        if (syncQueueObserver != null && pendingOperationStore != null && syncCenterScope != null) {
             SyncCenterStateHolder(
-                queue = syncQueueObserver.state,
+                observations = syncQueueObserver.observation,
                 actions = PendingOperationStoreSyncQueueActions(pendingOperationStore),
                 serverRepository = serverRepo,
-                scope = appScope,
+                scope = syncCenterScope,
+                onRefreshQueue = syncQueueObserver::refresh,
             )
         } else {
             null
@@ -68,6 +86,9 @@ internal fun rememberAppSyncQueue(
     }
     return AppSyncQueue(blockedSyncServers, syncShellUiState, syncCenterHolder)
 }
+
+internal fun isolatedSupervisedChildScope(parentScope: CoroutineScope): CoroutineScope =
+    CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
 
 @Composable
 internal fun ObserveAppSyncFeedback(
@@ -172,6 +193,8 @@ internal fun AppSyncSideSheet(
                     syncSheetOpen = false
                     requestServerLogin(ServerId(serverId))
                 },
+                onRetryLoad = syncCenterHolder::retryLoad,
+                onDismissActionError = syncCenterHolder::dismissActionError,
             )
         }
     }

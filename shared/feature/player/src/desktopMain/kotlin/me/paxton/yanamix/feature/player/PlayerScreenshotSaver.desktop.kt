@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
 
 /**
@@ -23,7 +25,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
  * （Android actual 返回 null 表达无能力）。
  */
 @Composable
-actual fun rememberPlayerScreenshotSaver(): PlayerScreenshotSaver? = remember { DesktopPlayerScreenshotSaver() }
+actual fun rememberPlayerScreenshotSaver(logger: AppLogger?): PlayerScreenshotSaver? =
+    remember(logger) { DesktopPlayerScreenshotSaver(logger = logger) }
 
 internal actual fun screenshotFileTimestamp(epochMillis: Long): String =
     // Locale.ROOT：文件名里的时间戳是标识符片段，不随系统区域设置变成非 ASCII 数字。
@@ -56,6 +59,7 @@ internal const val SCREENSHOT_APP_FOLDER_NAME = "Yanamix"
  */
 internal class DesktopPlayerScreenshotSaver(
     private val resolvePicturesDirectory: () -> File = ::desktopPicturesDirectory,
+    private val logger: AppLogger? = null,
 ) : PlayerScreenshotSaver {
     override suspend fun save(
         screenshot: PlayerScreenshot,
@@ -77,7 +81,7 @@ internal class DesktopPlayerScreenshotSaver(
             // native 查找失败（如 UnsatisfiedLinkError）：转为局部失败，不让原生绑定错误击穿播放页。
             return PlayerScreenshotSaveResult.Failure(error)
         }
-        return writeScreenshotAtomically(screenshot, target)
+        return writeScreenshotAtomically(screenshot, target, logger = logger)
     }
 }
 
@@ -192,6 +196,7 @@ internal suspend fun writeScreenshotAtomically(
     createTempFile: (directory: File) -> File = { directory ->
         File.createTempFile(SCREENSHOT_TEMP_PREFIX, SCREENSHOT_TEMP_SUFFIX, directory)
     },
+    logger: AppLogger? = null,
 ): PlayerScreenshotSaveResult = withContext(Dispatchers.IO) {
     val directory = target.absoluteFile.parentFile
         ?: return@withContext PlayerScreenshotSaveResult.Failure(
@@ -233,9 +238,10 @@ internal suspend fun writeScreenshotAtomically(
         // 告警（含路径），不再静默忽略。这只在临时文件残留时触发，**不改变**已成功的提交结果——用户目标文件
         // 已在 `Files.move` 提交点写出，告警只提示有一个本应用专属前缀的临时文件没删掉。
         if (!tempFile.delete() && tempFile.exists()) {
-            System.err.println(
-                "[Yanamix screenshot-saver][warn] could not delete the temporary screenshot file " +
-                    tempFile.absolutePath,
+            logger?.log(
+                level = LogLevel.Warning,
+                tag = "PlayerScreenshotSaver",
+                message = "could not delete the temporary screenshot file ${tempFile.absolutePath}",
             )
         }
     }

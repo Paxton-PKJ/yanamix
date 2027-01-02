@@ -4,6 +4,8 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPosition
 import me.paxton.yanamix.platform.api.file.AtomicFileWriter
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.desktop.DesktopAppPaths
 import java.io.File
 import java.util.Properties
@@ -26,9 +28,16 @@ internal object DesktopWindowGeometryStore {
     /** 独立日志窗口（ADR-0049）。 */
     const val LogViewerWindowKey = "logViewer."
 
+    private val loggerRef = AtomicReference<AppLogger?>(null)
+
     private val delegate = DesktopWindowGeometryFileStore(
         storeFileProvider = { File(DesktopAppPaths().configDirectory, FileName) },
+        loggerProvider = loggerRef::get,
     )
+
+    fun bindLogger(logger: AppLogger?) {
+        loggerRef.set(logger)
+    }
 
     fun loadSize(minimum: DpSize, key: String = MainWindowKey): DpSize? =
         delegate.loadSize(minimum, key)
@@ -58,6 +67,7 @@ internal object DesktopWindowGeometryStore {
 internal class DesktopWindowGeometryFileStore(
     private val storeFileProvider: () -> File,
     private val atomicFileWriter: AtomicFileWriter = AtomicFileWriter.Default,
+    private val loggerProvider: () -> AppLogger? = { null },
 ) {
     fun loadSize(minimum: DpSize, key: String = DesktopWindowGeometryStore.MainWindowKey): DpSize? {
         val properties = readProperties()
@@ -157,7 +167,13 @@ internal class DesktopWindowGeometryFileStore(
                 }
                 cachedSnapshot.set(updated.toMap())
             }.onFailure { error ->
-                System.err.println("保存桌面窗口几何失败（key=${key.ifEmpty { "main" }}）：${error.message}")
+                val logger = loggerProvider()
+                logger?.log(
+                    LogLevel.Warning,
+                    "DesktopWindowGeometryStore",
+                    "保存桌面窗口几何失败（key=${key.ifEmpty { "main" }}）：${error.message}",
+                    cause = error,
+                )
             }
         }
     }

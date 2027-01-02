@@ -1,0 +1,172 @@
+package me.paxton.yanamix.appshell
+
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleExporter
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleRequest
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportResult
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticManifestInfo
+import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
+import me.paxton.yanamix.platform.api.network.NetworkState
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
+import org.koin.compose.getKoin
+
+internal class DiagnosticExportController(
+    val canExport: Boolean,
+    val exportInProgress: Boolean,
+    val export: () -> Unit,
+    val savedDialogResult: DiagnosticExportResult.Saved?,
+    val dismissSavedDialog: () -> Unit,
+    val copySavedSummary: () -> Unit,
+)
+
+@Composable
+internal fun rememberDiagnosticBundleExportController(
+    platformServices: PlatformServices,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
+    dataDiagnosticsConfig: DataDiagnosticsConfig,
+    networkState: NetworkState,
+    logStorage: LogStorage?,
+    mpvLogStore: MpvLogStore?,
+    snackbarManager: AppSnackbarManager?,
+    onExportCompleted: (() -> Unit)? = null,
+): DiagnosticExportController {
+    val koin = getKoin()
+    val exporter = remember(koin) { koin.getOrNull<DiagnosticBundleExporter>() }
+    val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+
+    var exportInProgress by remember { mutableStateOf(false) }
+    var savedDialogResult by remember { mutableStateOf<DiagnosticExportResult.Saved?>(null) }
+
+    val savedToastTemplate = appStringResource(AppStrings.diagnostics_export_saved_toast)
+    val failedToastTemplate = appStringResource(AppStrings.diagnostics_export_failed)
+    val summaryCopiedToast = appStringResource(AppStrings.diagnostics_export_summary_copied)
+
+    val triggerExport: () -> Unit = {
+        if (!exportInProgress && exporter != null) {
+            exportInProgress = true
+            scope.launch {
+                try {
+                    val logsDir = platformServices.fileSystem.directories.logs
+                    val result = withContext(Dispatchers.IO) {
+                        (logStorage as? PersistentLogStorage)?.flushToDisk()
+                        mpvLogStore?.flushSnapshotToDisk(File(logsDir.value))
+                        val status = if (networkState.isOnline) "Online" else "Offline"
+                        val request = DiagnosticBundleRequest(
+                            logsDirectory = logsDir,
+                            manifestInfo = DiagnosticManifestInfo(
+                                platformType = platformDiagnosticsConfig.platformType,
+                                appVersion = YanamixAppVersion,
+                                networkState = "$status / ${networkState.type.name}",
+                                playerBackend = dataDiagnosticsConfig.playerBackend,
+                            ),
+                        )
+                        exporter.export(request)
+                    }
+                    when (result) {
+                        is DiagnosticExportResult.Shared -> Unit
+                        is DiagnosticExportResult.Saved -> {
+                            if (result.showLocationDialog) {
+                                savedDialogResult = result
+                            } else {
+                                snackbarManager?.show(
+                                    AppSnackbarMessage(
+                                        text = savedToastTemplate.replace("%1\$s", result.bundlePath.value),
+                                        severity = AppSnackbarSeverity.Success,
+                                    ),
+                                )
+                            }
+                        }
+                        is DiagnosticExportResult.Failed -> {
+                            snackbarManager?.show(
+                                AppSnackbarMessage(
+                                    text = failedToastTemplate.replace("%1\$s", result.message),
+                                    severity = AppSnackbarSeverity.Error,
+                                ),
+                            )
+                        }
+                    }
+                    onExportCompleted?.invoke()
+                } finally {
+                    exportInProgress = false
+                }
+            }
+        }
+    }
+
+    return DiagnosticExportController(
+        canExport = exporter != null,
+        exportInProgress = exportInProgress,
+        export = triggerExport,
+        savedDialogResult = savedDialogResult,
+        dismissSavedDialog = { savedDialogResult = null },
+        copySavedSummary = {
+            val summary = savedDialogResult?.summaryText ?: return@DiagnosticExportController
+            clipboardManager.setText(AnnotatedString(summary))
+            scope.launch {
+                snackbarManager?.show(
+                    AppSnackbarMessage(
+                        text = summaryCopiedToast,
+                        severity = AppSnackbarSeverity.Success,
+                        dedupeKey = "diagnostic-summary-copied",
+                    ),
+                )
+            }
+        },
+    )
+}
+
+@Composable
+internal fun DiagnosticExportSavedDialogHost(controller: DiagnosticExportController) {
+    val saved = controller.savedDialogResult ?: return
+    YanamixDialog(
+        title = appStringResource(AppStrings.diagnostics_export_saved_title),
+        onDismissRequest = controller.dismissSavedDialog,
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = appStringResource(AppStrings.log_viewer_close),
+                onPrimaryClick = controller.dismissSavedDialog,
+                secondaryText = appStringResource(AppStrings.diagnostics_export_copy_summary),
+                onSecondaryClick = controller.copySavedSummary,
+            )
+        },
+    ) {
+        Text(
+            text = appStringResource(AppStrings.diagnostics_export_saved_path_label),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = saved.bundlePath.value,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}

@@ -2,8 +2,10 @@ package me.paxton.yanamix.feature.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -53,6 +55,27 @@ class PlayerDanmakuLoggingTest {
         assertEquals("自动加载弹幕", record.context?.operation)
         assertTrue(record.traceId != null)
         assertEquals(PlayerPageScope, record.pageScope)
+    }
+
+    @Test
+    fun malformedBlocklistRegexEmitsWarningLogWithoutBreakingValidPatterns() {
+        val records = mutableListOf<Record>()
+        val entries = listOf(
+            BlocklistEntry(pattern = "plain-keyword", isRegex = false, enabled = true),
+            BlocklistEntry(pattern = "[unclosed-regex-secret", isRegex = true, enabled = true),
+            BlocklistEntry(pattern = "spoiler\\s+\\d+", isRegex = true, enabled = true),
+            BlocklistEntry(pattern = "[disabled-invalid", isRegex = true, enabled = false),
+        )
+
+        val compiled = compileBlocklistRegexes(entries, CapturingLogger(records))
+
+        assertEquals(1, compiled.size)
+        assertTrue(compiled.single().containsMatchIn("big spoiler 42 here"))
+        val warning = records.single()
+        assertEquals(LogLevel.Warning, warning.level)
+        assertEquals(LogDomain.Danmaku, warning.context?.domain)
+        assertTrue("index=1" in warning.message)
+        assertFalse("unclosed-regex-secret" in warning.message)
     }
 
     private data class Record(

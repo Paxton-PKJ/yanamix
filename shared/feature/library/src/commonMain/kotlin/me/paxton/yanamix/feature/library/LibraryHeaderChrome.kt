@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.library
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,8 +16,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -31,6 +36,7 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
@@ -39,6 +45,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.navigationOverlaySurface
+import me.paxton.yanamix.ui.foundation.component.resolveAppBannerColors
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.theme.readableOnOverlayBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -53,7 +60,7 @@ import me.paxton.yanamix.ui.strings.appStringResource
  * 具体失败分区由该分区自己的 [SectionStatus] 就地表达。
  */
 @Composable
-private fun libraryPartialFailureNotice(): String =
+internal fun libraryPartialFailureNotice(): String =
     appStringResource(AppStrings.library_partial_failure_notice)
 
 /**
@@ -135,17 +142,41 @@ internal fun ServerBadge(
         // 原先内容区顶部错误文本行的理由（那行会挤压布局、令失败瞬间整页上移）。
         // 刻意不列库名与错误原因：具体失败分区由该分区自己的 SectionStatus 就地表达。
         if (hasPartialFailure) {
-            Text(
-                text = libraryPartialFailureNotice(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            val warningColors = resolveAppBannerColors(
+                severity = AppBannerSeverity.Warning,
+                colorScheme = MaterialTheme.colorScheme,
+            )
+            val notice = libraryPartialFailureNotice()
+            Surface(
+                shape = CircleShape,
+                color = warningColors.containerColor,
+                contentColor = warningColors.contentColor,
+                border = BorderStroke(1.dp, warningColors.borderColor),
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .padding(start = spacingS)
-                    .statusLiveRegion(StatusLiveRegionRole.Status),
-            )
+                    .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = null,
+                        tint = warningColors.iconColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = warningColors.contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
         // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；

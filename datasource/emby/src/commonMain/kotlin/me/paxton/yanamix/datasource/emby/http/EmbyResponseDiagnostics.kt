@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 
 /**
  * Preserve server explanations before the error reaches queue storage/logging.
@@ -40,15 +41,7 @@ private val credentialNames = setOf(
     "authorization", "xembyauthorization", "xembytoken", "accesstoken", "refreshtoken",
     "apikey", "token", "password", "pw", "clientsecret",
 )
-private const val redacted = "[REDACTED]"
-
-// Plain-text/HTML errors may echo headers or credential-bearing URLs.
-private val credentialAssignment = Regex(
-    """(?i)(\b(?:x[-_]emby[-_]token|access[-_]?token|refresh[-_]?token|api[-_]?key|token|password|pw|client[-_]?secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&<>"']+)""",
-)
-private val authorizationAssignment = Regex(
-    """(?im)(\b(?:x[-_]emby[-_])?authorization["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n<]+)""",
-)
+private const val redacted = LogRedactor.REDACTED
 
 internal fun redactEmbyResponseText(text: String, accessToken: String?): String {
     val secrets = accessToken?.takeIf { it.isNotEmpty() }?.let {
@@ -60,10 +53,7 @@ internal fun redactEmbyResponseText(text: String, accessToken: String?): String 
         for (secret in secrets) result = result.replace(secret, redacted)
         return result
     }
-    fun redactText(value: String): String {
-        val result = credentialAssignment.replace(redactKnownSecrets(value)) { it.groupValues[1] + redacted }
-        return authorizationAssignment.replace(result) { it.groupValues[1] + redacted }
-    }
+    fun redactText(value: String): String = LogRedactor.redact(redactKnownSecrets(value))
     fun redactJson(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> JsonObject(element.mapValues { (key, value) ->
             if (key.filter(Char::isLetterOrDigit).lowercase() in credentialNames) JsonPrimitive(redacted)

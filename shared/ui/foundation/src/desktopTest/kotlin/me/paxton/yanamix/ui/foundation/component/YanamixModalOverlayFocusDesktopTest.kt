@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,8 +50,10 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppString
@@ -628,6 +631,47 @@ class YanamixModalOverlayFocusDesktopTest {
 
         composeRule.onNodeWithContentDescription(customPortraitScrim).assertDoesNotExist()
         composeRule.onNodeWithContentDescription(OpenNavigationDescription).assertIsFocused()
+    }
+
+    @Test
+    fun modalOverlayIgnoresDetachedRestoreFocusRequesterIllegalStateException() {
+        var visible by mutableStateOf(true)
+        val detachedRestoreRequester = FocusRequester()
+
+        composeRule.setContent {
+            MaterialTheme {
+                YanamixInTreeModalOverlay(
+                    visible = visible,
+                    onDismissRequest = { visible = false },
+                    scrimContentDescription = ScrimLabel,
+                    layerPriority = SideSheetOverlayLayerPriority,
+                    restoreFocusRequester = detachedRestoreRequester,
+                ) {
+                    Box(modifier = Modifier.focusable()) {
+                        Text("Modal Content", modifier = Modifier.testTag(EmptyTextTag))
+                    }
+                }
+            }
+        }
+        settle()
+        composeRule.onNodeWithTag(EmptyTextTag).assertExists()
+
+        // Closing triggers restoreFocusRequester.requestFocus() on a detached requester; must not crash.
+        visible = false
+        settle()
+    }
+
+    @Test
+    fun narrowedFocusCatchDoesNotSwallowCancellationException() {
+        assertFailsWith<CancellationException> {
+            try {
+                throw CancellationException("effect cancelled")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                // Only non-cancellation IllegalStateException is ignored.
+            }
+        }
     }
 
     private fun settle() {

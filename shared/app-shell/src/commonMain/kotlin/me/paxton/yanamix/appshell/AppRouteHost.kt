@@ -61,6 +61,7 @@ import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.NavigationWorkObserver
 import me.paxton.yanamix.ui.foundation.component.NavigationWorkStage
 import me.paxton.yanamix.ui.foundation.component.ObserveNavigationComposition
@@ -148,6 +149,7 @@ internal class AppRouteHostDependencies(
     val dataDiagnosticsConfig: DataDiagnosticsConfig,
     val logStorage: LogStorage?,
     val mpvLogStore: MpvLogStore?,
+    val snackbarManager: AppSnackbarManager,
     val detachedWindowRenderer: DetachedWindowRenderer?,
 )
 
@@ -389,6 +391,9 @@ internal fun AppRouteHost(
                 platformDiagnosticsConfig = dependencies.platformDiagnosticsConfig,
                 dataDiagnosticsConfig = dependencies.dataDiagnosticsConfig,
                 networkState = state.networkState,
+                logStorage = dependencies.logStorage,
+                mpvLogStore = dependencies.mpvLogStore,
+                snackbarManager = dependencies.snackbarManager,
             )
         }
         // 关于页：只读信息子页，从设置页进入。版本号来自构建期生成的 YanamixAppVersion，
@@ -488,8 +493,12 @@ internal fun AppRouteHost(
                 navigationLayout = chrome.navigationLayout,
                 windowContentTopPadding = chrome.windowContentTopPadding,
                 platformServices = dependencies.platformServices,
+                platformDiagnosticsConfig = dependencies.platformDiagnosticsConfig,
+                dataDiagnosticsConfig = dependencies.dataDiagnosticsConfig,
+                networkState = state.networkState,
                 logStorage = dependencies.logStorage,
                 mpvLogStore = dependencies.mpvLogStore,
+                snackbarManager = dependencies.snackbarManager,
                 currentRouteState = state.currentRouteState,
                 detachedWindowRenderer = dependencies.detachedWindowRenderer,
             )
