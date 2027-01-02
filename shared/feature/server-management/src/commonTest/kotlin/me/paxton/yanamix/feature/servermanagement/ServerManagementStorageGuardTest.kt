@@ -359,6 +359,7 @@ class ServerManagementStorageGuardTest {
         type = ServerType.Emby,
         baseUrl = "https://example.invalid",
         loggedIn = true,
+        loggedInUserId = UserId("u-$id"),
     )
 
     private fun authenticatedUser(server: ServerProfile, displayName: String, version: String) = AuthenticatedUser(
@@ -388,9 +389,9 @@ class ServerManagementStorageGuardTest {
     ) : ServerCardDetailsCacheStore {
         private val entries = mutableMapOf<String, ServerCardDetailsCache>()
 
-        override suspend fun read(serverId: ServerId): ServerCardDetailsCache? {
+        override suspend fun read(serverId: ServerId, expectedUserId: UserId): ServerCardDetailsCache? {
             readError?.let { throw it }
-            return entries[serverId.value]
+            return entries[serverId.value]?.takeIf { it.userId != null && it.userId == expectedUserId.value }
         }
 
         override suspend fun write(cache: ServerCardDetailsCache) {

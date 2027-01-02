@@ -52,6 +52,7 @@ import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.domain.server.serverCardDetailsCacheKey
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
@@ -308,11 +309,15 @@ val dataRealServerModule get() = module {
         )
     }.onClose { it?.close() } bind IconPackRepository::class
     single {
+        val settingsStore = get<SettingsStore>()
         RealServerRepository(
             datasource = get(),
-            settingsStore = get<SettingsStore>(),
+            settingsStore = settingsStore,
             tokenStore = get<TokenStore>(),
-            invalidateServerCache = get<SqlCacheLifecycle>()::invalidateServer,
+            invalidateServerCache = { serverId ->
+                get<SqlCacheLifecycle>().invalidateServer(serverId)
+                settingsStore.writeString(serverCardDetailsCacheKey(serverId), null)
+            },
             invalidateInFlightCache = { serverId ->
                 get<CacheInFlightCoordinator>().invalidateServer(serverId.value)
             },
@@ -323,6 +328,7 @@ val dataRealServerModule get() = module {
             cpuDispatcher = Dispatchers.Default,
             onSessionCleared = { serverId ->
                 get<PendingOperationSynchronizer>().onSessionCleared(serverId)
+                settingsStore.writeString(serverCardDetailsCacheKey(serverId), null)
             },
             onSessionUpdated = { serverId ->
                 get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
@@ -330,6 +336,7 @@ val dataRealServerModule get() = module {
             },
             onSessionIdentityChanged = { serverId ->
                 get<CachingMediaRepository>().onSessionChanged(serverId)
+                settingsStore.writeString(serverCardDetailsCacheKey(serverId), null)
             },
             authSessionLifecycle = get<AuthSessionLifecycle>(),
         )

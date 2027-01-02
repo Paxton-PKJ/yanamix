@@ -100,33 +100,19 @@ internal fun YanamixCache.readMediaSummaries(
 internal fun YanamixCache.readEffectiveUserStates(
     scope: CacheScope,
     mediaIds: List<String>,
+    minConfirmedCachedAtEpochMs: Long? = null,
 ): Map<String, CachedMediaUserState> {
     val distinctIds = mediaIds.distinct()
     if (distinctIds.isEmpty()) return emptyMap()
     val states = LinkedHashMap<String, CachedMediaUserState>(distinctIds.size)
     distinctIds.chunked(MediaSummaryBatchSize).forEach { batch ->
         cachedMediaUserStateQueries
-            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
-            .executeAsList()
-            .forEach { states[it.media_id] = it }
-    }
-    return states
-}
-
-/**
- * 批量读仅来自活跃 Pending/InFlight 操作的用户态叠加，不关联已确认的 [CachedMediaUserState] 行。
- * 供未落库详情回退路径使用，避免陈旧已确认行覆盖刚从服务端取回的新状态。
- */
-internal fun YanamixCache.readPendingUserStateOverlays(
-    scope: CacheScope,
-    mediaIds: List<String>,
-): Map<String, CachedMediaUserState> {
-    val distinctIds = mediaIds.distinct()
-    if (distinctIds.isEmpty()) return emptyMap()
-    val states = LinkedHashMap<String, CachedMediaUserState>(distinctIds.size)
-    distinctIds.chunked(MediaSummaryBatchSize).forEach { batch ->
-        cachedMediaUserStateQueries
-            .selectPendingUserStateOverlays(scope.serverId.value, scope.userId.value, batch)
+            .selectEffectiveUserStates(
+                serverId = scope.serverId.value,
+                userId = scope.userId.value,
+                mediaIds = batch,
+                minConfirmedCachedAtEpochMs = minConfirmedCachedAtEpochMs,
+            )
             .executeAsList()
             .forEach { states[it.media_id] = it }
     }

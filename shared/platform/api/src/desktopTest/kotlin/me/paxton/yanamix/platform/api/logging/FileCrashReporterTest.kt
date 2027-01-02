@@ -232,4 +232,43 @@ class FileCrashReporterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun stackTraceFormatterRedactsHomePathsAndAllAuthSchemesEvenWhenAlreadyRedactedIsTrue() {
+        val cause = java.io.IOException(
+            "Failed reading C:\\Users\\Alice\\cache and /home/bob/data with Basic basicSecret123 Digest digestSecret456",
+        ).apply {
+            stackTrace = arrayOf(
+                StackTraceElement("me.paxton.yanamix.player.PlaybackEngine", "readCache", "PlaybackEngine.kt", 42),
+            )
+        }
+        val error = IllegalStateException(
+            "Playback failed at /Users/carol/Movies/ep1.mkv Bearer bearerSecret789 X-MediaBrowser-Token: mbSecret000",
+            cause,
+        ).apply {
+            stackTrace = arrayOf(
+                StackTraceElement("me.paxton.yanamix.player.PlaybackEngine", "openStream", "PlaybackEngine.kt", 128),
+            )
+        }
+
+        for (alreadyRedacted in listOf(false, true)) {
+            val formatted = StackTraceFormatter.formatBounded(
+                throwable = error,
+                alreadyRedacted = alreadyRedacted,
+            )
+            for (secret in listOf("Alice", "bob", "carol", "basicSecret123", "digestSecret456", "bearerSecret789", "mbSecret000")) {
+                assertFalse(
+                    secret in formatted,
+                    "Expected '$secret' to be redacted (alreadyRedacted=$alreadyRedacted):\n$formatted",
+                )
+            }
+            assertTrue("C:\\Users\\${LogRedactor.REDACTED}\\cache" in formatted)
+            assertTrue("/home/${LogRedactor.REDACTED}/data" in formatted)
+            assertTrue("/Users/${LogRedactor.REDACTED}/Movies/ep1.mkv" in formatted)
+            assertTrue("Basic ${LogRedactor.REDACTED}" in formatted)
+            assertTrue("Digest ${LogRedactor.REDACTED}" in formatted)
+            assertTrue("Bearer ${LogRedactor.REDACTED}" in formatted)
+            assertTrue("X-MediaBrowser-Token: ${LogRedactor.REDACTED}" in formatted)
+        }
+    }
 }

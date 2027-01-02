@@ -21,6 +21,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
 import kotlinx.coroutines.flow.Flow
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import me.paxton.yanamix.videoplayer.api.diagnostics.warn
@@ -45,7 +46,7 @@ fun mediampMediaPlayerFactory(
     initialVolumeState: PlayerVolumeState? = null,
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ): MediaPlayerFactory = mediampMediaPlayerFactoryForOs(
     osName = System.getProperty("os.name").orEmpty(),
     cacheSettings = cacheSettings,
@@ -68,7 +69,7 @@ internal fun mediampMediaPlayerFactoryForOs(
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     findLinuxLibmpv: () -> File? = ::findSystemLibmpv,
     onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ): MediaPlayerFactory {
     val normalizedOs = osName.lowercase()
     val resolvedCacheSettings = cacheSettings ?: desktopDefaultCacheSettings()
@@ -207,7 +208,7 @@ internal class WindowsMediampMediaPlayerFactory(
     internal val initialVolumeState: PlayerVolumeState? = null,
     private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
-    private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    private val logRedactor: (String) -> String = LogRedactor::redact,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
 
@@ -240,7 +241,7 @@ internal class LinuxMediampMediaPlayerFactory(
     private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     private val prepareSystemLibmpv: (File) -> Unit = ::loadLinuxSystemLibmpv,
     private val onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
-    private val logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    private val logRedactor: (String) -> String = LogRedactor::redact,
 ) : MediaPlayerFactory {
     override val capabilities = mediampLinuxCapabilities()
 
@@ -279,7 +280,7 @@ private suspend fun createDesktopMediampPlayer(
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
     beforeCreateNativePlayer: () -> Unit = {},
     onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ): MediaPlayer {
     installMediampLogBridge(logSink, logRedactor)
     val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
@@ -355,7 +356,7 @@ internal fun applyCustomMpvOptions(
     handle: MPVHandle,
     options: List<MpvOption>,
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ) {
     options.forEach { option ->
         if (!handle.option(option.name, option.value)) {
@@ -367,8 +368,6 @@ internal fun applyCustomMpvOptions(
         }
     }
 }
-
-private const val MPV_REDACTED = "[REDACTED]"
 
 private val SENSITIVE_MPV_OPTION_NAMES = setOf(
     "http-header-fields",
@@ -416,44 +415,14 @@ internal fun isSensitiveMpvOptionName(name: String): Boolean {
 
 internal fun formatCustomMpvOptionForLog(
     option: MpvOption,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ): String {
     val safeValue = if (isSensitiveMpvOptionName(option.name)) {
-        MPV_REDACTED
+        LogRedactor.REDACTED
     } else {
         logRedactor(option.value)
     }
     return "${option.name}=$safeValue"
-}
-
-private val MPV_URL_USERINFO_REGEX = Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@"'<>?#]+)@""")
-private val MPV_SENSITIVE_QUERY_PARAM_REGEX = Regex(
-    """(?i)([?&](?:api[_-]?key|x[-_]emby[-_]token|access[_-]?token|refresh[_-]?token|token|auth|x[-_]amz[-_]signature|x[-_]amz[-_]credential|x[-_]amz[-_]security[-_]token|x[-_]goog[-_]signature|x[-_]goog[-_]credential|signature|sig|sign|policy|key[-_]pair[-_]id|secret|password|passwd|pw|client[_-]?secret|x[-_]signature|x[-_]appid|x[-_]api[-_]key|session[_-]?token)=)([^&\s"'<>#]+)""",
-)
-private val MPV_MULTI_TOKEN_HEADER_REGEX = Regex(
-    """(?im)(\b(?:proxy[-_]|x[-_]emby[-_])?authorization["']?\s*[:=]\s*|\b(?:set[-_])?cookie["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\r\n<}\])]+)""",
-)
-private val MPV_AUTH_SCHEME_REGEX = Regex("""(?i)\b(Bearer|Basic|Digest)\s+([^\s,;'"&<>}\])]+)""")
-private val MPV_CREDENTIAL_PAIR_REGEX = Regex(
-    """(?i)(\b(?:x[-_]emby[-_]token|x[-_]signature|x[-_]appid|x[-_]api[-_]key|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|app[-_]?secret|app[-_]?id|session[-_]?token|token|password|passwd|pw|secret|signature|sign)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;'"<>}\])]+)""",
-)
-private val MPV_WINDOWS_HOME_REGEX = Regex("""(?i)\b([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s"'<>|,;)\]}]+)""")
-private val MPV_LINUX_HOME_REGEX = Regex("""(?<![A-Za-z0-9_.:/-])(/home/)([^/\s"'<>|,;)\]}]+)""")
-private val MPV_MACOS_HOME_REGEX = Regex(
-    """(?<![A-Za-z0-9_.:/-])(?<!\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s)(/Users/)([^/\s"'<>|,;)\]}]+)""",
-)
-
-internal fun redactMpvDiagnosticLine(input: String): String {
-    if (input.isEmpty()) return input
-    var result = MPV_URL_USERINFO_REGEX.replace(input) { "${it.groupValues[1]}$MPV_REDACTED@" }
-    result = MPV_SENSITIVE_QUERY_PARAM_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
-    result = MPV_MULTI_TOKEN_HEADER_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
-    result = MPV_AUTH_SCHEME_REGEX.replace(result) { "${it.groupValues[1]} $MPV_REDACTED" }
-    result = MPV_CREDENTIAL_PAIR_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
-    result = MPV_WINDOWS_HOME_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
-    result = MPV_LINUX_HOME_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
-    result = MPV_MACOS_HOME_REGEX.replace(result) { "${it.groupValues[1]}$MPV_REDACTED" }
-    return result
 }
 
 /**
@@ -625,7 +594,7 @@ internal fun applyCacheSettings(
     settings: PlayerCacheSettings,
     writeOption: (String, String) -> Boolean = handle::setPropertyString,
     diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ) {
     // 写失败不阻断播放（只是回退体验退回上游默认），但显式记录，不静默吞掉。
     val properties = buildList {
@@ -710,7 +679,7 @@ private val logBridgeInstalled = java.util.concurrent.atomic.AtomicBoolean(false
  * 无 sink 的默认工厂创建过一次播放器）都会静默失效——典型的"看起来接上了、实际没数据"。
  */
 private val activeLogSink = java.util.concurrent.atomic.AtomicReference(MpvLogSink.Noop)
-private val activeLogRedactor = java.util.concurrent.atomic.AtomicReference<(String) -> String>(::redactMpvDiagnosticLine)
+private val activeLogRedactor = java.util.concurrent.atomic.AtomicReference<(String) -> String>(LogRedactor::redact)
 
 /**
  * 把 MediaMP 后端（mpv 本体 / JNI 层 / mediamp Kotlin 层）的日志送往应用内的 [MpvLogSink]
@@ -735,7 +704,7 @@ private val activeLogRedactor = java.util.concurrent.atomic.AtomicReference<(Str
  */
 private fun installMediampLogBridge(
     logSink: MpvLogSink,
-    logRedactor: (String) -> String = ::redactMpvDiagnosticLine,
+    logRedactor: (String) -> String = LogRedactor::redact,
 ) {
     activeLogSink.set(logSink)
     activeLogRedactor.set(logRedactor)

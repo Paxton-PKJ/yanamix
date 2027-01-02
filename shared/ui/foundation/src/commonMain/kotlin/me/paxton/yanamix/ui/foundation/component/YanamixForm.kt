@@ -99,12 +99,25 @@ fun YanamixDialog(
     modifier: Modifier = Modifier,
     dismissButton: (@Composable () -> Unit)? = null,
     titleContent: (@Composable () -> Unit)? = null,
+    snackbarManager: AppSnackbarManager? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val dialogSnackbarManager = remember { AppSnackbarManager() }
-    DisposableEffect(dialogSnackbarManager) {
+    val parentSnackbarManager = LocalAppSnackbarManager.current
+    val fallbackSnackbarManager = if (snackbarManager == null) remember { AppSnackbarManager() } else null
+    val effectiveSnackbarManager = snackbarManager ?: fallbackSnackbarManager!!
+    val dialogToken = remember { Any() }
+    DisposableEffect(parentSnackbarManager, effectiveSnackbarManager, dialogToken) {
+        val managerToPause = parentSnackbarManager?.takeIf { it !== effectiveSnackbarManager }
+        managerToPause?.enterModalDialogScope(dialogToken)
         onDispose {
-            dialogSnackbarManager.tryDismissCurrent()
+            managerToPause?.exitModalDialogScope(dialogToken)
+        }
+    }
+    if (fallbackSnackbarManager != null) {
+        DisposableEffect(fallbackSnackbarManager) {
+            onDispose {
+                fallbackSnackbarManager.tryDismissCurrent()
+            }
         }
     }
     LocalDesktopShortcutRegistry.current?.let { registry ->
@@ -114,7 +127,7 @@ fun YanamixDialog(
             onBack = onDismissRequest,
         )
     }
-    CompositionLocalProvider(LocalAppSnackbarManager provides dialogSnackbarManager) {
+    CompositionLocalProvider(LocalAppSnackbarManager provides effectiveSnackbarManager) {
         AlertDialog(
             onDismissRequest = onDismissRequest,
             modifier = modifier,
@@ -125,10 +138,13 @@ fun YanamixDialog(
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                         content = content,
                     )
-                    AppSnackbarHost(
-                        manager = dialogSnackbarManager,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    CompositionLocalProvider(LocalModalOverlayRegistry provides null) {
+                        AppSnackbarHost(
+                            manager = effectiveSnackbarManager,
+                            modifier = Modifier.fillMaxWidth(),
+                            snackbarModifier = Modifier.padding(top = spacingS),
+                        )
+                    }
                 }
             },
             confirmButton = confirmButton,
