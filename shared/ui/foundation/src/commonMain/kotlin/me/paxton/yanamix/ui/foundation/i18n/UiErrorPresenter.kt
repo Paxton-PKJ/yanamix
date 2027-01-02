@@ -8,6 +8,7 @@ import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportErrorCode
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.resolveAppPluralString
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -240,6 +241,90 @@ fun presentPlayerErrorCode(
             if (isChinese) "当前播放状态无法执行此操作" else "This action is unavailable in the current playback state"
         PlayerErrorCode.BackendFailure ->
             if (isChinese) "播放器引擎异常，请稍后重试" else "Player engine error. Please try again"
+    }
+}
+
+/**
+ * Typed operational error codes for UI banners, snackbars, and error states across app shell,
+ * settings, cache maintenance, server preferences, log viewers, and external links.
+ */
+enum class OperationalErrorCode {
+    AppShellPageFailed,
+    SettingsSaveFailed,
+    CacheMeasureFailed,
+    CacheClearFailed,
+    ServerUsernameVisibilityLoadFailed,
+    ServerUsernameVisibilitySaveFailed,
+    ServerLastPlayedVisibilityLoadFailed,
+    ServerLastPlayedVisibilitySaveFailed,
+    ServerCardCacheDeleteFailed,
+    LogViewerReadFailed,
+    LogViewerClearFailed,
+    MpvLogViewerReadFailed,
+    MpvLogViewerClearFailed,
+    ExternalLinkInvalidUrl,
+    ExternalLinkOpenFailed,
+}
+
+/**
+ * Exhaustive, bilingual UI error presenter for [OperationalErrorCode].
+ */
+fun presentOperationalError(
+    code: OperationalErrorCode,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (code) {
+        OperationalErrorCode.AppShellPageFailed ->
+            if (isChinese) "页面发生错误，请稍后重试" else "A page error occurred. Please try again"
+        OperationalErrorCode.SettingsSaveFailed ->
+            if (isChinese) "本地存储写入失败，请重试" else "Failed to save to local storage. Please try again"
+        OperationalErrorCode.CacheMeasureFailed ->
+            if (isChinese) "无法访问本地缓存存储，请重试" else "Unable to access local cache storage. Please try again"
+        OperationalErrorCode.CacheClearFailed ->
+            if (isChinese) "无法清理本地缓存，请重试" else "Unable to clear local cache. Please try again"
+        OperationalErrorCode.ServerUsernameVisibilityLoadFailed ->
+            if (isChinese) "读取“显示用户名”设置失败，请稍后重试" else "Failed to read the show-username setting. Please try again"
+        OperationalErrorCode.ServerUsernameVisibilitySaveFailed ->
+            if (isChinese) "保存“显示用户名”设置失败，请稍后重试" else "Failed to save the show-username setting. Please try again"
+        OperationalErrorCode.ServerLastPlayedVisibilityLoadFailed ->
+            if (isChinese) "读取“显示上次观看时间”设置失败，请稍后重试" else "Failed to read the show-last-watched setting. Please try again"
+        OperationalErrorCode.ServerLastPlayedVisibilitySaveFailed ->
+            if (isChinese) "保存“显示上次观看时间”设置失败，请稍后重试" else "Failed to save the show-last-watched setting. Please try again"
+        OperationalErrorCode.ServerCardCacheDeleteFailed ->
+            if (isChinese) "服务器已删除，但本地服务器卡片缓存未能清理" else "The server was deleted, but its local card cache could not be removed"
+        OperationalErrorCode.LogViewerReadFailed ->
+            if (isChinese) "读取应用日志失败，请重试" else "Failed to read application logs. Please try again"
+        OperationalErrorCode.LogViewerClearFailed ->
+            if (isChinese) "清空应用日志失败，请重试" else "Failed to clear application logs. Please try again"
+        OperationalErrorCode.MpvLogViewerReadFailed ->
+            if (isChinese) "读取 mpv 日志失败，请重试" else "Failed to read mpv logs. Please try again"
+        OperationalErrorCode.MpvLogViewerClearFailed ->
+            if (isChinese) "清空 mpv 日志失败，请重试" else "Failed to clear mpv logs. Please try again"
+        OperationalErrorCode.ExternalLinkInvalidUrl ->
+            if (isChinese) "链接地址无效，无法打开" else "Unable to open link: invalid URL"
+        OperationalErrorCode.ExternalLinkOpenFailed ->
+            if (isChinese) "无法打开外部链接，请检查默认浏览器设置" else "Unable to open external link. Please check your browser settings"
+    }
+}
+
+/**
+ * Exhaustive, bilingual UI error presenter for [DiagnosticExportErrorCode].
+ */
+fun presentDiagnosticExportError(
+    code: DiagnosticExportErrorCode,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (code) {
+        DiagnosticExportErrorCode.LogFlushFailed ->
+            if (isChinese) "导出诊断日志包失败：无法写入当前日志，请稍后重试" else "Failed to export diagnostic bundle: unable to flush current logs. Please try again"
+        DiagnosticExportErrorCode.ExportDirectoryUnavailable ->
+            if (isChinese) "导出诊断日志包失败：无法访问导出目录" else "Failed to export diagnostic bundle: export directory is unavailable"
+        DiagnosticExportErrorCode.ShareHandlerUnavailable ->
+            if (isChinese) "导出诊断日志包失败：未找到可用的系统分享应用" else "Failed to export diagnostic bundle: no share handler is available"
+        DiagnosticExportErrorCode.ExportFailed ->
+            if (isChinese) "导出诊断日志包失败，请稍后重试" else "Failed to export diagnostic bundle. Please try again"
     }
 }
 

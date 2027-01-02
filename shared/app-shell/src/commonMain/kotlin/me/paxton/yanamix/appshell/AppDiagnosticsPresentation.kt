@@ -31,6 +31,8 @@ internal fun PlatformServices.toDiagnosticsUiState(
         logsDirectory = directories.logs.value,
         logFileCount = logsDirectoryStats.fileCount,
         logDiskFootprintBytes = logsDirectoryStats.totalBytes,
+        crashReportCount = logsDirectoryStats.crashReportCount,
+        crashReportDiskFootprintBytes = logsDirectoryStats.crashReportBytes,
     )
 }
 

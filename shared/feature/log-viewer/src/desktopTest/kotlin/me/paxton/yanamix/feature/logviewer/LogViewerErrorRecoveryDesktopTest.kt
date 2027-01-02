@@ -22,6 +22,8 @@ import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
 import org.junit.Rule
 import org.junit.Test
@@ -63,7 +65,10 @@ class LogViewerErrorRecoveryDesktopTest {
             }
             composeRule.waitForIdle()
 
-            composeRule.onNodeWithText("App log storage unavailable").assertIsDisplayed()
+            composeRule.onNodeWithText(
+                presentOperationalError(OperationalErrorCode.LogViewerReadFailed),
+            ).assertIsDisplayed()
+            composeRule.onNodeWithText("App log storage unavailable").assertDoesNotExist()
             composeRule.onNodeWithText("重试").assertIsDisplayed()
 
             storage.shouldFail = false
@@ -119,7 +124,10 @@ class LogViewerErrorRecoveryDesktopTest {
             }
             composeRule.waitForIdle()
 
-            composeRule.onNodeWithText("MPV log store unavailable").assertIsDisplayed()
+            composeRule.onNodeWithText(
+                presentOperationalError(OperationalErrorCode.MpvLogViewerReadFailed),
+            ).assertIsDisplayed()
+            composeRule.onNodeWithText("MPV log store unavailable").assertDoesNotExist()
             composeRule.onNodeWithText("重试").assertIsDisplayed()
 
             mpvWorkDispatcher.shouldFail = false

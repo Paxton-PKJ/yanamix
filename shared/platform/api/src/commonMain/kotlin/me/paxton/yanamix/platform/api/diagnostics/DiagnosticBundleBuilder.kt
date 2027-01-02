@@ -14,11 +14,24 @@ import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
 import me.paxton.yanamix.platform.api.system.formatLogFileTimestamp
 
 /**
- * Summary of persisted log files in [me.paxton.yanamix.platform.api.file.AppDirectories.logs].
+ * Summary of persisted log files and crash reports in
+ * [me.paxton.yanamix.platform.api.file.AppDirectories.logs].
  */
 data class LogsDirectoryStats(
     val fileCount: Int = 0,
     val totalBytes: Long = 0L,
+    val appLogFileCount: Int = 0,
+    val mpvLogFileCount: Int = 0,
+    val crashReportCount: Int = 0,
+    val crashReportBytes: Long = 0L,
+)
+
+/**
+ * Outcome of clearing saved `crash-*.txt` files from the logs directory.
+ */
+data class ClearCrashReportsResult(
+    val deletedCount: Int = 0,
+    val failedCount: Int = 0,
 )
 
 /**
@@ -55,6 +68,27 @@ data class DiagnosticBundleArtifact(
 )
 
 /**
+ * Typed failure classification for diagnostic bundle export operations.
+ *
+ * Keeps raw exception messages and local file system paths out of user-facing UI while preserving
+ * full exception details on [DiagnosticExportResult.Failed.cause] for structured logging.
+ */
+enum class DiagnosticExportErrorCode {
+    LogFlushFailed,
+    ExportDirectoryUnavailable,
+    ShareHandlerUnavailable,
+    ExportFailed,
+}
+
+/**
+ * Thrown when a diagnostic export staging or destination directory cannot be created.
+ */
+class DiagnosticExportDirectoryException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
+/**
  * Outcome of a platform-specific diagnostic bundle export.
  */
 sealed interface DiagnosticExportResult {
@@ -79,7 +113,7 @@ sealed interface DiagnosticExportResult {
     ) : DiagnosticExportResult
 
     data class Failed(
-        val message: String,
+        val code: DiagnosticExportErrorCode,
         val cause: Throwable? = null,
     ) : DiagnosticExportResult
 }
@@ -99,6 +133,7 @@ interface DiagnosticBundleExporter {
 object DiagnosticBundleBuilder {
     const val APP_LOG_PREFIX: String = "app-log-"
     const val MPV_LOG_PREFIX: String = "mpv-log-"
+    const val CRASH_REPORT_PREFIX: String = "crash-"
     const val LOG_FILE_SUFFIX: String = ".txt"
     const val MANIFEST_ENTRY_NAME: String = "manifest.txt"
 
@@ -109,19 +144,55 @@ object DiagnosticBundleBuilder {
             (name.startsWith(APP_LOG_PREFIX) || name.startsWith(MPV_LOG_PREFIX))
     }
 
+    fun isCrashReportFile(file: File): Boolean {
+        if (!file.isFile) return false
+        val name = file.name
+        return name.endsWith(LOG_FILE_SUFFIX) && name.startsWith(CRASH_REPORT_PREFIX)
+    }
+
     /**
-     * Inspects [logsDirectory] on [Dispatchers.IO] and returns the count and total byte size of
-     * persisted `app-log-*.txt` and `mpv-log-*.txt` files.
+     * Inspects [logsDirectory] on [Dispatchers.IO] and returns the separate counts and total byte
+     * sizes of persisted log files (`app-log-*.txt`, `mpv-log-*.txt`) and saved crash reports
+     * (`crash-*.txt`).
      */
     suspend fun inspectLogsDirectory(logsDirectory: FileRef): LogsDirectoryStats =
         withContext(Dispatchers.IO) {
             val dir = File(logsDirectory.value)
             if (!dir.isDirectory) return@withContext LogsDirectoryStats()
-            val files = dir.listFiles()?.filter(::isManagedLogFile).orEmpty()
+            val allFiles = dir.listFiles().orEmpty()
+            val managedLogFiles = allFiles.filter(::isManagedLogFile)
+            val appLogFiles = managedLogFiles.filter { it.name.startsWith(APP_LOG_PREFIX) }
+            val mpvLogFiles = managedLogFiles.filter { it.name.startsWith(MPV_LOG_PREFIX) }
+            val crashReportFiles = allFiles.filter(::isCrashReportFile)
             LogsDirectoryStats(
-                fileCount = files.size,
-                totalBytes = files.sumOf { it.length().coerceAtLeast(0L) },
+                fileCount = managedLogFiles.size,
+                totalBytes = managedLogFiles.sumOf { it.length().coerceAtLeast(0L) },
+                appLogFileCount = appLogFiles.size,
+                mpvLogFileCount = mpvLogFiles.size,
+                crashReportCount = crashReportFiles.size,
+                crashReportBytes = crashReportFiles.sumOf { it.length().coerceAtLeast(0L) },
             )
+        }
+
+    /**
+     * Deletes saved `crash-*.txt` files in [logsDirectory] on [Dispatchers.IO], leaving
+     * `app-log-*.txt`, `mpv-log-*.txt`, and any other files untouched.
+     */
+    suspend fun clearCrashReports(logsDirectory: FileRef): ClearCrashReportsResult =
+        withContext(Dispatchers.IO) {
+            val dir = File(logsDirectory.value)
+            if (!dir.isDirectory) return@withContext ClearCrashReportsResult()
+            val crashFiles = dir.listFiles()?.filter(::isCrashReportFile).orEmpty()
+            var deleted = 0
+            var failed = 0
+            for (crashFile in crashFiles) {
+                if (crashFile.delete() || !crashFile.exists()) {
+                    deleted += 1
+                } else {
+                    failed += 1
+                }
+            }
+            ClearCrashReportsResult(deletedCount = deleted, failedCount = failed)
         }
 
     /**
@@ -132,8 +203,8 @@ object DiagnosticBundleBuilder {
 
     /**
      * Packages `manifest.txt`, redacted `app-log-*.txt` files, redacted `mpv-log-*.txt` snapshots,
-     * and any [DiagnosticBundleRequest.extraEntries] into [outputZipFile] using standard
-     * `java.util.zip.ZipOutputStream` on [Dispatchers.IO].
+     * redacted `crash-*.txt` reports under `crashes/`, and any [DiagnosticBundleRequest.extraEntries]
+     * into [outputZipFile] using standard `java.util.zip.ZipOutputStream` on [Dispatchers.IO].
      */
     suspend fun buildZip(
         request: DiagnosticBundleRequest,
@@ -141,18 +212,18 @@ object DiagnosticBundleBuilder {
     ): DiagnosticBundleArtifact = withContext(Dispatchers.IO) {
         val parent = outputZipFile.parentFile
         if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-            throw IllegalStateException("Cannot create export directory: ${parent.absolutePath}")
+            throw DiagnosticExportDirectoryException("Cannot create export directory")
         }
 
         val logsDir = File(request.logsDirectory.value)
-        val managedFiles = if (logsDir.isDirectory) {
-            logsDir.listFiles()
-                ?.filter(::isManagedLogFile)
-                ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
-                .orEmpty()
-        } else {
-            emptyList()
-        }
+        val allDirFiles = if (logsDir.isDirectory) logsDir.listFiles().orEmpty().toList() else emptyList()
+        val newestFirst = compareByDescending<File> { it.lastModified() }.thenByDescending { it.name }
+        val managedFiles = allDirFiles
+            .filter(::isManagedLogFile)
+            .sortedWith(newestFirst)
+        val crashReportFiles = allDirFiles
+            .filter(::isCrashReportFile)
+            .sortedWith(newestFirst)
 
         val appLogFiles = managedFiles.filter { it.name.startsWith(APP_LOG_PREFIX) }
         val mpvLogFiles = managedFiles.filter { it.name.startsWith(MPV_LOG_PREFIX) }
@@ -160,22 +231,28 @@ object DiagnosticBundleBuilder {
             add(MANIFEST_ENTRY_NAME)
             appLogFiles.forEach { add("logs/${it.name}") }
             mpvLogFiles.forEach { add("logs/${it.name}") }
+            crashReportFiles.forEach { add("crashes/${it.name}") }
             request.extraEntries.keys.sorted().forEach { add(it) }
         }
 
         val totalLogBytes = managedFiles.sumOf { it.length().coerceAtLeast(0L) }
+        val totalCrashBytes = crashReportFiles.sumOf { it.length().coerceAtLeast(0L) }
         val manifestText = buildManifestText(
             request = request,
             appLogCount = appLogFiles.size,
             mpvLogCount = mpvLogFiles.size,
+            crashReportCount = crashReportFiles.size,
             totalLogBytes = totalLogBytes,
+            totalCrashBytes = totalCrashBytes,
             includedFiles = includedFiles,
         )
         val summaryText = buildCompactRedactedSummary(
             request = request,
             appLogFiles = appLogFiles,
             mpvLogFiles = mpvLogFiles,
+            crashReportFiles = crashReportFiles,
             totalLogBytes = totalLogBytes,
+            totalCrashBytes = totalCrashBytes,
         )
 
         val tempFile = File(outputZipFile.parentFile, "${outputZipFile.name}.tmp")
@@ -197,6 +274,15 @@ object DiagnosticBundleBuilder {
                         zip = zip,
                         entryName = "logs/${mpvFile.name}",
                         sourceFile = mpvFile,
+                        isPersistedAppLog = false,
+                    )
+                }
+
+                for (crashFile in crashReportFiles) {
+                    writeRedactedFileEntry(
+                        zip = zip,
+                        entryName = "crashes/${crashFile.name}",
+                        sourceFile = crashFile,
                         isPersistedAppLog = false,
                     )
                 }
@@ -265,7 +351,9 @@ object DiagnosticBundleBuilder {
         request: DiagnosticBundleRequest,
         appLogCount: Int,
         mpvLogCount: Int,
+        crashReportCount: Int,
         totalLogBytes: Long,
+        totalCrashBytes: Long,
         includedFiles: List<String>,
     ): String {
         val info = request.manifestInfo
@@ -290,7 +378,9 @@ object DiagnosticBundleBuilder {
             }
             appendLine("appLogFiles: $appLogCount")
             appendLine("mpvLogSnapshots: $mpvLogCount")
+            appendLine("crashReports: $crashReportCount")
             appendLine("totalLogBytes: $totalLogBytes")
+            appendLine("totalCrashBytes: $totalCrashBytes")
             appendLine("redaction: enabled")
             appendLine()
             appendLine("includedFiles:")
@@ -302,7 +392,9 @@ object DiagnosticBundleBuilder {
         request: DiagnosticBundleRequest,
         appLogFiles: List<File>,
         mpvLogFiles: List<File>,
+        crashReportFiles: List<File>,
         totalLogBytes: Long,
+        totalCrashBytes: Long,
     ): String {
         val info = request.manifestInfo
         val timestampLabel = formatLogFileTimestamp(request.timestampMillis)
@@ -333,6 +425,7 @@ object DiagnosticBundleBuilder {
                 appendLine("Network: ${LogRedactor.redactText(info.networkState)}")
             }
             appendLine("Logs: ${appLogFiles.size} app, ${mpvLogFiles.size} mpv ($totalLogBytes bytes)")
+            appendLine("Crashes: ${crashReportFiles.size} ($totalCrashBytes bytes)")
             if (latestTailLines.isNotEmpty()) {
                 appendLine("Recent entries (redacted):")
                 latestTailLines.forEach { appendLine(it) }
