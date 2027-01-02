@@ -497,4 +497,40 @@ class LaunchLogFileStoreTest {
         assertTrue(failures.isEmpty(), "不应有失败上报：$failures")
         assertEquals(listOf("建目录"), store.readThisSession(maxCount = 10).map { it.message })
     }
+
+    @Test
+    fun appLogRetentionLeavesMpvLogSnapshotsInSameDirectoryUntouched() = runTest {
+        val directory = tempDirectory()
+        directory.mkdirs()
+
+        val oldAppLogs = (1..4).map { idx ->
+            File(directory, "app-log-20260101-00000$idx.txt").apply {
+                writeText("a".repeat(100))
+                setLastModified(idx * 10_000L)
+            }
+        }
+        val mpvSnapshots = (1..3).map { idx ->
+            File(directory, "mpv-log-20260101-00000$idx.txt").apply {
+                writeText("m".repeat(100))
+                setLastModified(idx * 1_000L)
+            }
+        }
+
+        val store = LaunchLogFileStore(
+            directory = directory,
+            scope = newScope(),
+            launchTimestamp = 1_700_000_000_000L,
+            maxRetentionFiles = 2,
+            maxRetentionBytes = 250L,
+        )
+        store.flush()
+
+        assertFalse(oldAppLogs[0].exists())
+        assertFalse(oldAppLogs[1].exists())
+        assertTrue(oldAppLogs[2].exists())
+        assertTrue(oldAppLogs[3].exists())
+        mpvSnapshots.forEach { snapshot ->
+            assertTrue(snapshot.exists(), "LaunchLogFileStore retention must not delete ${snapshot.name}")
+        }
+    }
 }
