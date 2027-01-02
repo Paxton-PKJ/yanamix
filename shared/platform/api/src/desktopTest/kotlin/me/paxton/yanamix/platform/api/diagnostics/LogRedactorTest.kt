@@ -164,4 +164,45 @@ class LogRedactorTest {
         val decoded = requireNotNull(LogEntryLineCodec.decode(redactedLine))
         assertEquals(redactedStack, decoded.stackTrace)
     }
+
+    @Test
+    fun usesCanonicalPlaceholderAndRedactsOsHomePathsIdempotentlyWithoutCorruptingHttpRoutes() {
+        assertEquals("[REDACTED]", LogRedactor.REDACTED)
+        val raw = buildString {
+            appendLine("win=C:\\Users\\Alice\\AppData\\Local\\Yanamix\\logs")
+            appendLine("winSlash=C:/Users/Bob/Videos/ep1.mkv")
+            appendLine("linux=/home/carol/.config/yanamix")
+            appendLine("mac=/Users/dave/Movies/clip.mp4")
+            appendLine("http=GET /Users/AuthenticateByName")
+            appendLine("X-MediaBrowser-Authorization: MediaBrowser Client=\"Yanamix\", Token=\"mb-tok\"")
+        }
+
+        val redacted = LogRedactor.redactText(raw)
+        for (secret in listOf("Alice", "Bob", "carol", "dave", "mb-tok")) {
+            assertFalse(secret in redacted, "Secret/username leaked ($secret): $redacted")
+        }
+        assertTrue("C:\\Users\\[REDACTED]\\AppData\\Local\\Yanamix\\logs" in redacted)
+        assertTrue("C:/Users/[REDACTED]/Videos/ep1.mkv" in redacted)
+        assertTrue("/home/[REDACTED]/.config/yanamix" in redacted)
+        assertTrue("/Users/[REDACTED]/Movies/clip.mp4" in redacted)
+        assertTrue("GET /Users/AuthenticateByName" in redacted)
+        assertTrue("X-MediaBrowser-Authorization: [REDACTED]" in redacted)
+        assertEquals(redacted, LogRedactor.redactText(redacted))
+
+        val entry = LogEntry(
+            timestamp = 1_700_000_000_000L,
+            level = LogLevel.Info,
+            tag = "FileLoader",
+            message = "Loaded /Users/dave/Movies/clip.mp4",
+            context = LogContext(
+                operation = "Open C:\\Users\\Alice\\video.mkv",
+                extras = mapOf("path" to "/home/carol/sub.ass"),
+            ),
+        )
+        val redactedEntry = LogRedactor.redactLogEntry(entry)
+        assertFalse("dave" in redactedEntry.message)
+        assertFalse("Alice" in redactedEntry.context?.operation.orEmpty())
+        assertFalse("carol" in redactedEntry.context?.extras?.get("path").orEmpty())
+        assertEquals(redactedEntry, LogRedactor.redactLogEntry(redactedEntry))
+    }
 }

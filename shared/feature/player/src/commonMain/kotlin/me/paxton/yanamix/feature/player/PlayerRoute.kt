@@ -71,10 +71,11 @@ import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBanner
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentPlayerError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.state.toUiText
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
@@ -100,6 +101,12 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.resolveAppString
+
+private sealed interface PlayerRouteError {
+    data class Domain(val error: DomainError) : PlayerRouteError
+    data class Player(val error: PlayerError) : PlayerRouteError
+    data class Text(val text: UiText) : PlayerRouteError
+}
 
 @Composable
 fun PlayerRoute(
@@ -163,7 +170,7 @@ fun PlayerRoute(
     var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridgeQueue by remember { mutableStateOf<PlayerPlaybackEventQueue?>(null) }
-    var error by remember { mutableStateOf<UiText?>(null) }
+    var error by remember { mutableStateOf<PlayerRouteError?>(null) }
     var reportingNotice by remember { mutableStateOf<UiText?>(null) }
     // 播放器实例创建的代际：仅当 player == null（如原生初始化失败）且用户点击重试时自增，
     // 以便重新执行 playerFactory.createPlayer()；已有播放器实例时的重试只自增 retryGeneration，
@@ -299,7 +306,7 @@ fun PlayerRoute(
                     cause = throwable,
                 )
                 switching = false
-                error = throwable.playerCreationErrorUiText()
+                error = PlayerRouteError.Text(throwable.playerCreationErrorUiText())
                 return@withPageScope
             }
             if (!currentCoroutineContext().isActive || !errorGuard.isCurrentPlayerCreation(creationEpoch)) {
@@ -326,7 +333,7 @@ fun PlayerRoute(
                             "播放过程中发生错误 (${event.error.code}): ${event.error.rawDiagnosticDescription()}",
                         )
                         switching = false
-                        error = UiText.Raw(presentPlayerError(event.error))
+                        error = PlayerRouteError.Player(event.error)
                         if (bridge != null) {
                             autoNextController.invalidateActiveSession(bridge)
                         }
@@ -561,7 +568,7 @@ fun PlayerRoute(
                                     PlayerRouteLogTag,
                                     "媒体加载失败 (${loadResult.error.code}): ${loadResult.error.rawDiagnosticDescription()}",
                                 )
-                                error = UiText.Raw(presentPlayerError(loadResult.error))
+                                error = PlayerRouteError.Player(loadResult.error)
                                 // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
                                 // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
                                 autoNextController.invalidateSession(newBridge)
@@ -573,7 +580,7 @@ fun PlayerRoute(
                         if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
                         errorGuard.markSessionFailed(sessionEpoch)
                         switching = false
-                        error = result.error.toUiText()
+                        error = PlayerRouteError.Domain(result.error)
                     }
                 }
             } catch (cancellation: CancellationException) {
@@ -595,7 +602,7 @@ fun PlayerRoute(
                 }
                 errorGuard.markSessionFailed(sessionEpoch)
                 switching = false
-                error = throwable.playbackSessionErrorUiText()
+                error = PlayerRouteError.Text(throwable.playbackSessionErrorUiText())
             }
         }
     }
@@ -689,7 +696,7 @@ fun PlayerRoute(
                 if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
                     switching = false
                     autoNextController.invalidateActiveSession(activeBridge)
-                    error = throwable.playbackSessionErrorUiText()
+                    error = PlayerRouteError.Text(throwable.playbackSessionErrorUiText())
                 }
             } else {
                 errorGuard.cancelSourceSwitch(switchToken)
@@ -725,7 +732,7 @@ fun PlayerRoute(
                             PlayerRouteLogTag,
                             "切换播放源失败 (${result.error.code}): ${result.error.rawDiagnosticDescription()}",
                         )
-                        error = UiText.Raw(presentPlayerError(result.error))
+                        error = PlayerRouteError.Player(result.error)
                     }
                 } else {
                     errorGuard.cancelSourceSwitch(switchToken)
@@ -771,7 +778,7 @@ fun PlayerRoute(
             val readiness = ScenarioDanmakuReadiness(
                 enabled = { panelState.config.enabled },
                 loadedCount = { panelState.currentDanmakuCount },
-                loadFailure = { panelState.loadFailure },
+                loadFailure = { panelState.loadFailure?.message },
             )
             val failure = runPlayerDiagnosticScenario(
                 scenario = diagnosticScenario,
@@ -799,6 +806,13 @@ fun PlayerRoute(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
+            val displayLanguage = LocalAppDisplayLanguage.current
+            val errorMessage = when (val currentError = error) {
+                is PlayerRouteError.Domain -> presentDomainError(currentError.error, displayLanguage)
+                is PlayerRouteError.Player -> presentPlayerError(currentError.error, displayLanguage)
+                is PlayerRouteError.Text -> currentError.text.asString()
+                null -> null
+            }
             PlayerPageLockFrame(
                 lockState = lockState,
                 onUnlock = { lockController.requestUnlock() },
@@ -806,7 +820,7 @@ fun PlayerRoute(
             ) {
                 PlayerPageBody(
                     locked = lockState.isLocked,
-                    error = error?.asString(),
+                    error = errorMessage,
                     // 「重试」在无播放器实例时重新创建实例，已有实例时重新走 prepare + load；退出另给显式入口——
                     // 桌面全屏时错误页没有其他返回路径，不能因为重试不再退出就把用户困在错误页。
                     onRetry = { retryPlayback() },

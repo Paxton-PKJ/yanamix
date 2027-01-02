@@ -397,7 +397,7 @@ class FavoritesStateTest {
         )
 
         val error = assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
-        assertEquals("boom", error.message)
+        assertEquals("boom", error.error.message)
     }
 
     // region forceRefresh 手动刷新（ADR-0043 / ADR-0041 §5，页级 isRefreshing）
@@ -1110,7 +1110,7 @@ class FavoritesStateTest {
         )
         failingScope.advanceUntilIdle()
         val itemError = assertIs<FavoritesTabState.Error>(failingHolder.state.value.currentTabState)
-        assertEquals("item failed", itemError.message)
+        assertEquals("item failed", itemError.error.message)
         assertEquals(0, failingItemRepo.singleResolveCalls)
         assertEquals(1, failingItemRepo.batchResolveCalls.size)
 
@@ -1130,7 +1130,7 @@ class FavoritesStateTest {
         )
         outerScope.advanceUntilIdle()
         val outerError = assertIs<FavoritesTabState.Error>(outerHolder.state.value.currentTabState)
-        assertEquals("storage down", outerError.message)
+        assertEquals("storage down", outerError.error.message)
         assertEquals(0, outerFailRepo.singleResolveCalls)
         assertEquals(1, outerFailRepo.batchResolveCalls.size)
     }

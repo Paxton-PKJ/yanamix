@@ -2,6 +2,8 @@ package me.paxton.yanamix.platform.api.logging
 
 import java.io.File
 import java.util.IdentityHashMap
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetention
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetentionPolicy
 import me.paxton.yanamix.platform.api.system.formatLogFileTimestamp
 
 /**
@@ -62,39 +64,19 @@ class FileCrashReporter(
     }
 
     private fun pruneRetentionLocked(newlyWrittenFile: File) {
-        try {
-            if (!logsDirectory.isDirectory) return
-            val crashFiles = logsDirectory.listFiles()
-                ?.filter(::isCrashReportFile)
-                ?.sortedWith(CRASH_FILE_COMPARATOR)
-                ?: return
-
-            var remainingFiles = crashFiles.size
-            var remainingBytes = crashFiles.sumOf { it.length().coerceAtLeast(0L) }
-
-            for (candidate in crashFiles) {
-                if (remainingFiles <= maxRetentionFiles && remainingBytes <= maxRetentionBytes) {
-                    break
-                }
-                if (candidate == newlyWrittenFile) {
-                    continue
-                }
-                val candidateBytes = candidate.length().coerceAtLeast(0L)
-                if (candidate.delete() || !candidate.exists()) {
-                    remainingFiles -= 1
-                    remainingBytes = (remainingBytes - candidateBytes).coerceAtLeast(0L)
-                } else {
-                    onFailure(
-                        "Failed to delete expired crash report ${candidate.absolutePath}",
-                        IllegalStateException("failed to delete expired crash report"),
-                    )
-                }
-            }
-        } catch (pruneFailure: Throwable) {
-            runCatching {
-                onFailure("Failed to prune crash reports in ${logsDirectory.absolutePath}", pruneFailure)
-            }
-        }
+        BoundedFileRetention.prune(
+            directory = logsDirectory,
+            policy = BoundedFileRetentionPolicy(
+                maxFiles = maxRetentionFiles,
+                maxTotalBytes = maxRetentionBytes,
+            ),
+            matches = ::isCrashReportFile,
+            protectedFile = newlyWrittenFile,
+            comparator = CRASH_FILE_COMPARATOR,
+            onFailure = { message, error ->
+                runCatching { onFailure(message, error) }
+            },
+        )
     }
 
     companion object {

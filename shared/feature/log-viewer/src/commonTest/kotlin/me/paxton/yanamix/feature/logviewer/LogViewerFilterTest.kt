@@ -127,7 +127,7 @@ class LogViewerFilterTest {
             level = MpvLogLevel.Info,
             rawLevel = 50,
             prefix = "ffmpeg",
-            line = "Opening https://user:secretpw@media.local/stream?token=MPVTOK",
+            line = "Opening https://user:secretpw@media.local/stream?token=MPVTOK&x-mediabrowser-token=MBCLIP from /Users/charlie/Movies/ep1.mkv",
             sessionId = 1L,
             instanceHandle = 1L,
         )
@@ -158,6 +158,33 @@ class LogViewerFilterTest {
         val copied = formatVisibleMpvLogsForClipboard(state)
         assertFalse(copied.contains("secretpw"))
         assertFalse(copied.contains("MPVTOK"))
+        assertFalse(copied.contains("MBCLIP"))
+        assertFalse(copied.contains("charlie"))
+        assertTrue(copied.contains("/Users/[REDACTED]/Movies/ep1.mkv"))
         assertTrue(copied.contains("ffmpeg"))
+
+        val appState = LogViewerUiState.Content(
+            nodes = listOf(
+                LogNode.Standalone(
+                    entry = LogEntry(
+                        timestamp = 1_000L,
+                        level = LogLevel.Error,
+                        tag = "EmbyClient",
+                        message = "Failed C:\\Users\\Alice\\cache X-MediaBrowser-Token: mb-app-secret GET /Users/AuthenticateByName",
+                        throwableMessage = "IOException: /home/bob/data",
+                    ),
+                ),
+            ),
+            totalCount = 1L,
+            filterLevel = null,
+        )
+        val copiedApp = formatVisibleAppLogsForClipboard(appState)
+        assertFalse(copiedApp.contains("Alice"))
+        assertFalse(copiedApp.contains("bob"))
+        assertFalse(copiedApp.contains("mb-app-secret"))
+        assertTrue(copiedApp.contains("C:\\Users\\[REDACTED]\\cache"))
+        assertTrue(copiedApp.contains("/home/[REDACTED]/data"))
+        assertTrue(copiedApp.contains("X-MediaBrowser-Token: [REDACTED]"))
+        assertTrue(copiedApp.contains("GET /Users/AuthenticateByName"))
     }
 }

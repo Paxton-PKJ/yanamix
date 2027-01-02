@@ -46,6 +46,11 @@ interface SettingsRepository {
     fun previewFrostedSidebarScrimAlpha(alpha: Float)
     fun previewFrostedBackdropBlurDp(dp: Float)
 
+    // 毛玻璃预览提交失败时恢复为最近一次已持久化值。
+    fun revertFrostedContentScrimAlphaPreview() {}
+    fun revertFrostedSidebarScrimAlphaPreview() {}
+    fun revertFrostedBackdropBlurDpPreview() {}
+
     suspend fun setAggregationEnabled(enabled: Boolean)
     suspend fun setCrossServerRecommendationPreferences(preferences: CrossServerRecommendationPreferences)
 

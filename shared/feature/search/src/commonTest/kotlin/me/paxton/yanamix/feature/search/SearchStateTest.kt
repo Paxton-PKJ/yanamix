@@ -1700,7 +1700,7 @@ class SearchStateTest {
         testScheduler.advanceUntilIdle()
         assertEquals(0, uncaught.size, "Initial suggestions session failure must not escape: $uncaught")
         val initialSugErr = assertIs<SearchSuggestionUiState.Error>(holder.state.value.suggestions)
-        assertFalse("raw-config-fail" in initialSugErr.message, "Suggestions error must not leak raw config")
+        assertFalse("raw-config-fail" in (initialSugErr.error?.message ?: ""), "Suggestions error must not leak raw config")
 
         // Retry suggestions once storage recovers.
         failMode = null
@@ -1728,7 +1728,7 @@ class SearchStateTest {
         testScheduler.advanceUntilIdle()
         assertEquals(0, uncaught.size)
         val searchErr = assertIs<SearchUiState.Error>(holder.state.value)
-        assertFalse("raw-config-throw" in searchErr.message, "Error must not leak raw config: ${searchErr.message}")
+        assertFalse("raw-config-throw" in (searchErr.error?.message ?: ""), "Error must not leak raw config: ${searchErr.error}")
 
         // 5. Retryable once failure clears.
         failMode = null

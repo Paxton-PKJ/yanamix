@@ -88,7 +88,7 @@ internal class DanmakuPanelState {
      * 面板在匹配卡片中通过 AppBanner 展示并附带重试入口，同时保留给诊断场景（PlayerRoute / PlayerDiagnosticScenario）
      * 区分「仍在装载」与「已失败」。新的匹配信息写入时清空。
      */
-    var loadFailure: String? by mutableStateOf(null)
+    var loadFailure: DomainError? by mutableStateOf(null)
         private set
 
     /** 持久化弹幕设置读取失败时的显式提示：非空表示至少有一个设置源当前使用默认占位，不写回存储。 */
@@ -104,9 +104,9 @@ internal class DanmakuPanelState {
     var settingsReloadGeneration: Int by mutableStateOf(0)
         private set
 
-    fun recordLoadFailure(reason: String) {
+    fun recordLoadFailure(error: DomainError) {
         updateMatchInfo(null, null)
-        loadFailure = reason
+        loadFailure = error
     }
 
     fun recordSettingsLoadFailure(source: DanmakuSettingsSource, reason: String) {

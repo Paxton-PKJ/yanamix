@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.openani.mediamp.mpv.MPVLog
@@ -36,6 +37,12 @@ class DesktopMediampRedactionTest {
         assertFalse("Alice" in configDirOption)
         assertTrue("config-dir=C:\\Users\\[REDACTED]\\AppData\\Roaming\\mpv" == configDirOption)
 
+        val mediaBrowserOption = formatCustomMpvOptionForLog(
+            MpvOption("script-opts", "X-MediaBrowser-Token=mb-secret-1"),
+        )
+        assertFalse("mb-secret-1" in mediaBrowserOption)
+        assertTrue("X-MediaBrowser-Token=[REDACTED]" in mediaBrowserOption)
+
         assertEquals("hwdec=auto-safe", formatCustomMpvOptionForLog(MpvOption("hwdec", "auto-safe")))
     }
 
@@ -56,12 +63,12 @@ class DesktopMediampRedactionTest {
         dispatchMediampLogMessage(
             level = MPVLog.INFO,
             prefix = "ffmpeg",
-            line = "Opening https://u:p@stream.test/video.m3u8?api_key=tok-999 from /home/alice/cache",
+            line = "Opening https://u:p@stream.test/video.m3u8?api_key=tok-999&x-mediabrowser-token=mb-999 from /home/alice/cache",
             instanceHandle = 1L,
             logSink = recordingSink,
             logRedactor = {
                 redactorCalls += 1
-                redactMpvDiagnosticLine(it)
+                LogRedactor.redact(it)
             },
             traceEnabled = true,
             emitTrace = { _, _, line -> traceLines += line },
@@ -71,7 +78,7 @@ class DesktopMediampRedactionTest {
         assertEquals(1, redactorCalls)
         assertEquals(1, stderrLines.size)
         assertEquals(1, traceLines.size)
-        for (secret in listOf("u:p", "tok-999", "alice")) {
+        for (secret in listOf("u:p", "tok-999", "mb-999", "alice")) {
             assertFalse(secret in stderrLines.single(), "stderr leaked $secret: ${stderrLines.single()}")
             assertFalse(secret in traceLines.single(), "trace leaked $secret: ${traceLines.single()}")
         }
@@ -86,7 +93,7 @@ class DesktopMediampRedactionTest {
             logSink = recordingSink,
             logRedactor = {
                 redactorCalls += 1
-                redactMpvDiagnosticLine(it)
+                LogRedactor.redact(it)
             },
             traceEnabled = false,
             emitTrace = { _, _, line -> traceLines += line },

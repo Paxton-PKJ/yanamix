@@ -1,10 +1,12 @@
 package me.paxton.yanamix.videoplayer.api.diagnostics
 
+import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,9 +14,11 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
@@ -189,13 +193,13 @@ class MpvLogStoreTest {
             store.write(
                 MpvLogLevels.INFO,
                 "ffmpeg",
-                "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY",
+                "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY&x-mediabrowser-token=MB_TOK_1 from C:\\Users\\Alice\\cache",
                 1L,
             )
             store.write(
                 MpvLogLevels.INFO,
                 "ffmpeg",
-                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB",
+                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB at /home/bob/video.mkv",
                 1L,
             )
 
@@ -208,9 +212,14 @@ class MpvLogStoreTest {
             assertTrue(content.contains("Episode 1"))
             assertTrue(content.contains("ffmpeg"))
             assertFalse(content.contains("MPV_SECRET_KEY"))
+            assertFalse(content.contains("MB_TOK_1"))
             assertFalse(content.contains("user:pw123"))
+            assertFalse(content.contains("Alice"))
+            assertFalse(content.contains("bob"))
             assertFalse(content.contains("sampleA"))
             assertFalse(content.contains("sampleB"))
+            assertTrue(content.contains("C:\\Users\\${LogRedactor.REDACTED}\\cache"))
+            assertTrue(content.contains("/home/${LogRedactor.REDACTED}/video.mkv"))
             assertTrue(
                 content.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
             )
@@ -457,6 +466,122 @@ class MpvLogStoreTest {
             assertEquals("Opening https://example.test/stream?api_key=[REDACTED]", snapshot.entries.single().line)
         } finally {
             stalled.cancel()
+        }
+    }
+
+    @Test
+    fun snapshotFlushesPruneOldMpvLogsByCountAndBytesWithoutTouchingAppLogs() = runTest {
+        val tempDir = Files.createTempDirectory("yanamix-mpv-retention-test").toFile()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        try {
+            val existingAppLog = File(tempDir, "app-log-20260101-000001.txt").apply {
+                writeText("app-log-must-stay\n", StandardCharsets.UTF_8)
+                setLastModified(500L)
+            }
+            val oldMpvFiles = (1..4).map { idx ->
+                File(tempDir, "mpv-log-20260101-00000$idx.txt").apply {
+                    writeText("m".repeat(120), StandardCharsets.UTF_8)
+                    setLastModified(idx * 10_000L)
+                }
+            }
+
+            val store = MpvLogStore(
+                scope = scope,
+                initialLogsDirectory = tempDir,
+                maxRetentionFiles = 3,
+                maxRetentionBytes = 300L,
+                ioDispatcher = dispatcher,
+                onFailure = { message, error -> failures += message to error },
+            )
+            store.beginSession("Latest")
+            store.write(MpvLogLevels.INFO, "cplayer", "latest-line", 1L)
+
+            val newest = store.flushSnapshotToDisk(
+                directory = tempDir,
+                timestampMillis = 1_700_000_000_000L,
+            )
+            assertNotNull(newest)
+            assertTrue(newest.exists(), "Newly flushed mpv snapshot must be protected")
+            assertFalse(oldMpvFiles[0].exists(), "Oldest mpv snapshot #1 should be pruned")
+            assertFalse(oldMpvFiles[1].exists(), "Oldest mpv snapshot #2 should be pruned")
+            assertFalse(oldMpvFiles[2].exists(), "Oldest mpv snapshot #3 should be pruned to meet byte cap")
+
+            val remainingMpv = tempDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith("mpv-log-") && it.name.endsWith(".txt") }
+            assertTrue(remainingMpv.size <= 3, "Expected <= 3 mpv logs, got ${remainingMpv.map { it.name }}")
+            assertTrue(
+                remainingMpv.sumOf { it.length() } <= 300L,
+                "Expected <= 300 bytes of mpv logs, got ${remainingMpv.sumOf { it.length() }}",
+            )
+            assertTrue(existingAppLog.exists(), "MpvLogStore retention must not delete app-log-*.txt")
+            assertTrue(failures.isEmpty(), "Expected no failures, got $failures")
+        } finally {
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sessionAutoFlushFailureInvokesFailureCallbackInsteadOfSwallowing() = runTest {
+        val tempRoot = Files.createTempDirectory("yanamix-mpv-failure-test").toFile()
+        val blockedDir = File(tempRoot, "not-a-directory").apply {
+            writeText("blocking file", StandardCharsets.UTF_8)
+        }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        try {
+            val store = MpvLogStore(
+                scope = scope,
+                initialLogsDirectory = blockedDir,
+                ioDispatcher = dispatcher,
+                onFailure = { message, error -> failures += message to error },
+            )
+            store.beginSession("First")
+            store.write(MpvLogLevels.INFO, "cplayer", "entry-1", 1L)
+            testScheduler.advanceUntilIdle()
+
+            store.beginSession("Second")
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, failures.size, "Expected auto-flush failure to be reported once, got $failures")
+            assertTrue(failures.single().first.contains("Failed to flush mpv log snapshot"))
+            assertTrue(failures.single().second is IllegalStateException)
+        } finally {
+            scope.cancel()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellationExceptionPropagatesFromSnapshotFlushWithoutReportingFailure() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-cancel-test").toFile()
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        val cancelScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val monitoredStore = MpvLogStore(
+                scope = cancelScope,
+                initialLogsDirectory = tempDir,
+                onFailure = { message, error -> failures += message to error },
+            )
+            monitoredStore.beginSession("CancelSession")
+            monitoredStore.write(MpvLogLevels.INFO, "cplayer", "line", 1L)
+            val snapshot = monitoredStore.snapshot()
+
+            assertFailsWith<CancellationException> {
+                monitoredStore.flushSnapshotOrReport(
+                    snapshot = snapshot,
+                    directory = tempDir,
+                    timestampMillis = 1_700_000_000_000L,
+                    writer = { _, _, _ -> throw CancellationException("cancelled flush") },
+                )
+            }
+            assertTrue(failures.isEmpty(), "CancellationException must not be reported as a failure: $failures")
+        } finally {
+            cancelScope.cancel()
+            tempDir.deleteRecursively()
         }
     }
 

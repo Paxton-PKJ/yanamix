@@ -78,6 +78,7 @@ import me.paxton.yanamix.ui.foundation.media.stableKey
 import me.paxton.yanamix.ui.foundation.media.title
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.yearRangeLabel
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -147,7 +148,10 @@ private fun FavoritesScreen(
                 message = strings.loading,
                 visibilityDelay = PageEntryLoadingIndicatorDelay,
             )
-            is FavoritesTabState.Error -> ErrorState(message = tabState.message, onRetry = onRetry)
+            is FavoritesTabState.Error -> ErrorState(
+                message = presentDomainError(tabState.error, LocalAppDisplayLanguage.current),
+                onRetry = onRetry,
+            )
             is FavoritesTabState.Content -> YanamixRefreshablePage(
                 isRefreshing = state.isRefreshing,
                 onRefresh = onRefresh,
