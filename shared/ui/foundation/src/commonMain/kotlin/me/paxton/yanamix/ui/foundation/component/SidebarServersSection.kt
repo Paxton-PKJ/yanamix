@@ -9,8 +9,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -223,18 +226,40 @@ private fun SidebarServersError(
     retryLabel: String,
     onRetry: () -> Unit,
 ) {
+    val snackbarManager = LocalAppSnackbarManager.current
+    LaunchedEffect(snackbarManager, message) {
+        snackbarManager?.show(
+            AppSnackbarMessage(
+                text = message,
+                severity = AppSnackbarSeverity.Error,
+                actionLabel = retryLabel,
+                dedupeKey = "sidebar-servers-error",
+                onAction = onRetry,
+            ),
+        )
+    }
+
     if (expanded) {
-        AppBanner(
-            message = message,
-            severity = AppBannerSeverity.Error,
-            density = AppBannerDensity.Compact,
-            actionLabel = retryLabel,
-            onAction = onRetry,
-            liveRegionRole = StatusLiveRegionRole.Status,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = spacingM, vertical = spacingS),
-        )
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            TextButton(onClick = onRetry) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacingS),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Text(text = retryLabel)
+                }
+            }
+        }
     } else {
         Box(
             modifier = Modifier

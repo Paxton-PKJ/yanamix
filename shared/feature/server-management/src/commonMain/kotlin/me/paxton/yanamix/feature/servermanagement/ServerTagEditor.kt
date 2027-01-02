@@ -43,10 +43,9 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -367,9 +366,11 @@ internal fun ServerTagEditorPanel(
     editor: ServerTagEditorUiState,
     systemTags: List<String>,
     onTagsChanged: (List<String>) -> Unit,
+    onClearMessage: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val strings = serverTagEditorStrings()
+    val snackbarManager = LocalAppSnackbarManager.current
     var draft by remember(editor.serverId) { mutableStateOf("") }
     var duplicateIndex by remember(editor.serverId) { mutableStateOf<Int?>(null) }
     var duplicateTag by remember(editor.serverId) { mutableStateOf<String?>(null) }
@@ -411,6 +412,33 @@ internal fun ServerTagEditorPanel(
         }
     }
 
+    LaunchedEffect(snackbarManager, editor.serverId, editor.message) {
+        val message = editor.message
+        if (message != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = message,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "server-tag-editor-error:${editor.serverId.value}",
+                ),
+            )
+            onClearMessage()
+        }
+    }
+
+    LaunchedEffect(snackbarManager, editor.serverId, duplicateError, duplicatePulseGeneration) {
+        if (duplicateError != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = duplicateError,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "server-tag-editor-duplicate:${editor.serverId.value}:$duplicateTag",
+                ),
+            )
+            duplicateTag = null
+        }
+    }
+
     fun submitDraft() {
         if (editor.saving) return
         when (val submission = resolveTagSubmission(draft, editor.tags)) {
@@ -448,24 +476,6 @@ internal fun ServerTagEditorPanel(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
-            editor.message?.let { message ->
-                AppBanner(
-                    message = message,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    liveRegionRole = StatusLiveRegionRole.Status,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            duplicateError?.let { message ->
-                AppBanner(
-                    message = message,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    liveRegionRole = StatusLiveRegionRole.Status,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
             ReorderableTagFlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 systemTags = systemTags,

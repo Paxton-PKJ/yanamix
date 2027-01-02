@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -8,16 +9,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
-import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -58,11 +64,32 @@ internal fun ServerCategoryManagerSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = spacingM),
             )
-            is ServerCategoryManagerPhase.Error -> InlineErrorBanner(
-                message = phase.message,
-                onRetry = onRetry,
-                modifier = Modifier.padding(vertical = spacingM),
-            )
+            is ServerCategoryManagerPhase.Error -> {
+                val snackbarManager = LocalAppSnackbarManager.current
+                val retryLabel = appStringResource(AppStrings.common_retry)
+                LaunchedEffect(snackbarManager, manager.serverId, phase.message) {
+                    snackbarManager?.show(
+                        AppSnackbarMessage(
+                            text = phase.message,
+                            severity = AppSnackbarSeverity.Error,
+                            actionLabel = retryLabel,
+                            dedupeKey = "server-category-manager-error:${manager.serverId.value}",
+                            onAction = onRetry,
+                        ),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = spacingM),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    YanamixButton(
+                        text = retryLabel,
+                        onClick = onRetry,
+                    )
+                }
+            }
             is ServerCategoryManagerPhase.Ready -> {
                 if (phase.categories.isEmpty()) {
                     Text(

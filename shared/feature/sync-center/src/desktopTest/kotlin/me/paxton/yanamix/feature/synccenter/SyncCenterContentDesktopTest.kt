@@ -1,11 +1,16 @@
 package me.paxton.yanamix.feature.synccenter
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
@@ -37,6 +42,9 @@ import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthenticatedUser
@@ -212,44 +220,56 @@ class SyncCenterContentDesktopTest {
     @Test
     fun blockedGroupShowsReLoginAndForwardsServerId() = runComposeUiTest {
         val reLoginServerIds = mutableListOf<String>()
+        mainClock.autoAdvance = false
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.size(width = 360.dp, height = 520.dp)) {
-                    SyncCenterContent(
-                        state = content(
-                            groups = listOf(
-                                group(
-                                    serverId = "server-1",
-                                    serverName = "客厅服务器",
-                                    blocked = true,
-                                    rows = listOf(row(id = 1)),
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Surface(modifier = Modifier.size(width = 360.dp, height = 520.dp)) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            SyncCenterContent(
+                                state = content(
+                                    groups = listOf(
+                                        group(
+                                            serverId = "server-1",
+                                            serverName = "客厅服务器",
+                                            blocked = true,
+                                            rows = listOf(row(id = 1)),
+                                        ),
+                                        group(
+                                            serverId = "server-2",
+                                            serverName = "卧室服务器",
+                                            blocked = false,
+                                            rows = listOf(row(id = 2, serverId = "server-2")),
+                                        ),
+                                    ),
                                 ),
-                                group(
-                                    serverId = "server-2",
-                                    serverName = "卧室服务器",
-                                    blocked = false,
-                                    rows = listOf(row(id = 2, serverId = "server-2")),
-                                ),
-                            ),
-                        ),
-                        onCancel = {},
-                        onRetry = {},
-                        onDiscard = {},
-                        onClearAll = {},
-                        onConfirmClear = {},
-                        onDismissClear = {},
-                        onReLogin = { reLoginServerIds += it },
-                    )
+                                onCancel = {},
+                                onRetry = {},
+                                onDiscard = {},
+                                onClearAll = {},
+                                onConfirmClear = {},
+                                onDismissClear = {},
+                                onReLogin = { reLoginServerIds += it },
+                            )
+                            AppSnackbarHost(
+                                manager = snackbarManager,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
                 }
             }
         }
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
-        onNodeWithText("登录失效").assertExists()
+        onNodeWithText("登录失效", substring = true).assertExists()
         // 未被暂停的服务器不显示重新登录入口（对照组：说明上面那个按钮来自 blocked 分支）。
         onNodeWithTag(syncGroupReLoginTestTag("server-2")).assertDoesNotExist()
 
         onNodeWithTag(syncGroupReLoginTestTag("server-1")).performClick()
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
         runOnIdle {

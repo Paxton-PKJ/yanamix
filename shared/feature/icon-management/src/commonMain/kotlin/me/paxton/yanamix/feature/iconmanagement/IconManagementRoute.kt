@@ -25,5 +25,6 @@ fun IconManagementRoute(
         onQueryChange = holder::updateQuery,
         onPickIcon = { icon -> holder.pickIcon(icon) { onDone() } },
         onVisibleIconsChanged = holder::cacheVisibleIcons,
+        onClearMessage = holder::clearMessage,
     )
 }

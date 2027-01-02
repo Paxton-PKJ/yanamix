@@ -64,9 +64,9 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
@@ -173,7 +173,9 @@ fun DetailsScreen(
                 onSelectSubtitleTrack = onSelectSubtitleTrack,
                 onSelectSource = onSelectSource,
                 onToggleFavorite = onToggleFavorite,
+                onClearFavoriteError = onClearFavoriteError,
                 onToggleWatched = onToggleWatched,
+                onClearWatchedError = onClearWatchedError,
                 onToggleEpisodeFavorite = onToggleEpisodeFavorite,
                 onToggleEpisodeWatched = onToggleEpisodeWatched,
                 onToggleSeasonFavorite = onToggleSeasonFavorite,
@@ -208,7 +210,9 @@ private fun DetailsContent(
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
+    onClearFavoriteError: () -> Unit,
     onToggleWatched: () -> Unit,
+    onClearWatchedError: () -> Unit,
     onToggleEpisodeFavorite: (MediaRef) -> Unit,
     onToggleEpisodeWatched: (MediaRef) -> Unit,
     onToggleSeasonFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
@@ -237,6 +241,96 @@ private fun DetailsContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
     val coroutineScope = rememberCoroutineScope()
+    val snackbarManager = LocalAppSnackbarManager.current
+    val retryLabel = appStringResource(AppStrings.common_retry)
+    val watchedErrorMessage = (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
+        if (state.seasonWatchedRefreshError != null) {
+            appStringResource(AppStrings.details_season_watched_refresh_error, message)
+        } else {
+            appStringResource(AppStrings.details_watched_error, message)
+        }
+    }
+    val failedOperationsErrorMessage = state.failedOperationsError?.let { error ->
+        presentDomainError(error, LocalAppDisplayLanguage.current)
+    }
+    val failedOperationMessages = state.failedOperations.map { operation ->
+        operation.id to failedOperationLabel(operation)
+    }
+    var emittedFailedOperationIds by remember(detail.ref) { mutableStateOf<Set<Long>>(emptySet()) }
+    LaunchedEffect(snackbarManager, detail.ref, state.tracksError) {
+        val errorMessage = state.tracksError
+        if (errorMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = errorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    actionLabel = retryLabel,
+                    dedupeKey = "details-tracks-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
+                    onAction = onRetryTracks,
+                ),
+            )
+        }
+    }
+    LaunchedEffect(snackbarManager, state.favoriteError) {
+        val errorMessage = state.favoriteError
+        if (errorMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = errorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "details-favorite-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
+                ),
+            )
+            onClearFavoriteError()
+        }
+    }
+    LaunchedEffect(snackbarManager, watchedErrorMessage) {
+        if (watchedErrorMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = watchedErrorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "details-watched-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
+                ),
+            )
+            onClearWatchedError()
+        }
+    }
+    LaunchedEffect(snackbarManager, failedOperationsErrorMessage) {
+        if (failedOperationsErrorMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = failedOperationsErrorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "details-failed-ops-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
+                ),
+            )
+        }
+    }
+    LaunchedEffect(snackbarManager, failedOperationMessages) {
+        val activeIds = failedOperationMessages.mapTo(mutableSetOf()) { it.first }
+        val retainedIds = emittedFailedOperationIds.intersect(activeIds)
+        if (snackbarManager != null) {
+            val newlyEmitted = mutableSetOf<Long>()
+            failedOperationMessages.forEach { (operationId, label) ->
+                if (operationId !in retainedIds) {
+                    snackbarManager.show(
+                        AppSnackbarMessage(
+                            text = label,
+                            severity = AppSnackbarSeverity.Error,
+                            actionLabel = retryLabel,
+                            dedupeKey = "details-failed-op:$operationId",
+                            onAction = { onRetryFailed(operationId) },
+                        ),
+                    )
+                    newlyEmitted += operationId
+                }
+            }
+            emittedFailedOperationIds = retainedIds + newlyEmitted
+        } else {
+            emittedFailedOperationIds = retainedIds
+        }
+    }
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
 
     var showOverviewSheet by remember { mutableStateOf(false) }
@@ -347,18 +441,6 @@ private fun DetailsContent(
                 )
             }
 
-            state.tracksError?.let { errorMessage ->
-                Spacer(Modifier.height(spacingS))
-                AppBanner(
-                    message = errorMessage,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    actionLabel = appStringResource(AppStrings.common_retry),
-                    onAction = onRetryTracks,
-                    modifier = horizontal.fillMaxWidth(),
-                )
-            }
-
             // 简介块：与选轨器过渡完全解耦，只在简介文本变化时自身 crossfade。
             // 竖屏时简介在选轨器下方，切集时随内容淡入淡出即可，不受选轨器加载态影响。
             AnimatedContent(
@@ -387,56 +469,6 @@ private fun DetailsContent(
                         )
                     }
                 }
-            }
-
-            state.favoriteError?.let { message ->
-                Spacer(Modifier.height(spacingS))
-                AppBanner(
-                    message = message,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    modifier = horizontal.fillMaxWidth(),
-                )
-            }
-
-            (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
-                Spacer(Modifier.height(spacingS))
-                AppBanner(
-                    message = if (state.seasonWatchedRefreshError != null) {
-                        appStringResource(AppStrings.details_season_watched_refresh_error, message)
-                    } else {
-                        appStringResource(AppStrings.details_watched_error, message)
-                    },
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    modifier = horizontal.fillMaxWidth(),
-                )
-            }
-
-            state.failedOperationsError?.let { error ->
-                Spacer(Modifier.height(spacingS))
-                AppBanner(
-                    message = presentDomainError(error, LocalAppDisplayLanguage.current),
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    modifier = horizontal
-                        .fillMaxWidth()
-                        .testTag(DetailsFailedOperationsErrorTestTag),
-                )
-            }
-
-            state.failedOperations.forEach { operation ->
-                Spacer(Modifier.height(spacingS))
-                AppBanner(
-                    message = failedOperationLabel(operation),
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    actionLabel = appStringResource(AppStrings.common_retry),
-                    onAction = { onRetryFailed(operation.id) },
-                    secondaryActionLabel = appStringResource(AppStrings.common_discard),
-                    onSecondaryAction = { onDiscardFailed(operation.id) },
-                    modifier = horizontal.fillMaxWidth(),
-                )
             }
 
             if (detail.type == MediaType.Series && state.seasonEpisodes.isNotEmpty()) {

@@ -1,22 +1,29 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import org.junit.Rule
 import org.junit.Test
@@ -25,47 +32,52 @@ class ServerLoginDialogLiveRegionDesktopTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun hasAnyLiveRegion(): SemanticsMatcher =
-        SemanticsMatcher("has LiveRegion") { node ->
-            node.config.getOrNull(SemanticsProperties.LiveRegion) != null
-        }
-
     private fun hasLiveRegion(mode: LiveRegionMode): SemanticsMatcher =
         SemanticsMatcher("liveRegion == $mode") { node ->
             node.config.getOrNull(SemanticsProperties.LiveRegion) == mode
         }
 
     @Test
-    fun statusMessageSlotStaysMountedAndExposesPoliteLiveRegion() {
+    fun statusAndErrorMessagesEmitViaSnackbarLiveRegionAndConsumeOneShotMessage() {
         var operation by mutableStateOf(ServerManagementOperation.Idle)
         var message by mutableStateOf<ServerManagementDialogMessage?>(null)
+        var clearedCalls = 0
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            CompositionLocalProvider(LocalAppDisplayLanguage provides AppDisplayLanguage.English) {
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(
+                LocalAppDisplayLanguage provides AppDisplayLanguage.English,
+                LocalAppSnackbarManager provides snackbarManager,
+            ) {
                 MaterialTheme {
-                    ServerLoginDialog(
-                        title = "Add Server",
-                        initialServerUrl = "https://example.invalid",
-                        initialServerName = "Demo",
-                        operation = operation,
-                        message = message,
-                        confirmText = "Sign In",
-                        onDismiss = {},
-                        onDialogMessageCleared = {},
-                        onTestConnection = {},
-                        onLogin = { _, _, _, _, _ -> },
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ServerLoginDialog(
+                            title = "Add Server",
+                            initialServerUrl = "https://example.invalid",
+                            initialServerName = "Demo",
+                            operation = operation,
+                            message = message,
+                            confirmText = "Sign In",
+                            onDismiss = {},
+                            onDialogMessageCleared = {
+                                clearedCalls++
+                                message = null
+                            },
+                            onTestConnection = {},
+                            onLogin = { _, _, _, _, _ -> },
+                        )
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
                 }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
-        // Status live-region container is mounted even before any status message appears.
-        composeRule.onNodeWithTag(ServerLoginStatusLiveRegionTag)
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
-        assertEquals(
-            1,
-            composeRule.onAllNodes(hasAnyLiveRegion(), useUnmergedTree = true).fetchSemanticsNodes().size,
-        )
         assertNull(
             composeRule.onNodeWithText("Test connection")
                 .fetchSemanticsNode()
@@ -74,23 +86,13 @@ class ServerLoginDialogLiveRegionDesktopTest {
         )
 
         operation = ServerManagementOperation.TestingConnection
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag(ServerLoginStatusLiveRegionTag)
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
-            .assert(hasText("Testing connection…"))
-        assertEquals(
-            1,
-            composeRule.onAllNodes(hasAnyLiveRegion(), useUnmergedTree = true).fetchSemanticsNodes().size,
-        )
-
-        operation = ServerManagementOperation.LoggingIn
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(ServerLoginStatusLiveRegionTag)
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
-            .assert(hasText("Signing in…"))
-        assertEquals(
-            1,
-            composeRule.onAllNodes(hasAnyLiveRegion(), useUnmergedTree = true).fetchSemanticsNodes().size,
+        composeRule.onNodeWithText("Testing connection…").assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Polite), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
         )
 
         operation = ServerManagementOperation.Idle
@@ -98,13 +100,15 @@ class ServerLoginDialogLiveRegionDesktopTest {
             text = "Invalid credentials",
             type = ServerManagementDialogMessageType.Error,
         )
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag(ServerLoginStatusLiveRegionTag)
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
-            .assert(hasText("Invalid credentials"))
-        assertEquals(
-            1,
-            composeRule.onAllNodes(hasAnyLiveRegion(), useUnmergedTree = true).fetchSemanticsNodes().size,
+        composeRule.onNodeWithText("Invalid credentials").assertIsDisplayed()
+        assertEquals(1, clearedCalls)
+        assertNull(message)
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Assertive), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
         )
         assertNull(
             composeRule.onNodeWithText("Test connection")

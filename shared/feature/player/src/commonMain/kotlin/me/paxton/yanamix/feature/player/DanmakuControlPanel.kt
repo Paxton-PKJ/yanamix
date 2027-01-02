@@ -89,9 +89,9 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
@@ -142,6 +142,49 @@ internal fun DanmakuControlPanel(
     var showManualDialog by remember { mutableStateOf(false) }
     var showFilterAddDialog by remember { mutableStateOf(false) }
 
+    val snackbarManager = LocalAppSnackbarManager.current
+    val reloadLabel = appStringResource(AppStrings.danmaku_reload)
+    LaunchedEffect(snackbarManager, state.settingsLoadError, reloadLabel) {
+        val errorMessage = state.settingsLoadError ?: return@LaunchedEffect
+        snackbarManager?.show(
+            AppSnackbarMessage(
+                text = errorMessage,
+                severity = AppSnackbarSeverity.Error,
+                actionLabel = reloadLabel,
+                onAction = state::requestSettingsReload,
+                dedupeKey = "danmaku-settings-load-error",
+            ),
+        )
+    }
+
+    val rematchLabel = appStringResource(AppStrings.player_danmaku_rematch)
+    LaunchedEffect(snackbarManager, state.loadFailure, rematchLabel) {
+        val failureMessage = state.loadFailure ?: return@LaunchedEffect
+        snackbarManager?.show(
+            AppSnackbarMessage(
+                text = failureMessage,
+                severity = AppSnackbarSeverity.Error,
+                actionLabel = rematchLabel,
+                onAction = onRematch,
+                dedupeKey = "danmaku-load-failure",
+            ),
+        )
+    }
+
+    val isLowReadability = state.config.isLowReadability()
+    val lowReadabilityWarning = appStringResource(AppStrings.player_danmaku_low_readability_warning)
+    LaunchedEffect(snackbarManager, isLowReadability, lowReadabilityWarning) {
+        if (isLowReadability) {
+            snackbarManager?.show(
+                AppSnackbarMessage(
+                    text = lowReadabilityWarning,
+                    severity = AppSnackbarSeverity.Warning,
+                    dedupeKey = "danmaku-low-readability",
+                ),
+            )
+        }
+    }
+
     // 打开中央弹窗（手动选集 / 添加过滤器）时收起弹幕设置面板：把面板展开目标强制翻转为 false，
     // 让各分组卡片播放「向右滑出」的收起动画（复用 StaggeredPanelItem 的错峰弹性）。弹窗关闭后恢复
     // 真实展开目标，卡片再滑回来。注意：宿主 Popup 仍保持挂载（弹幕菜单按钮仍是展开态），故弹窗作为
@@ -178,19 +221,6 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        state.settingsLoadError?.let { errorMessage ->
-            GroupCard(index = 1) {
-                AppBanner(
-                    message = errorMessage,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    actionLabel = appStringResource(AppStrings.danmaku_reload),
-                    onAction = state::requestSettingsReload,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
         // 弹幕总开关（第一张卡）
         GroupCard(index = 1) {
             YanamixSwitchRow(
@@ -210,13 +240,6 @@ internal fun DanmakuControlPanel(
                 animeTitle = state.currentAnimeTitle,
                 danmakuCount = state.currentDanmakuCount,
             )
-            state.loadFailure?.let { failureMessage ->
-                AppBanner(
-                    message = failureMessage,
-                    severity = AppBannerSeverity.Error,
-                    onRetry = onRematch,
-                )
-            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -297,16 +320,6 @@ internal fun DanmakuControlPanel(
                 checked = state.config.highContrastBackdrop,
                 onCheckedChange = { onConfigChange { config -> config.copy(highContrastBackdrop = it) } },
             )
-            if (state.config.isLowReadability()) {
-                AppBanner(
-                    message = appStringResource(AppStrings.player_danmaku_low_readability_warning),
-                    severity = AppBannerSeverity.Warning,
-                    density = AppBannerDensity.Compact,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                )
-            }
         }
 
         // 字体（导入字体在设置页 D5；面板内仅切换已导入字体与粗体，即时作用于渲染）
@@ -1224,18 +1237,20 @@ private fun DanmakuCountBadge(countState: DanmakuCountState?) {
     }
 }
 
-/** 结果区提示行（错误/空结果）：错误走共享 AppBanner，空态用中性色文本。 */
+/** 结果区提示行（错误/空结果）：错误走底部 AppSnackbar，空态用中性色文本。 */
 @Composable
 private fun ManualSelectionHint(text: String, isError: Boolean) {
     if (isError) {
-        AppBanner(
-            message = text,
-            severity = AppBannerSeverity.Error,
-            density = AppBannerDensity.Compact,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-        )
+        val snackbarManager = LocalAppSnackbarManager.current
+        LaunchedEffect(snackbarManager, text) {
+            snackbarManager?.show(
+                AppSnackbarMessage(
+                    text = text,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "danmaku-manual-search-error",
+                ),
+            )
+        }
     } else {
         Text(
             text = text,

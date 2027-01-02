@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainErrorCode
@@ -105,6 +106,7 @@ fun ErrorState(
     message: String,
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
+    retryTestTag: String? = null,
     secondaryActionText: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
 ) {
@@ -138,7 +140,11 @@ fun ErrorState(
                 Spacer(modifier = Modifier.height(spacingM))
                 Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                     if (onRetry != null) {
-                        YanamixButton(text = appStringResource(AppStrings.common_retry), onClick = onRetry)
+                        YanamixButton(
+                            text = appStringResource(AppStrings.common_retry),
+                            onClick = onRetry,
+                            modifier = if (retryTestTag != null) Modifier.testTag(retryTestTag) else Modifier,
+                        )
                     }
                     secondary?.let { (text, onClick) ->
                         YanamixTonalButton(text = text, onClick = onClick)
