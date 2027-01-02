@@ -95,9 +95,10 @@ internal fun rememberAppDetachedLogViewerState(
         logStorage,
         mpvLogStore,
         detachedWindowRenderer,
+        appLogger,
         onFailure = onFailure,
     )
-    val detachedLogViewerHolder = remember(detachedLogViewerScope, appLogger) {
+    val detachedLogViewerHolder = remember(detachedLogViewerScope) {
         if (logStorage == null || detachedWindowRenderer == null) {
             null
         } else {
