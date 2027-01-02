@@ -339,6 +339,7 @@ val dataRealServerModule get() = module {
                 settingsStore.writeString(serverCardDetailsCacheKey(serverId), null)
             },
             authSessionLifecycle = get<AuthSessionLifecycle>(),
+            logger = getOrNull(),
         )
     } bind ServerRepository::class
     single {
