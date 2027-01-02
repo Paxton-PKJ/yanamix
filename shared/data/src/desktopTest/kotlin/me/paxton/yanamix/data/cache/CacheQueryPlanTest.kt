@@ -1219,6 +1219,93 @@ class CacheQueryPlanTest {
     }
 
     @Test
+    fun selectEffectiveUserStatesFiltersConfirmedRowsByMinConfirmedCachedAtEpochMs() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val cache = YanamixCache(driver)
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m-old",
+                watched_status = "Watched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 1L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 1_999L,
+            )
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m-exact",
+                watched_status = "Watched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 1L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 2_000L,
+            )
+            cache.cachedMediaUserStateQueries.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "m-new",
+                watched_status = "Unwatched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 0L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 2_001L,
+            )
+            cache.pendingOperationQueries.insert(
+                "s1",
+                "u1",
+                "m-old",
+                "SetFavorite",
+                "false",
+                "c-old-fav",
+                1_500L,
+                1_500L,
+            )
+            cache.pendingOperationQueries.insert(
+                "s1",
+                "u1",
+                "m-pending-only",
+                "SetWatched",
+                "Watched",
+                "c-pending-only",
+                1_500L,
+                1_500L,
+            )
+
+            val rows = cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates(
+                    serverId = "s1",
+                    userId = "u1",
+                    mediaIds = listOf("m-old", "m-exact", "m-new", "m-pending-only"),
+                    minConfirmedCachedAtEpochMs = 2_000L,
+                )
+                .executeAsList()
+                .associateBy { it.media_id }
+
+            assertEquals(setOf("m-old", "m-new", "m-pending-only"), rows.keys)
+            assertEquals(null, rows["m-exact"])
+            // m-old confirmed row (1_999L <= 2_000L) is filtered out; only its pending favorite remains.
+            assertEquals(0L, rows.getValue("m-old").is_favorite)
+            assertEquals(null, rows.getValue("m-old").watched_status)
+            // m-new confirmed row (2_001L > 2_000L) is retained.
+            assertEquals(0L, rows.getValue("m-new").is_favorite)
+            assertEquals("Unwatched", rows.getValue("m-new").watched_status)
+            // m-pending-only is retained regardless of created_at_epoch_ms.
+            assertEquals("Watched", rows.getValue("m-pending-only").watched_status)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun decodeEffectivePlaybackOverlayOrNullHandlesMalformedEmptyMissingAndUnknownPayloads() {
         assertNull(decodeEffectivePlaybackOverlayOrNull(PendingOperationKind.SetProgress.name, null))
         assertNull(decodeEffectivePlaybackOverlayOrNull(PendingOperationKind.ReportStop.name, null))
@@ -1439,20 +1526,20 @@ class CacheQueryPlanTest {
             assertEquals(100_000L, healthyStop.playback_duration_ms)
             assertEquals(3_500L, healthyStop.last_played_epoch_ms)
 
-            // selectPendingUserStateOverlays also isolates malformed rows without failing the batch.
-            val pendingOverlays = userStates
-                .selectPendingUserStateOverlays("s1", "u1", mediaIds)
+            // Filtered selectEffectiveUserStates (unpersisted fallback path) also isolates malformed rows without failing the batch.
+            val filteredEffective = userStates
+                .selectEffectiveUserStates("s1", "u1", mediaIds, minConfirmedCachedAtEpochMs = 2_000L)
                 .executeAsList()
                 .associateBy { it.media_id }
-            assertEquals(mediaIds.toSet(), pendingOverlays.keys)
-            assertNull(pendingOverlays.getValue("confirmed-truncated-progress").playback_position_ms)
-            assertNull(pendingOverlays.getValue("confirmed-empty-stop").playback_position_ms)
-            assertNull(pendingOverlays.getValue("confirmed-blank-stop").playback_position_ms)
-            assertEquals("Unwatched", pendingOverlays.getValue("pending-only-malformed").watched_status)
-            assertEquals(1L, pendingOverlays.getValue("pending-only-malformed").is_favorite)
-            assertNull(pendingOverlays.getValue("pending-only-malformed").playback_position_ms)
-            assertEquals(35_000L, pendingOverlays.getValue("healthy-progress").playback_position_ms)
-            assertEquals(48_000L, pendingOverlays.getValue("healthy-stop").playback_position_ms)
+            assertEquals(mediaIds.toSet(), filteredEffective.keys)
+            assertNull(filteredEffective.getValue("confirmed-truncated-progress").playback_position_ms)
+            assertNull(filteredEffective.getValue("confirmed-empty-stop").playback_position_ms)
+            assertNull(filteredEffective.getValue("confirmed-blank-stop").playback_position_ms)
+            assertEquals("Unwatched", filteredEffective.getValue("pending-only-malformed").watched_status)
+            assertEquals(1L, filteredEffective.getValue("pending-only-malformed").is_favorite)
+            assertNull(filteredEffective.getValue("pending-only-malformed").playback_position_ms)
+            assertEquals(35_000L, filteredEffective.getValue("healthy-progress").playback_position_ms)
+            assertEquals(48_000L, filteredEffective.getValue("healthy-stop").playback_position_ms)
         } finally {
             driver.close()
         }

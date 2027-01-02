@@ -160,8 +160,8 @@ internal class RealtimeResourceObserver(
         observeCached: (CacheScope) -> Flow<CacheRead<T>>,
         readCached: (CacheScope) -> CacheRead<T>,
         refresh: suspend (DatasourceAuthSession, CacheScope) -> RealtimeRefresh<T>,
-        applyEffectiveUserStates: (CacheScope, T) -> T = { _, value -> value },
-        observeEffectiveUserStates: (CacheScope, T) -> Flow<T> = { _, value -> flowOf(value) },
+        applyEffectiveUserStates: (CacheScope, T, Long) -> T = { _, value, _ -> value },
+        observeEffectiveUserStates: (CacheScope, T, Long) -> Flow<T> = { _, value, _ -> flowOf(value) },
     ): Flow<Resource<T>> {
         var boundUserId: UserId? = null
         val resources = channelFlow {
@@ -339,7 +339,11 @@ internal class RealtimeResourceObserver(
                                                 read.lastLoadedAtEpochMs <= activeUnpersisted.baselinePersistedEpochMs
                                             ) {
                                                 val reoverlaid = try {
-                                                    applyEffectiveUserStates(scope, activeUnpersisted.serverValue)
+                                                    applyEffectiveUserStates(
+                                                        scope,
+                                                        activeUnpersisted.serverValue,
+                                                        activeUnpersisted.minConfirmedCachedAtEpochMs,
+                                                    )
                                                 } catch (error: CancellationException) {
                                                     throw error
                                                 } catch (error: Throwable) {
@@ -575,8 +579,13 @@ internal class RealtimeResourceObserver(
                                             }
                                         }
                                         val baselinePersistedEpochMs = (state.snapshot as? CacheRead.Hit<T>)?.lastLoadedAtEpochMs
+                                        val loadedAtEpochMs = clock()
+                                        val minConfirmedCachedAtEpochMs = maxOf(
+                                            loadedAtEpochMs,
+                                            baselinePersistedEpochMs ?: Long.MIN_VALUE,
+                                        )
                                         val overlaid = try {
-                                            applyEffectiveUserStates(scope, result.value)
+                                            applyEffectiveUserStates(scope, result.value, minConfirmedCachedAtEpochMs)
                                         } catch (error: CancellationException) {
                                             throw error
                                         } catch (error: Throwable) {
@@ -602,11 +611,11 @@ internal class RealtimeResourceObserver(
                                             return@withLock
                                         }
                                         if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
-                                        val loadedAtEpochMs = clock()
                                         val fallback = UnpersistedFallback(
                                             serverValue = result.value,
                                             loadedAtEpochMs = loadedAtEpochMs,
                                             baselinePersistedEpochMs = baselinePersistedEpochMs,
+                                            minConfirmedCachedAtEpochMs = minConfirmedCachedAtEpochMs,
                                         )
                                         clearUnpersistedFallbackLocked()
                                         unpersistedFallback = fallback
@@ -626,7 +635,11 @@ internal class RealtimeResourceObserver(
                                         )
                                         unpersistedUserStateJob = launch(start = CoroutineStart.UNDISPATCHED) {
                                             try {
-                                                observeEffectiveUserStates(scope, fallback.serverValue).collect { overlaidValue ->
+                                                observeEffectiveUserStates(
+                                                    scope,
+                                                    fallback.serverValue,
+                                                    fallback.minConfirmedCachedAtEpochMs,
+                                                ).collect { overlaidValue ->
                                                     stateLock.withLock {
                                                         if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
                                                         if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) return@withLock
@@ -1219,6 +1232,7 @@ internal class RealtimeResourceObserver(
         val serverValue: T,
         val loadedAtEpochMs: Long,
         val baselinePersistedEpochMs: Long?,
+        val minConfirmedCachedAtEpochMs: Long,
     )
 
     private sealed interface AccountOwnership {
