@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 
 class UncaughtExceptionHookTest {
 
@@ -133,7 +134,18 @@ class UncaughtExceptionHookTest {
             handle.bindCrashReporter(diReporter)
             handle.bindPlatformLogResources(resources)
 
-            resources.logger.log(LogLevel.Error, "late-bind-test", "queued-after-di")
+            // Enqueue directly into storage so the entry is deterministically queued before
+            // uncaughtException() triggers flushBestEffort() (without pre-flushing or closing).
+            runBlocking {
+                resources.storage.append(
+                    LogEntry(
+                        timestamp = System.currentTimeMillis(),
+                        level = LogLevel.Error,
+                        tag = "late-bind-test",
+                        message = "queued-after-di",
+                    ),
+                )
+            }
             val runtimeBoom = RuntimeException("post-di-crash")
             currentDefault!!.uncaughtException(Thread.currentThread(), runtimeBoom)
 
