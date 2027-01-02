@@ -139,6 +139,105 @@ class DiagnosticBundleBuilderTest {
 
             assertNotNull(artifact.summaryText)
             assertTrue(artifact.summaryText.contains("Platform: Desktop"))
+            assertTrue(artifact.summaryText.contains("Crashes: 0 (0 bytes)"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun inspectsPackagesRedactsAndClearsCrashReportsSeparatelyFromLogs() = runTest {
+        val tempRoot = Files.createTempDirectory("yanamix-diag-crashes-test").toFile()
+        try {
+            val logsDir = File(tempRoot, "logs").apply { mkdirs() }
+            val appLog = File(logsDir, "app-log-20270101-100000.txt").apply {
+                writeText("app-log-line\n", StandardCharsets.UTF_8)
+            }
+            val mpvLog = File(logsDir, "mpv-log-20270101-100100.txt").apply {
+                writeText("mpv-log-line\n", StandardCharsets.UTF_8)
+            }
+            val crash1 = File(logsDir, "crash-20270101-100200.txt").apply {
+                writeText(
+                    buildString {
+                        appendLine("=== Yanamix Crash Report ===")
+                        appendLine("platform: android-tv")
+                        appendLine("message: GET https://user:secretPass@media.local/play?api_key=CRASH_SECRET_KEY")
+                        appendLine("Authorization: Bearer CRASH_BEARER_SECRET")
+                    },
+                    StandardCharsets.UTF_8,
+                )
+            }
+            val crash2 = File(logsDir, "crash-20270101-100300.txt").apply {
+                writeText(
+                    "=== Yanamix Crash Report ===\nplatform: android-tv\nmessage: fatal crash\n",
+                    StandardCharsets.UTF_8,
+                )
+            }
+
+            val stats = DiagnosticBundleBuilder.inspectLogsDirectory(FileRef(logsDir.absolutePath))
+            assertEquals(2, stats.fileCount)
+            assertEquals(1, stats.appLogFileCount)
+            assertEquals(1, stats.mpvLogFileCount)
+            assertEquals(appLog.length() + mpvLog.length(), stats.totalBytes)
+            assertEquals(2, stats.crashReportCount)
+            assertEquals(crash1.length() + crash2.length(), stats.crashReportBytes)
+
+            val outputZip = File(tempRoot, "out/yanamix-diagnostics-crashes.zip")
+            val artifact = DiagnosticBundleBuilder.buildZip(
+                request = DiagnosticBundleRequest(
+                    logsDirectory = FileRef(logsDir.absolutePath),
+                    manifestInfo = DiagnosticManifestInfo(
+                        platformType = "Android TV",
+                        appVersion = "1.2.3-test",
+                    ),
+                ),
+                outputZipFile = outputZip,
+            )
+
+            ZipFile(artifact.zipFile).use { zip ->
+                val names = zip.entries().asSequence().map { it.name }.toSet()
+                assertTrue("manifest.txt" in names)
+                assertTrue("logs/${appLog.name}" in names)
+                assertTrue("logs/${mpvLog.name}" in names)
+                assertTrue("crashes/${crash1.name}" in names)
+                assertTrue("crashes/${crash2.name}" in names)
+                assertFalse("logs/${crash1.name}" in names)
+
+                val manifestContent = zip.getInputStream(zip.getEntry("manifest.txt"))
+                    .bufferedReader(StandardCharsets.UTF_8)
+                    .readText()
+                assertTrue(manifestContent.contains("appLogFiles: 1"))
+                assertTrue(manifestContent.contains("mpvLogSnapshots: 1"))
+                assertTrue(manifestContent.contains("crashReports: 2"))
+                assertTrue(manifestContent.contains("totalCrashBytes: ${crash1.length() + crash2.length()}"))
+                assertTrue(manifestContent.contains("  - crashes/${crash1.name}"))
+                assertTrue(manifestContent.contains("  - crashes/${crash2.name}"))
+
+                val zippedCrash1 = zip.getInputStream(zip.getEntry("crashes/${crash1.name}"))
+                    .bufferedReader(StandardCharsets.UTF_8)
+                    .readText()
+                assertFalse(zippedCrash1.contains("secretPass"))
+                assertFalse(zippedCrash1.contains("CRASH_SECRET_KEY"))
+                assertFalse(zippedCrash1.contains("CRASH_BEARER_SECRET"))
+                assertTrue(zippedCrash1.contains("api_key=${LogRedactor.REDACTED}"))
+                assertTrue(zippedCrash1.contains("Authorization: ${LogRedactor.REDACTED}"))
+            }
+
+            assertTrue(artifact.summaryText.contains("Logs: 1 app, 1 mpv"))
+            assertTrue(artifact.summaryText.contains("Crashes: 2 (${crash1.length() + crash2.length()} bytes)"))
+
+            val clearResult = DiagnosticBundleBuilder.clearCrashReports(FileRef(logsDir.absolutePath))
+            assertEquals(2, clearResult.deletedCount)
+            assertEquals(0, clearResult.failedCount)
+            assertFalse(crash1.exists())
+            assertFalse(crash2.exists())
+            assertTrue(appLog.isFile, "clearCrashReports must not delete app-log-*.txt")
+            assertTrue(mpvLog.isFile, "clearCrashReports must not delete mpv-log-*.txt")
+
+            val afterClearStats = DiagnosticBundleBuilder.inspectLogsDirectory(FileRef(logsDir.absolutePath))
+            assertEquals(2, afterClearStats.fileCount)
+            assertEquals(0, afterClearStats.crashReportCount)
+            assertEquals(0L, afterClearStats.crashReportBytes)
         } finally {
             tempRoot.deleteRecursively()
         }

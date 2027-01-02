@@ -10,28 +10,19 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.v2.runComposeUiTest
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.height
-import androidx.compose.ui.unit.width
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -137,7 +128,7 @@ class LibraryRecommendationPageRestoreDesktopTest {
     }
 
     @Test
-    fun touchModeExposesArrowButtonsAndClickableDotsWithoutDragging() = runComposeUiTest {
+    fun touchModeExposesArrowButtonsWithoutClickableDots() = runComposeUiTest {
         val reportedIndexes = mutableListOf<Int>()
 
         setContent {
@@ -177,10 +168,9 @@ class LibraryRecommendationPageRestoreDesktopTest {
         waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 0 }
         onNodeWithContentDescription(items[0].title).assertExists()
 
-        // Touch mode also enables single-pointer dot jump.
-        onNodeWithContentDescription("跳到第3页").assertExists().performClick()
-        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 2 }
-        onNodeWithContentDescription(items[2].title).assertExists()
+        // Touch mode keeps indicator dots non-clickable.
+        onNode(hasClickLabel("跳到第1页")).assertDoesNotExist()
+        onNode(hasClickLabel("跳到第3页")).assertDoesNotExist()
     }
 
     @Test
@@ -220,17 +210,17 @@ class LibraryRecommendationPageRestoreDesktopTest {
         waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
 
         // Focusing a control inside the carousel enables Left/Right keyboard slide switching.
-        onNodeWithContentDescription("跳到第2页").requestFocus()
+        onNodeWithContentDescription("下一页").requestFocus()
         waitForIdle()
-        onNodeWithContentDescription("跳到第2页").performKeyInput {
+        onNodeWithContentDescription("下一页").performKeyInput {
             pressKey(Key.DirectionRight)
         }
         waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 2 }
         onNodeWithContentDescription(items[2].title).assertExists()
 
-        onNodeWithContentDescription("跳到第3页").requestFocus()
+        onNodeWithContentDescription("上一页").requestFocus()
         waitForIdle()
-        onNodeWithContentDescription("跳到第3页").performKeyInput {
+        onNodeWithContentDescription("上一页").performKeyInput {
             pressKey(Key.DirectionLeft)
         }
         waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
@@ -238,12 +228,13 @@ class LibraryRecommendationPageRestoreDesktopTest {
     }
 
     @Test
-    fun pagerIndicatorDotsExpose24dpTargetsAndTabSelectionSemantics() = runComposeUiTest {
+    fun pagerIndicatorDotsAreClickableOnlyInPointerMode() = runComposeUiTest {
         val reportedIndexes = mutableListOf<Int>()
+        var inputMode by mutableStateOf(InputMode.Pointer)
 
         setContent {
             MaterialTheme {
-                CompositionLocalProvider(LocalInputMode provides InputMode.Touch) {
+                CompositionLocalProvider(LocalInputMode provides inputMode) {
                     LibraryScreen(
                         state = LibraryUiState.Content(
                             latestItems = items,
@@ -267,38 +258,32 @@ class LibraryRecommendationPageRestoreDesktopTest {
         }
 
         waitForIdle()
+        onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertDoesNotExist()
 
-        // Indicator Row exposes selectableGroup semantics.
-        onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertExists()
+        // Pointer mode enables clickable dots via onClickLabel.
+        onNode(hasClickLabel("跳到第1页")).assertExists()
+        onNode(hasClickLabel("跳到第3页")).assertExists().performClick()
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 2 }
+        onNodeWithContentDescription(items[2].title).assertExists()
 
-        val dot1 = onNodeWithContentDescription("跳到第1页")
-        val dot2 = onNodeWithContentDescription("跳到第2页")
-        val dot3 = onNodeWithContentDescription("跳到第3页")
+        // Touch mode disables dot clickability.
+        runOnIdle { inputMode = InputMode.Touch }
+        waitForIdle()
+        onNode(hasClickLabel("跳到第1页")).assertDoesNotExist()
+        onNode(hasClickLabel("跳到第2页")).assertDoesNotExist()
 
-        // All dots expose Role.Tab, >= 24dp target size, and accurate selected state.
-        listOf(dot1, dot2, dot3).forEach { dot ->
-            dot.assert(hasRole(Role.Tab))
-            val bounds = dot.getUnclippedBoundsInRoot()
-            assertTrue(bounds.width >= 24.dp, "Expected dot width >= 24.dp, got ${bounds.width}")
-            assertTrue(bounds.height >= 24.dp, "Expected dot height >= 24.dp, got ${bounds.height}")
-        }
-        dot1.assertIsSelected()
-        dot2.assertIsNotSelected()
-        dot3.assertIsNotSelected()
-
-        dot2.performClick()
-        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
-
-        dot1.assertIsNotSelected()
-        dot2.assertIsSelected()
-        dot3.assertIsNotSelected()
+        // Remote mode disables dot clickability.
+        runOnIdle { inputMode = InputMode.Remote }
+        waitForIdle()
+        onNode(hasClickLabel("跳到第1页")).assertDoesNotExist()
+        onNode(hasClickLabel("跳到第2页")).assertDoesNotExist()
     }
 
     @Test
     fun singleItemHidesCarouselArrowsAndIndicatorDots() = runComposeUiTest {
         setContent {
             MaterialTheme {
-                CompositionLocalProvider(LocalInputMode provides InputMode.Touch) {
+                CompositionLocalProvider(LocalInputMode provides InputMode.Pointer) {
                     LibraryScreen(
                         state = LibraryUiState.Content(
                             latestItems = listOf(items.first()),
@@ -323,7 +308,7 @@ class LibraryRecommendationPageRestoreDesktopTest {
         waitForIdle()
         onNodeWithContentDescription("上一页").assertDoesNotExist()
         onNodeWithContentDescription("下一页").assertDoesNotExist()
-        onNodeWithContentDescription("跳到第1页").assertDoesNotExist()
+        onNode(hasClickLabel("跳到第1页")).assertDoesNotExist()
     }
 
     @Test
@@ -364,10 +349,6 @@ class LibraryRecommendationPageRestoreDesktopTest {
         waitForIdle()
         onNodeWithContentDescription("Previous page").assertExists()
         onNodeWithContentDescription("Next page").assertExists()
-    }
-
-    private fun hasRole(role: Role) = SemanticsMatcher("role is $role") { node ->
-        node.config.getOrNull(SemanticsProperties.Role) == role
     }
 
     /** 圆点的可访问标签写在 `clickable(onClickLabel = ...)` 上，不是 contentDescription，故自建匹配器。 */

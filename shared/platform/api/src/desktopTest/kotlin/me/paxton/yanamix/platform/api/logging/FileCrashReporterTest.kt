@@ -234,6 +234,105 @@ class FileCrashReporterTest {
     }
 
     @Test
+    fun recordPrunesOldestCrashReportsByFileCountWithoutTouchingAppOrMpvLogs() {
+        val dir = createTempDirectory("crash-reporter-file-cap-").toFile()
+        try {
+            val appLog = File(dir, "app-log-20270101-100000.txt").apply { writeText("app-log") }
+            val mpvLog = File(dir, "mpv-log-20270101-100000.txt").apply { writeText("mpv-log") }
+
+            var now = 1_760_000_010_000L
+            val reporter = FileCrashReporter(
+                logsDirectory = dir,
+                platformId = "desktop",
+                clock = { now },
+                maxRetentionFiles = 3,
+                maxRetentionBytes = 10L * 1024L * 1024L,
+            )
+
+            repeat(5) { index ->
+                now += 1_000L
+                reporter.record(IllegalStateException("crash-$index"))
+                // Ensure distinct mtimes even on coarse filesystems.
+                dir.listFiles()
+                    ?.filter { it.name.startsWith("crash-") }
+                    ?.maxByOrNull { it.name }
+                    ?.setLastModified(now)
+            }
+
+            val remainingCrashes = dir.listFiles()
+                ?.filter { it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            assertEquals(3, remainingCrashes.size, "Expected crash files capped at 3, got ${remainingCrashes.map { it.name }}")
+            val contents = remainingCrashes.map { it.readText(Charsets.UTF_8) }
+            assertFalse(contents.any { "crash-0" in it }, "Oldest crash-0 should be pruned")
+            assertFalse(contents.any { "crash-1" in it }, "Second oldest crash-1 should be pruned")
+            assertTrue(contents.any { "crash-2" in it })
+            assertTrue(contents.any { "crash-3" in it })
+            assertTrue(contents.any { "crash-4" in it })
+            assertTrue(appLog.isFile, "app-log-*.txt must remain untouched")
+            assertTrue(mpvLog.isFile, "mpv-log-*.txt must remain untouched")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recordPrunesOldestCrashReportsByTotalByteCapWhileKeepingNewestReport() {
+        val dir = createTempDirectory("crash-reporter-byte-cap-").toFile()
+        try {
+            val appLog = File(dir, "app-log-20270101-100000.txt").apply { writeText("app-log-data") }
+            val mpvLog = File(dir, "mpv-log-20270101-100000.txt").apply { writeText("mpv-log-data") }
+
+            var now = 1_760_000_020_000L
+            // Measure size of a single report first so we can set a tight 2-file byte budget.
+            val probeReporter = FileCrashReporter(
+                logsDirectory = dir,
+                platformId = "desktop",
+                clock = { now },
+                maxRetentionFiles = 10,
+                maxRetentionBytes = 10L * 1024L * 1024L,
+            )
+            probeReporter.record(IllegalStateException("crash-0"))
+            val firstFile = dir.listFiles()!!.single { it.name.startsWith("crash-") }
+            firstFile.setLastModified(now)
+            val singleReportBytes = firstFile.length()
+
+            val byteBudget = singleReportBytes * 2 + 16L
+            val cappedReporter = FileCrashReporter(
+                logsDirectory = dir,
+                platformId = "desktop",
+                clock = { now },
+                maxRetentionFiles = 10,
+                maxRetentionBytes = byteBudget,
+            )
+
+            for (index in 1..4) {
+                now += 1_000L
+                cappedReporter.record(IllegalStateException("crash-$index"))
+                dir.listFiles()
+                    ?.filter { it.name.startsWith("crash-") }
+                    ?.maxByOrNull { it.name }
+                    ?.setLastModified(now)
+            }
+
+            val remainingCrashes = dir.listFiles()
+                ?.filter { it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                .orEmpty()
+            val totalCrashBytes = remainingCrashes.sumOf { it.length() }
+            assertTrue(
+                totalCrashBytes <= byteBudget,
+                "Expected total crash bytes ($totalCrashBytes) <= budget ($byteBudget)",
+            )
+            assertTrue(remainingCrashes.any { "crash-4" in it.readText(Charsets.UTF_8) }, "Newest crash must be kept")
+            assertTrue(appLog.isFile, "app-log-*.txt must remain untouched")
+            assertTrue(mpvLog.isFile, "mpv-log-*.txt must remain untouched")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun stackTraceFormatterRedactsHomePathsAndAllAuthSchemesEvenWhenAlreadyRedactedIsTrue() {
         val cause = java.io.IOException(
             "Failed reading C:\\Users\\Alice\\cache and /home/bob/data with Basic basicSecret123 Digest digestSecret456",

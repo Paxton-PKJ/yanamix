@@ -1,6 +1,7 @@
 package me.paxton.yanamix
 
 import android.app.Application
+import java.io.File
 import me.paxton.yanamix.appshell.createYanamixApplication
 import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.data.dataRealServerModule
@@ -8,6 +9,7 @@ import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.FileCrashReporter
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.PlatformLogResources
 import me.paxton.yanamix.platform.api.logging.installUncaughtExceptionHandler
@@ -23,6 +25,14 @@ class YanamixApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val earlyCrashReporter = FileCrashReporter(
+            logsDirectory = File(filesDir, "logs"),
+            platformId = "android-tv",
+        )
+        val uncaughtHandlerHandle = installUncaughtExceptionHandler(
+            crashReporter = earlyCrashReporter,
+            platformId = "android-tv",
+        )
         container = createYanamixApplication(
             platformModule = androidPlatformModule(this, isTv = true),
             dataModule = dataRealServerModule,
@@ -42,10 +52,7 @@ class YanamixApplication : Application() {
             ),
             uiFormFactor = UiFormFactor.Tv,
         )
-        installUncaughtExceptionHandler(
-            crashReporter = container.koin.get<CrashReporter>(),
-            platformId = "android-tv",
-            platformLogResources = container.koin.getOrNull<PlatformLogResources>(),
-        )
+        uncaughtHandlerHandle.bindCrashReporter(container.koin.get<CrashReporter>())
+        uncaughtHandlerHandle.bindPlatformLogResources(container.koin.getOrNull<PlatformLogResources>())
     }
 }
