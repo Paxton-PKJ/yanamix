@@ -1,9 +1,16 @@
 package me.paxton.yanamix.feature.favorites
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -27,6 +34,9 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import org.junit.Rule
 import org.junit.Test
@@ -51,28 +61,40 @@ class AggregateFavoritesPartitionHeaderDesktopTest {
         )
         var retriedServer: ServerProfile? = null
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                AggregateFavoritesScreen(
-                    state = AggregateFavoritesUiState(
-                        selectedTab = FavoritesTab.Movies,
-                        tabStates = mapOf(
-                            FavoritesTab.Movies to AggregateFavoritesTabState.Content(
-                                partitions = partitions,
-                                singleServerFallback = false,
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AggregateFavoritesScreen(
+                            state = AggregateFavoritesUiState(
+                                selectedTab = FavoritesTab.Movies,
+                                tabStates = mapOf(
+                                    FavoritesTab.Movies to AggregateFavoritesTabState.Content(
+                                        partitions = partitions,
+                                        singleServerFallback = false,
+                                    ),
+                                ),
                             ),
-                        ),
-                    ),
-                    onTabSelected = {},
-                    onRetry = {},
-                    onPartitionRetry = { retriedServer = it },
-                    onRefresh = {},
-                    onMediaClick = {},
-                    onPersonClick = {},
-                    onEpisodeClick = { _, _ -> },
-                )
+                            onTabSelected = {},
+                            onRetry = {},
+                            onPartitionRetry = { retriedServer = it },
+                            onRefresh = {},
+                            onMediaClick = {},
+                            onPersonClick = {},
+                            onEpisodeClick = { _, _ -> },
+                        )
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
         assertPartitionLayout(
             loadingServer = loadingServer,
@@ -90,6 +112,7 @@ class AggregateFavoritesPartitionHeaderDesktopTest {
     ) {
         val retryLabel = localized("重试", "Retry")
         val errorLabel = localized("此服务器加载失败：网络或服务端异常", "Failed to load this server: Network or server error")
+        val snackbarErrorText = "${degradedServer.name}: $errorLabel"
 
         composeRule.onNodeWithText(degradedServer.name).performScrollTo()
         composeRule.waitForIdle()
@@ -98,12 +121,14 @@ class AggregateFavoritesPartitionHeaderDesktopTest {
         retryNodes[0].assertIsNotEnabled()
         retryNodes[1].assertIsEnabled()
         retryNodes[2].assertIsEnabled()
-        composeRule.onAllNodesWithText(retryLabel).assertCountEquals(0)
+        // Only the bottom AppSnackbar action button carries visible retry text; partition headers use icon buttons.
+        composeRule.onAllNodesWithText(retryLabel).assertCountEquals(1)
         val loadingButtonBounds = retryNodes[0].getUnclippedBoundsInRoot()
         val degradedRetryBounds = retryNodes[1].getUnclippedBoundsInRoot()
         val successRetryBounds = retryNodes[2].getUnclippedBoundsInRoot()
         val degradedServerBounds = composeRule.onNodeWithText(degradedServer.name).getUnclippedBoundsInRoot()
-        val errorBounds = composeRule.onNodeWithText(errorLabel).getUnclippedBoundsInRoot()
+        val errorNode = composeRule.onNodeWithText(snackbarErrorText).assertIsDisplayed()
+        val errorBounds = errorNode.getUnclippedBoundsInRoot()
         assertTrue(degradedRetryBounds.right <= degradedServerBounds.left, "retry must lead server name: retry=$degradedRetryBounds server=$degradedServerBounds")
         val degradedGap = degradedServerBounds.left - degradedRetryBounds.right
         assertTrue(

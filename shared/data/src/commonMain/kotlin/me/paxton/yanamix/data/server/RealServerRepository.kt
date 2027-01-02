@@ -46,6 +46,10 @@ import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -61,6 +65,7 @@ class RealServerRepository(
     private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
     private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
+    private val logger: AppLogger? = null,
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
     constructor(
@@ -83,6 +88,7 @@ class RealServerRepository(
         authSessionLifecycle = AuthSessionLifecycle(),
         onSessionUpdated = onSessionUpdated,
         onSessionIdentityChanged = {},
+        logger = null,
     )
 
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
@@ -142,18 +148,29 @@ class RealServerRepository(
     ): DomainResult<Unit> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
             val records = readRecords()
-            if (records.none { it.id == serverId.value }) {
-                return@withLock DomainResult.Failure(
+            val record = records.firstOrNull { it.id == serverId.value }
+                ?: return@withLock DomainResult.Failure(
                     DomainError.NotFound("Server not found: ${serverId.value}"),
                 )
-            }
             val previous = readSidebarPinnedIds(records)
             val updated = if (pinned) {
                 if (serverId.value in previous) previous else previous + serverId.value
             } else {
                 previous.filterNot { it == serverId.value }
             }
-            if (updated != previous) writeSidebarPinnedIds(updated)
+            if (updated != previous) {
+                writeSidebarPinnedIds(updated)
+                logServerEvent(
+                    operation = "server_pinned_updated",
+                    message = "Server sidebar pin updated: pinned=$pinned",
+                    serverId = serverId,
+                    serverUrl = record.baseUrl,
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to "pinned_to_sidebar",
+                        LogContext.EXTRA_SETTING_VALUE to pinned.toString(),
+                    ),
+                )
+            }
             DomainResult.Success(Unit)
         }
     }
@@ -169,18 +186,29 @@ class RealServerRepository(
                 )
             }
             writeSidebarPinnedIds(orderedIds)
+            if (orderedIds != previous) {
+                logServerEvent(
+                    operation = "sidebar_servers_reordered",
+                    message = "Sidebar servers reordered: count=${orderedIds.size}",
+                    extras = mapOf("count" to orderedIds.size.toString()),
+                )
+            }
             DomainResult.Success(Unit)
         }
     }
 
     override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
-            val exists = readRecords().any { it.id == serverId.value }
-            if (!exists) {
-                return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
-            }
+            val record = readRecords().find { it.id == serverId.value }
+                ?: return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
             // 激活只更新当前服务器；钉选成员与手动顺序保持不变。
             settingsStore.writeString(lastActiveServerKey, serverId.value)
+            logServerEvent(
+                operation = "server_activated",
+                message = "Active server switched",
+                serverId = serverId,
+                serverUrl = record.baseUrl,
+            )
             DomainResult.Success(Unit)
         }
     }
@@ -317,6 +345,7 @@ class RealServerRepository(
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
                 val serverName = requestedName ?: serverInfo?.serverName ?: fallbackName
                 var serverId = requestServerId
+                var wasNewServer = false
                 val persisted = sidebarStorageMutex.withLock {
                     val existingRecords = readRecords()
                     serverId = resolveServerId(existingRecords, normalizedUrl)
@@ -324,6 +353,7 @@ class RealServerRepository(
                     val pinnedIds = readSidebarPinnedIds(existingRecords)
                     // previousRecord 必是同一地址的那台：resolveServerId 不会把别的地址的 ID 交给本次登录。
                     val previousRecord = existingRecords.find { it.id == serverId.value }
+                    wasNewServer = previousRecord == null
                     val pendingCleanups = readPendingDeletedServerCleanupTokens()
                     val pendingCleanupToken = pendingCleanups[serverId.value]
                     if (previousRecord == null && pendingCleanupToken != null) {
@@ -393,6 +423,12 @@ class RealServerRepository(
                         onSessionIdentityChanged(serverId)
                         onSessionUpdated(serverId)
                     }
+                    logServerEvent(
+                        operation = if (wasNewServer) "server_added" else "server_login",
+                        message = if (wasNewServer) "Server added and logged in" else "Server logged in",
+                        serverId = serverId,
+                        serverUrl = normalizedUrl,
+                    )
                 } else {
                     currentCoroutineContext().ensureActive()
                 }
@@ -511,6 +547,12 @@ class RealServerRepository(
                 onSessionCleared(serverId)
                 onSessionIdentityChanged(serverId)
             }
+            logServerEvent(
+                operation = "server_logout",
+                message = "Server logged out",
+                serverId = serverId,
+                serverUrl = record.baseUrl,
+            )
         } else {
             currentCoroutineContext().ensureActive()
         }
@@ -523,6 +565,7 @@ class RealServerRepository(
         invalidateInFlightCache(serverId)
         var remoteLogoutSession: DatasourceAuthSession? = null
         var deletedLocalServer = false
+        var deletedServerUrl: String? = null
         val localResult = sidebarStorageMutex.withLock {
             val initialRecords = readRecords()
             val initialPendingCleanups = readPendingDeletedServerCleanupTokens()
@@ -550,6 +593,7 @@ class RealServerRepository(
             // 迁移读取可能刚清理旧统计字段；重新读取，避免后续删除用旧快照把字段写回。
             val records = readRecords()
             val record = records.first { it.id == serverId.value }
+            deletedServerUrl = record.baseUrl
             val previousActiveServer = settingsStore.readString(lastActiveServerKey)
             // active key 缺失的旧安装以服务器列表首项作为兼容当前值；删除判断必须使用同一解析语义，
             // 否则删除首项后 activeServer() 会错误地自动落到下一台服务器。
@@ -689,6 +733,12 @@ class RealServerRepository(
         }
         if (deletedLocalServer) {
             runNonCancellableLocalTransaction { onSessionIdentityChanged(serverId) }
+            logServerEvent(
+                operation = "server_deleted",
+                message = "Server deleted",
+                serverId = serverId,
+                serverUrl = deletedServerUrl,
+            )
         } else {
             currentCoroutineContext().ensureActive()
         }
@@ -712,6 +762,13 @@ class RealServerRepository(
             }
             val recordsById = records.associateBy { it.id }
             writeRecords(orderedIds.map { id -> recordsById.getValue(id) })
+            if (orderedIds != existingIds) {
+                logServerEvent(
+                    operation = "servers_reordered",
+                    message = "Servers reordered: count=${orderedIds.size}",
+                    extras = mapOf("count" to orderedIds.size.toString()),
+                )
+            }
             DomainResult.Success(Unit)
         }
     }
@@ -725,6 +782,16 @@ class RealServerRepository(
                 writeRecords(records.map { item ->
                     if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
                 })
+                logServerEvent(
+                    operation = "server_icon_updated",
+                    message = "Server custom icon updated",
+                    serverId = serverId,
+                    serverUrl = record.baseUrl,
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to "custom_icon",
+                        LogContext.EXTRA_SETTING_VALUE to if (icon == null) "default" else "custom",
+                    ),
+                )
                 DomainResult.Success(Unit)
             }
         }
@@ -735,14 +802,23 @@ class RealServerRepository(
     ): DomainResult<Unit> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
             val records = readRecords()
-            if (records.none { it.id == serverId.value }) {
-                return@withLock DomainResult.Failure(
+            val record = records.find { it.id == serverId.value }
+                ?: return@withLock DomainResult.Failure(
                     DomainError.NotFound("Server not found: ${serverId.value}"),
                 )
-            }
-            writeRecords(records.map { record ->
-                if (record.id == serverId.value) record.copy(customTags = tags) else record
+            writeRecords(records.map { item ->
+                if (item.id == serverId.value) item.copy(customTags = tags) else item
             })
+            logServerEvent(
+                operation = "server_tags_updated",
+                message = "Server custom tags updated: count=${tags.size}",
+                serverId = serverId,
+                serverUrl = record.baseUrl,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "custom_tags",
+                    LogContext.EXTRA_SETTING_VALUE to "count=${tags.size}",
+                ),
+            )
             DomainResult.Success(Unit)
         }
     }
@@ -759,8 +835,65 @@ class RealServerRepository(
             writeRecords(records.map { item ->
                 if (item.id == record.id) item.copy(participatesInAggregation = participates) else item
             })
+            logServerEvent(
+                operation = "server_aggregation_updated",
+                message = "Server aggregation participation updated: participates=$participates",
+                serverId = serverId,
+                serverUrl = record.baseUrl,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "participates_in_aggregation",
+                    LogContext.EXTRA_SETTING_VALUE to participates.toString(),
+                ),
+            )
             DomainResult.Success(Unit)
         }
+    }
+
+    private fun logServerEvent(
+        operation: String,
+        message: String,
+        serverId: ServerId? = null,
+        serverUrl: String? = null,
+        extras: Map<String, String> = emptyMap(),
+    ) {
+        val sanitizedHost = serverUrl?.let { sanitizeServerHost(it) }?.takeIf { it.isNotEmpty() }
+        val safeServerId = serverId?.let { id ->
+            val hasSensitiveUrlParts = serverUrl != null &&
+                (serverUrl.contains('@') || serverUrl.contains('?') || serverUrl.contains('#'))
+            if (hasSensitiveUrlParts) {
+                sanitizedHost?.let { serverIdFromUrl(it).value } ?: "redacted"
+            } else {
+                id.value
+            }
+        }
+        val mergedExtras = buildMap {
+            safeServerId?.let { put(LogContext.EXTRA_SERVER_ID, it) }
+            sanitizedHost?.let { put(LogContext.EXTRA_SERVER_HOST, it) }
+            putAll(extras)
+        }
+        logger?.log(
+            level = LogLevel.Info,
+            tag = "RealServerRepository",
+            message = message,
+            context = LogContext(
+                domain = LogDomain.Server,
+                operation = operation,
+                extras = mergedExtras,
+            ),
+        )
+    }
+
+    private fun sanitizeServerHost(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        val schemeSep = trimmed.indexOf("://")
+        val scheme = if (schemeSep > 0) trimmed.substring(0, schemeSep).lowercase() else null
+        val afterScheme = if (schemeSep >= 0) trimmed.substring(schemeSep + 3) else trimmed
+        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+            .let { if (it < 0) afterScheme.length else it }
+        val authority = afterScheme.substring(0, authorityEnd)
+        val hostPort = authority.substringAfterLast('@')
+        return if (scheme != null && hostPort.isNotEmpty()) "$scheme://$hostPort" else hostPort
     }
 
     /**
@@ -1285,6 +1418,7 @@ private fun ServerRecordDto.toProfile(pinnedToSidebar: Boolean = false): ServerP
     customIcon = customIcon?.toDomain(),
     customTags = customTags,
     loggedIn = session != null,
+    loggedInUserId = session?.userId?.let(::UserId),
     pinnedToSidebar = pinnedToSidebar,
     participatesInAggregation = participatesInAggregation,
 )

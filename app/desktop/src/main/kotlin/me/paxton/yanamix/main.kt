@@ -226,6 +226,15 @@ private fun launchDesktopApp(
     )
     mpvLogStore.configureSnapshotDirectory(logsDirectory)
     container.koin.getOrNull<AppLogger>()?.let(desktopLogger::bind)
+    desktopLogger.log(
+        level = LogLevel.Info,
+        tag = "DesktopMain",
+        message = "Desktop application started (version=$yanamixAppVersion)",
+        context = LogContext(
+            operation = "app_startup",
+            extras = mapOf("platform" to "desktop", "version" to yanamixAppVersion),
+        ),
+    )
     DesktopWindowGeometryStore.bindLogger(desktopLogger)
     crashReporterRef.set(container.koin.getOrNull<CrashReporter>())
     val uncaughtHandlerHandle = installUncaughtExceptionHandler(
@@ -452,6 +461,15 @@ private fun launchDesktopApp(
         uncaughtHandlerHandle.restore()
         crashReporterRef.set(null)
         processScope.cancel()
+        desktopLogger.log(
+            level = LogLevel.Info,
+            tag = "DesktopMain",
+            message = "Desktop application shutting down",
+            context = LogContext(
+                operation = "app_shutdown",
+                extras = mapOf("platform" to "desktop"),
+            ),
+        )
         try {
             container.close()
         } catch (closeFailure: Throwable) {

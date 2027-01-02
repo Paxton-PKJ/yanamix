@@ -127,45 +127,6 @@ LEFT JOIN PendingOperation AS progress_op
 LEFT JOIN PendingOperation AS latest_op
     ON latest_op.id = pending.latest_id;
 
-selectPendingByMediaIds:
-WITH scoped_pending AS (
-    SELECT
-        p.server_id,
-        p.user_id,
-        p.entity_id AS media_id,
-        MAX(CASE WHEN p.op_kind = 'SetFavorite' THEN p.id END) AS favorite_id,
-        MAX(CASE WHEN p.op_kind = 'SetWatched' THEN p.id END) AS watched_id,
-        MAX(CASE WHEN p.op_kind IN ('SetProgress', 'ReportStop') THEN p.id END) AS progress_id,
-        MAX(p.id) AS latest_id
-    FROM PendingOperation AS p
-    WHERE p.server_id = :server_id
-      AND p.user_id = :user_id
-      AND p.entity_id IN :media_id
-      AND p.op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
-      AND p.state IN ('Pending', 'InFlight')
-    GROUP BY p.server_id, p.user_id, p.entity_id
-)
-SELECT
-    pending.server_id,
-    pending.user_id,
-    pending.media_id,
-    watched_op.payload AS watched_payload,
-    favorite_op.payload AS favorite_payload,
-    latest_op.created_at_epoch_ms AS cached_at_epoch_ms,
-    pending.watched_id,
-    pending.progress_id,
-    progress_op.op_kind AS progress_kind,
-    progress_op.payload AS progress_payload
-FROM scoped_pending AS pending
-LEFT JOIN PendingOperation AS favorite_op
-    ON favorite_op.id = pending.favorite_id
-LEFT JOIN PendingOperation AS watched_op
-    ON watched_op.id = pending.watched_id
-LEFT JOIN PendingOperation AS progress_op
-    ON progress_op.id = pending.progress_id
-LEFT JOIN PendingOperation AS latest_op
-    ON latest_op.id = pending.latest_id;
-
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaUserState (
     server_id, user_id, media_id,

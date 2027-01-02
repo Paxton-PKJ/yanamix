@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -188,6 +189,18 @@ fun MediaItemFilterSheet(
             )
         }
         extraControls?.invoke()
+        val snackbarManager = LocalAppSnackbarManager.current
+        LaunchedEffect(snackbarManager, optionsErrorMessage) {
+            if (optionsErrorMessage != null && snackbarManager != null) {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = optionsErrorMessage,
+                        severity = AppSnackbarSeverity.Error,
+                        dedupeKey = "media-browse-filter-options-error",
+                    ),
+                )
+            }
+        }
         when {
             optionsLoadingMessage != null -> Text(
                 text = optionsLoadingMessage,
@@ -197,14 +210,7 @@ fun MediaItemFilterSheet(
                     .padding(horizontal = spacingL, vertical = spacingM)
                     .statusLiveRegion(StatusLiveRegionRole.Progress),
             )
-            optionsErrorMessage != null -> AppBanner(
-                message = optionsErrorMessage,
-                severity = AppBannerSeverity.Error,
-                liveRegionRole = StatusLiveRegionRole.Status,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacingL, vertical = spacingM),
-            )
+            optionsErrorMessage != null -> Unit
             else -> {
                 MediaFilterPickerRow(
                     title = strings.genres,

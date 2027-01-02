@@ -71,19 +71,19 @@ class FakeSettingsRepository(
     private val _frostedPageBackgroundEnabled = MutableStateFlow(initialFrostedPageBackgroundEnabled)
     override val frostedPageBackgroundEnabled: StateFlow<Boolean> = _frostedPageBackgroundEnabled.asStateFlow()
 
-    private val _frostedContentScrimAlpha = MutableStateFlow(
-        initialFrostedContentScrimAlpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax),
-    )
+    private var persistedFrostedContentScrimAlpha: Float =
+        initialFrostedContentScrimAlpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+    private val _frostedContentScrimAlpha = MutableStateFlow(persistedFrostedContentScrimAlpha)
     override val frostedContentScrimAlpha: StateFlow<Float> = _frostedContentScrimAlpha.asStateFlow()
 
-    private val _frostedSidebarScrimAlpha = MutableStateFlow(
-        initialFrostedSidebarScrimAlpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax),
-    )
+    private var persistedFrostedSidebarScrimAlpha: Float =
+        initialFrostedSidebarScrimAlpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+    private val _frostedSidebarScrimAlpha = MutableStateFlow(persistedFrostedSidebarScrimAlpha)
     override val frostedSidebarScrimAlpha: StateFlow<Float> = _frostedSidebarScrimAlpha.asStateFlow()
 
-    private val _frostedBackdropBlurDp = MutableStateFlow(
-        initialFrostedBackdropBlurDp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax),
-    )
+    private var persistedFrostedBackdropBlurDp: Float =
+        initialFrostedBackdropBlurDp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
+    private val _frostedBackdropBlurDp = MutableStateFlow(persistedFrostedBackdropBlurDp)
     override val frostedBackdropBlurDp: StateFlow<Float> = _frostedBackdropBlurDp.asStateFlow()
 
     private val _aggregationEnabled = MutableStateFlow(initialAggregationEnabled)
@@ -157,18 +157,21 @@ class FakeSettingsRepository(
     override suspend fun setFrostedContentScrimAlpha(alpha: Float) {
         val clamped = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
         recordWrite(KeyFrostedContentScrimAlpha, clamped)
+        persistedFrostedContentScrimAlpha = clamped
         _frostedContentScrimAlpha.value = clamped
     }
 
     override suspend fun setFrostedSidebarScrimAlpha(alpha: Float) {
         val clamped = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
         recordWrite(KeyFrostedSidebarScrimAlpha, clamped)
+        persistedFrostedSidebarScrimAlpha = clamped
         _frostedSidebarScrimAlpha.value = clamped
     }
 
     override suspend fun setFrostedBackdropBlurDp(dp: Float) {
         val clamped = dp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
         recordWrite(KeyFrostedBackdropBlurDp, clamped)
+        persistedFrostedBackdropBlurDp = clamped
         _frostedBackdropBlurDp.value = clamped
     }
 
@@ -182,6 +185,18 @@ class FakeSettingsRepository(
 
     override fun previewFrostedBackdropBlurDp(dp: Float) {
         _frostedBackdropBlurDp.value = dp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
+    }
+
+    override fun revertFrostedContentScrimAlphaPreview() {
+        _frostedContentScrimAlpha.value = persistedFrostedContentScrimAlpha
+    }
+
+    override fun revertFrostedSidebarScrimAlphaPreview() {
+        _frostedSidebarScrimAlpha.value = persistedFrostedSidebarScrimAlpha
+    }
+
+    override fun revertFrostedBackdropBlurDpPreview() {
+        _frostedBackdropBlurDp.value = persistedFrostedBackdropBlurDp
     }
 
     override suspend fun setAggregationEnabled(enabled: Boolean) {

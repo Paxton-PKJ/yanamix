@@ -537,12 +537,11 @@ class RealPlaybackUseCase(
     // re-keys (player init, episode switch); swallowing it surfaced a false "Playback storage failure.".
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
         mapStorageErrors({ error ->
-            // Surface the real cause in the message: the UI only shows DomainError.message, so an opaque
-            // "Playback storage failure." with the cause hidden in a dropped field gives the user (and us)
-            // nothing to act on. Keep the typed StorageFailure for callers that branch on it.
+            // Keep diagnostic exception details in cause and logs rather than message;
+            // UI layers format typed PlaybackError via presentDomainError.
             DomainResult.Failure(
                 PlaybackError.StorageFailure(
-                    message = "Playback storage failure." + (error.message?.let { ": $it" } ?: ""),
+                    message = "Playback storage failure.",
                     cause = error.message,
                 ),
             )

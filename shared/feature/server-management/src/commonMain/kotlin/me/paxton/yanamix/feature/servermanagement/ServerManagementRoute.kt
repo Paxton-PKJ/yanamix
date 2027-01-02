@@ -28,6 +28,8 @@ fun ServerManagementRoute(
         requestedEditServerId = requestedEditServerId,
         onRequestedEditServerHandled = onRequestedEditServerHandled,
         onRetry = { holder.retry() },
+        onMessageCleared = { holder.clearMessage() },
+        onTagEditorMessageCleared = { holder.clearTagEditorMessage() },
         onDialogMessageCleared = { holder.clearDialogMessage() },
         onTestConnection = { serverUrl -> holder.testConnection(serverUrl) },
         onLogin = { serverName, url, alternateLines, username, password ->

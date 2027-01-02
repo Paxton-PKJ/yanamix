@@ -114,13 +114,12 @@ Playing才投影暂停动作，菜单/倍速轮盘/过渡暂停自动隐藏；3s
 
 ## Inline & Transient Feedback Component Selection Matrix
 
-All user-facing error, warning, info, and success feedback in production UI modules must use shared `:shared:ui:foundation` feedback primitives (enforced by `python tools/ci/check_feedback_ui.py`). Bare inline `Text(..., color = MaterialTheme.colorScheme.error)` or `Text(..., color = MaterialTheme.colorScheme.semanticColors.warning)` calls are disallowed outside approved foundation primitives and domain log throwable stacktrace rows.
+All user-facing error, warning, info, and success feedback in production UI modules must use shared `:shared:ui:foundation` feedback primitives (enforced by `python tools/ci/check_feedback_ui.py`). Bare inline `Text(..., color = MaterialTheme.colorScheme.error)`, bare warning `Text(...)`, and inline `AppBanner(...)` / `InlineErrorBanner(...)` calls are disallowed outside approved foundation primitives and domain log throwable stacktrace rows.
 
 | Scenario | Component | Severity / Accessibility | Notes |
 | --- | --- | --- | --- |
-| Full-screen load failure (no usable content) | `ErrorState` | Error icon + message + Retry button | Do not hand-roll centered error `Box`/`Column` containers (e.g. log viewers). |
-| Persistent inline / section / sheet / dialog feedback | `AppBanner` (`Default` or `Compact` density) | `Info`, `Success`, `Warning`, `Error` via `ColorScheme.semanticColors`; `Modifier.statusLiveRegion` (`Alert` for Error, `Status` otherwise) | Supports optional primary/secondary action and dismiss controls; pass `announceLiveRegion = false` only when an outer wrapper already owns `statusLiveRegion`. |
-| Transient action failure or non-blocking notification | `LocalAppSnackbarManager` (`AppSnackbarMessage` via `AppSnackbarHost`) | `Info`, `Success`, `Warning`, `Error` with `dedupeKey` | Provided at `App.kt` root while preserving `shellChrome.snackbar` gating; use for zero-layout-shift transient alerts (e.g. `LibraryScreen` partial refresh, cache clear failure). |
-| Form field validation error | `YanamixTextField(isError = true, supportingText = ...)` | Error border + supporting text | Keep field-specific validation attached to the input field instead of detached bare `Text`. |
+| Full-screen load failure (no usable content) | `ErrorState` | Error icon + message + Retry button | Do not hand-roll centered error `Box`/`Column` containers (e.g. log viewers) or inline banners. |
+| Transient action failure, status notice, or section/sheet/dialog error | `LocalAppSnackbarManager` (`AppSnackbarMessage` via `AppSnackbarHost`) | `Info`, `Success`, `Warning`, `Error` with `dedupeKey` | Provided at `App.kt` root while preserving `shellChrome.snackbar` gating; emit via `LaunchedEffect` and consume one-shot messages so recomposition/rotation does not re-fire duplicate snackbars. |
+| Form field validation error | `YanamixTextField(isError = true, supportingText = ...)` | Error border + supporting text | Keep field-specific validation attached to the input field instead of detached bare `Text` or inline banners. |
 | Compact capsule status indicator (zero layout shift) | Structured `Surface` pill with severity `Icon` + `Text` + `statusLiveRegion` | `resolveAppBannerColors(AppBannerSeverity.Warning, ...)` + `Icons.Filled.Warning` | Used in `LibraryScreen` `ServerBadge` paired with deduplicated `AppSnackbarMessage` (see ADR `7c8e4b1a-5d2f-4e90-a631-9f4c2b8d10e5`). |
 

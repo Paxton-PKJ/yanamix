@@ -35,6 +35,8 @@ internal class SerializedSettingsStateHolder<T>(
     private val operations = Mutex()
     private var initialized = false
     private var loadFailed = false
+    private var confirmedState: T = initialValue
+    private var pendingEdits = 0
     private val initialEdits = mutableListOf<(T) -> T>()
 
     init {
@@ -43,11 +45,13 @@ internal class SerializedSettingsStateHolder<T>(
             operations.withLock {
                 try {
                     val loaded = load()
+                    confirmedState = loaded
                     _state.value = initialEdits.fold(loaded) { current, transform -> transform(current) }
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Throwable) {
                     loadFailed = true
+                    _state.value = confirmedState
                     writeErrors.reportRead(tag, readOperation, error)
                 } finally {
                     initialized = true
@@ -57,20 +61,74 @@ internal class SerializedSettingsStateHolder<T>(
         }
     }
 
-    fun update(operation: String, transform: (T) -> T) {
+    fun update(
+        operation: String,
+        transform: (T) -> T,
+        onPersisted: ((T) -> Unit)? = null,
+    ) {
+        if (loadFailed) {
+            writeErrors.reportLoadFailedEdit(tag, operation)
+            return
+        }
         if (!initialized) initialEdits += transform
         _state.value = transform(_state.value)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            currentCoroutineContext().ensureActive()
-            operations.withLock {
-                if (loadFailed) return@withLock
-                try {
-                    persist(transform)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (error: Throwable) {
-                    writeErrors.report(tag, operation, error)
+        pendingEdits++
+        var decremented = false
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                currentCoroutineContext().ensureActive()
+                operations.withLock {
+                    if (loadFailed) {
+                        if (!decremented) {
+                            decremented = true
+                            pendingEdits--
+                        }
+                        if (pendingEdits == 0) {
+                            _state.value = confirmedState
+                        }
+                        writeErrors.reportLoadFailedEdit(tag, operation)
+                        return@withLock
+                    }
+                    val persisted = try {
+                        persist(transform)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        if (!decremented) {
+                            decremented = true
+                            pendingEdits--
+                        }
+                        if (pendingEdits == 0) {
+                            _state.value = confirmedState
+                        }
+                        writeErrors.report(tag, operation, error)
+                        return@withLock
+                    }
+                    confirmedState = persisted
+                    if (!decremented) {
+                        decremented = true
+                        pendingEdits--
+                    }
+                    if (pendingEdits == 0) {
+                        _state.value = confirmedState
+                    }
+                    onPersisted?.invoke(persisted)
                 }
+            } finally {
+                if (!decremented) {
+                    decremented = true
+                    pendingEdits--
+                    if (pendingEdits == 0) {
+                        _state.value = confirmedState
+                    }
+                }
+            }
+        }
+        if (job.isCancelled && !decremented) {
+            decremented = true
+            pendingEdits--
+            if (pendingEdits == 0) {
+                _state.value = confirmedState
             }
         }
     }

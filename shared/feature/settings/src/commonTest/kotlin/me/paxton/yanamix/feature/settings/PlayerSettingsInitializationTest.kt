@@ -247,12 +247,59 @@ class PlayerSettingsInitializationTest {
             assertTrue(holderScope.coroutineContext[Job]!!.isActive, "读取失败不应取消作用域")
             assertEquals(0, repository.writeCount, "读取失败后任何编辑都不得覆盖持久化原件")
             assertEquals(stored, repository.snapshot())
-            assertTrue(writeFailures.isEmpty(), "读取失败不应误报为写入失败")
+            assertEquals(PlayerEngineSettings(), holder.settings.value, "读取失败后 UI 状态不得保留未持久化编辑")
+            assertEquals(2, writeFailures.size, "读取失败后的两次编辑均应上报脱敏拒绝错误")
+            writeFailures.forEach { error ->
+                assertFalse("/secret/path" in error.message.orEmpty())
+            }
+            val readLogs = logger.entries.filter { "设置读取失败:" in it.message }
+            assertEquals(1, readLogs.size)
+            val readLog = readLogs.single()
+            assertEquals(LogLevel.Error, readLog.level)
+            assertEquals("PlayerEngineSettingsStateHolder", readLog.tag)
+            assertFalse("/secret/path" in readLog.message)
+            assertEquals(null, readLog.cause)
+            logger.entries.forEach { entry ->
+                assertEquals(LogLevel.Error, entry.level)
+                assertEquals("PlayerEngineSettingsStateHolder", entry.tag)
+                assertFalse("/secret/path" in entry.message)
+                assertEquals(null, entry.cause)
+            }
+        } finally {
+            holderScope.cancel()
+        }
+    }
+
+    @Test
+    fun readFailureWithoutEditsOnlyReportsReadErrorAndNeverReportsWriteFailure() = runTest {
+        val stored = PlayerEngineSettings(
+            videoEnhancementMode = VideoEnhancementMode.Performance,
+            mpvOptionsText = "gpu-api=vulkan",
+        )
+        val repository = InMemoryEngineRepository(
+            initial = stored,
+            readFailure = IllegalStateException("corrupt storage /secret/path"),
+        )
+        val logger = RecordingLogger()
+        val writeFailures = mutableListOf<Throwable>()
+        val holderScope = CoroutineScope(coroutineContext + Job())
+        try {
+            val holder = PlayerEngineSettingsStateHolder(
+                repository = repository,
+                scope = holderScope,
+                writeErrors = SettingsWriteErrors(logger) { writeFailures += it },
+            )
+            advanceUntilIdle()
+
+            assertEquals(PlayerEngineSettings(), holder.settings.value)
+            assertEquals(0, repository.writeCount)
+            assertTrue(writeFailures.isEmpty(), "单纯读取失败不应误报为写入失败")
             val log = logger.entries.single()
             assertEquals(LogLevel.Error, log.level)
             assertEquals("PlayerEngineSettingsStateHolder", log.tag)
             assertTrue("设置读取失败" in log.message)
             assertFalse("/secret/path" in log.message)
+            assertEquals(null, log.cause)
         } finally {
             holderScope.cancel()
         }

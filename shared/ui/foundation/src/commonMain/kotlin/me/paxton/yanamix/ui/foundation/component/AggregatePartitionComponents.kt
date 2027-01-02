@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +57,24 @@ fun <T> ServerPartitionSection(
     modifier: Modifier = Modifier,
     content: @Composable (List<T>) -> Unit,
 ) {
+    val snackbarManager = LocalAppSnackbarManager.current
+    val serverLabel = partition.server.name.ifBlank { partition.server.baseUrl }
+    val degradedStatus = partition.status as? PartitionStatus.Degraded
+    val resolvedDegradedMessage = degradedStatus?.let { "$serverLabel: ${degradedMessage(it.error)}" }
+    LaunchedEffect(snackbarManager, partition.server.id, resolvedDegradedMessage) {
+        if (resolvedDegradedMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = resolvedDegradedMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    actionLabel = retryContentDescription,
+                    dedupeKey = "aggregate-partition-degraded:${partition.server.id.value}",
+                    onAction = onRetry,
+                ),
+            )
+        }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacingS),
@@ -73,27 +92,18 @@ fun <T> ServerPartitionSection(
                 contentDescription = retryContentDescription,
             )
             Text(
-                text = partition.server.name.ifBlank { partition.server.baseUrl },
+                text = serverLabel,
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }
-        when (val status = partition.status) {
+        when (partition.status) {
             is PartitionStatus.Degraded -> {
                 if (partition.items.isNotEmpty()) {
                     content(partition.items)
                 }
-                AppBanner(
-                    message = degradedMessage(status.error),
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    liveRegionRole = StatusLiveRegionRole.Status,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacingL),
-                )
             }
             PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
                 content(partition.items)

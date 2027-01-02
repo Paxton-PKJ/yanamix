@@ -1745,6 +1745,172 @@ class PlaybackSessionManagerTest {
         assertEquals(0, progressEnqueueCalls, "progressSink.enqueue must never be called after activeSession is cleared")
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun stalledReportStartedWithProgressEnqueuesStopAndIgnoresLateStartCompletion() = runTest {
+        val startEntered = CompletableDeferred<Unit>()
+        val startRelease = CompletableDeferred<Unit>()
+        val gatedReporter = object : DatasourcePlaybackReporter {
+            override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
+                startEntered.complete(Unit)
+                startRelease.await()
+                return DatasourceResult.Success(Unit)
+            }
+            override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        }
+        val stops = mutableListOf<PlaybackStopReport>()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            progressSink = PlaybackProgressSink { DomainResult.Success(Unit) },
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    stops += report
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(stops.size.toLong(), report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+            },
+        )
+
+        // Session A: reportStarted hangs, reportProgress runs and sets progressed=true, reportStopped enqueues stop.
+        val sessionA = assertSuccess(manager.prepare(request(ref = mediaRef("ep-a"), reporter = gatedReporter))).ref
+        val startAJob = async { manager.reportStarted(sessionA, 0.seconds) }
+        startEntered.await()
+
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(sessionA, 42.seconds, PlaybackProgressReportReason.Periodic))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(sessionA, 55.seconds))
+        assertEquals(listOf(MediaId("ep-a") to 55.seconds), stops.map { it.mediaId to it.position })
+
+        // Session B starts while A's reportStart finishes late -> late A start must be ignored safely.
+        val sessionB = assertSuccess(manager.prepare(request(ref = mediaRef("ep-b"), reporter = FakePlaybackReporter()))).ref
+        startRelease.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(startAJob.await())
+
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(sessionB, 15.seconds, PlaybackProgressReportReason.Checkpoint))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(sessionB, 20.seconds))
+        assertEquals(
+            listOf(MediaId("ep-a") to 55.seconds, MediaId("ep-b") to 20.seconds),
+            stops.map { it.mediaId to it.position },
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun stalledReportStartedWithoutProgressSkipsStopAndIgnoresLateStartCompletion() = runTest {
+        val startEntered = CompletableDeferred<Unit>()
+        val startRelease = CompletableDeferred<Unit>()
+        val gatedReporter = object : DatasourcePlaybackReporter {
+            override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
+                startEntered.complete(Unit)
+                startRelease.await()
+                return DatasourceResult.Success(Unit)
+            }
+            override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        }
+        val stops = mutableListOf<PlaybackStopReport>()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            progressSink = PlaybackProgressSink { DomainResult.Success(Unit) },
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    stops += report
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(stops.size.toLong(), report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+            },
+        )
+
+        val sessionA = assertSuccess(
+            manager.prepare(
+                request(
+                    ref = mediaRef("ep-no-progress"),
+                    reporter = gatedReporter,
+                    resumePosition = PlaybackPosition(120.seconds, 10.minutes),
+                ),
+            ),
+        ).ref
+        val startJob = async { manager.reportStarted(sessionA, 120.seconds) }
+        startEntered.await()
+
+        // No reportProgress occurred -> reportStopped must skip stopSink.enqueue().
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(sessionA, 120.seconds))
+        assertEquals(0, stops.size)
+
+        // Late reportStarted completion after session closed must not resurrect session or emit stop.
+        startRelease.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(startJob.await())
+        assertIs<DomainResult.Success<Unit>>(manager.close(sessionA))
+        assertEquals(0, stops.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun stalledReportStartedWithProgressAndConcurrentReportCompletedAwaitsServerConfirmation() = runTest {
+        val startEntered = CompletableDeferred<Unit>()
+        val startRelease = CompletableDeferred<Unit>()
+        val confirmEntered = CompletableDeferred<Unit>()
+        val confirmRelease = CompletableDeferred<DomainResult<Unit>>()
+        val gatedReporter = object : DatasourcePlaybackReporter {
+            override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
+                startEntered.complete(Unit)
+                startRelease.await()
+                return DatasourceResult.Success(Unit)
+            }
+            override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        }
+        val stops = mutableListOf<PlaybackStopReport>()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            progressSink = PlaybackProgressSink { DomainResult.Success(Unit) },
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    stops += report
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(stops.size.toLong(), report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+
+                override suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> {
+                    confirmEntered.complete(Unit)
+                    return confirmRelease.await()
+                }
+            },
+        )
+
+        val session = assertSuccess(manager.prepare(request(ref = mediaRef("ep-complete"), reporter = gatedReporter))).ref
+        val startJob = async { manager.reportStarted(session, 0.seconds) }
+        startEntered.await()
+
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 120.seconds, PlaybackProgressReportReason.Periodic))
+        val completedJob = async { manager.reportCompleted(session, 120.seconds) }
+        confirmEntered.await()
+        assertEquals(listOf(MediaId("ep-complete") to 120.seconds), stops.map { it.mediaId to it.position })
+        assertEquals(false, completedJob.isCompleted)
+
+        // Late reportStarted completes while reportCompleted awaits confirmation -> ignored safely.
+        startRelease.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(startJob.await())
+
+        confirmRelease.complete(DomainResult.Success(Unit))
+        assertIs<DomainResult.Success<Unit>>(completedJob.await())
+    }
+
     private fun manager(clock: FakePlaybackReportClock = FakePlaybackReportClock()): DefaultPlaybackSessionManager {
         val sessionIds = FakePlaybackSessionIdFactory()
         return DefaultPlaybackSessionManager(

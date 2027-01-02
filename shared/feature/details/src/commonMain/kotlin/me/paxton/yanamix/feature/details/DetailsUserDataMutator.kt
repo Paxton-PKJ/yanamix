@@ -155,7 +155,7 @@ internal class DetailsUserDataMutator(
                 }
                 is DomainResult.Failure -> {
                     val latest = state.value as? DetailsUiState.Content ?: return@launch
-                    state.value = latest.copy(favoriteError = result.error.message)
+                    state.value = latest.copy(favoriteError = result.error)
                 }
             }
         }
@@ -194,7 +194,7 @@ internal class DetailsUserDataMutator(
                 }
                 is DomainResult.Failure -> {
                     val latest = state.value as? DetailsUiState.Content ?: return@launch
-                    state.value = latest.copy(watchedError = result.error.message)
+                    state.value = latest.copy(watchedError = result.error)
                 }
             }
         }
@@ -223,7 +223,7 @@ internal class DetailsUserDataMutator(
                 }
                 is DomainResult.Failure -> {
                     val latest = state.value as? DetailsUiState.Content ?: return@launch
-                    state.value = latest.copy(favoriteError = result.error.message)
+                    state.value = latest.copy(favoriteError = result.error)
                 }
             }
         }
@@ -249,7 +249,7 @@ internal class DetailsUserDataMutator(
             if (writeResult is DomainResult.Failure) {
                 val latest = state.value as? DetailsUiState.Content ?: return@launch
                 state.value = latest.copy(
-                    watchedError = writeResult.error.message,
+                    watchedError = writeResult.error,
                     seasonWatchedInFlightId = null,
                 )
                 return@launch
@@ -284,7 +284,7 @@ internal class DetailsUserDataMutator(
                 }
                 is DomainResult.Failure -> {
                     val latest = state.value as? DetailsUiState.Content ?: return@launch
-                    state.value = latest.copy(favoriteError = result.error.message)
+                    state.value = latest.copy(favoriteError = result.error)
                 }
             }
         }
@@ -325,7 +325,7 @@ internal class DetailsUserDataMutator(
                     }
                 is DomainResult.Failure -> {
                     val latest = state.value as? DetailsUiState.Content ?: return@launch
-                    state.value = latest.copy(watchedError = result.error.message)
+                    state.value = latest.copy(watchedError = result.error)
                 }
             }
         }

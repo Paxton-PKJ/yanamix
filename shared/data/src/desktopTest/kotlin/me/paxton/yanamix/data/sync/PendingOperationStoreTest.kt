@@ -37,10 +37,15 @@ import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.CachedMediaUserState
+import me.paxton.yanamix.data.cache.RestoredWatchedState
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.resolveEffectiveWatchStatus
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import me.paxton.yanamix.data.cache.toDetailUserState
+import me.paxton.yanamix.data.cache.toRestoredWatchedState
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
@@ -284,6 +289,278 @@ class PendingOperationStoreTest {
         assertNull(inFlightEffective.watched_status)
         assertEquals(0L, inFlightEffective.playback_position_ms)
         assertNull(assertNotNull(inFlightEffective.toDetailUserState(scope)).watchedState)
+    }
+
+    @Test
+    fun resolveEffectiveWatchStatusMatchesServerPrecedence() {
+        assertEquals(WatchStatus.Watched, resolveEffectiveWatchStatus(WatchStatus.Watched, null))
+        assertEquals(WatchStatus.Watched, resolveEffectiveWatchStatus(WatchStatus.Watched, 0L))
+        assertEquals(WatchStatus.Watched, resolveEffectiveWatchStatus(WatchStatus.Watched, -1L))
+        assertEquals(WatchStatus.Watched, resolveEffectiveWatchStatus(WatchStatus.Watched, 25_000L))
+
+        assertEquals(WatchStatus.InProgress, resolveEffectiveWatchStatus(WatchStatus.Unwatched, 25_000L))
+        assertEquals(WatchStatus.Unwatched, resolveEffectiveWatchStatus(WatchStatus.Unwatched, null))
+        assertEquals(WatchStatus.Unwatched, resolveEffectiveWatchStatus(WatchStatus.Unwatched, 0L))
+        assertEquals(WatchStatus.Unwatched, resolveEffectiveWatchStatus(WatchStatus.Unwatched, -1L))
+
+        assertEquals(WatchStatus.InProgress, resolveEffectiveWatchStatus(WatchStatus.InProgress, null))
+        assertEquals(WatchStatus.InProgress, resolveEffectiveWatchStatus(WatchStatus.InProgress, 0L))
+        assertEquals(WatchStatus.InProgress, resolveEffectiveWatchStatus(WatchStatus.InProgress, 25_000L))
+
+        assertEquals(WatchStatus.InProgress, resolveEffectiveWatchStatus(null, 25_000L))
+        assertNull(resolveEffectiveWatchStatus(null, null))
+        assertNull(resolveEffectiveWatchStatus(null, 0L))
+        assertNull(resolveEffectiveWatchStatus(null, -1L))
+    }
+
+    @Test
+    fun cachedUnwatchedWithPositiveSetProgressAndReportStopDerivesInProgressWithoutFakingStatus() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = WatchStatus.Unwatched.name,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+
+        val progress = store.enqueue(
+            input(
+                payload = progressPayload(
+                    positionMs = 25_000L,
+                    durationMs = 90_000L,
+                    lastPlayedEpochMs = 1_700_000_000_000L,
+                ),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val pendingEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched.name, pendingEffective.watched_status)
+        assertEquals(WatchStatus.InProgress, assertNotNull(pendingEffective.toDetailUserState(scope)).watchedState?.status)
+
+        store.markInFlight(progress.id)
+        val inFlightEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched.name, inFlightEffective.watched_status)
+        assertEquals(WatchStatus.InProgress, assertNotNull(inFlightEffective.toDetailUserState(scope)).watchedState?.status)
+
+        assertTrue(
+            store.completeProgress(
+                id = progress.id,
+                positionMs = 25_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_700_000_000_000L,
+                responseReceivedAtEpochMs = 200L,
+            ),
+        )
+        val storedAfterProgress = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(
+            WatchStatus.Unwatched.name,
+            storedAfterProgress.watched_status,
+            "completeProgress must not write back a fabricated watched_status",
+        )
+        val confirmedProgressEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.InProgress, assertNotNull(confirmedProgressEffective.toDetailUserState(scope)).watchedState?.status)
+
+        val stop = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = ServerId("server-1"),
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-1"),
+                position = 40_000.milliseconds,
+                duration = 90_000.milliseconds,
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 1_700_000_010_000L,
+        )
+        val pendingStopEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched.name, pendingStopEffective.watched_status)
+        val pendingStopWatched = assertNotNull(assertNotNull(pendingStopEffective.toDetailUserState(scope)).watchedState)
+        assertEquals(WatchStatus.InProgress, pendingStopWatched.status)
+        assertEquals(PlaybackPosition(40_000.milliseconds, 90_000.milliseconds), pendingStopWatched.position)
+
+        store.markInFlight(stop.id)
+        assertTrue(
+            store.completeStop(
+                id = stop.id,
+                positionMs = 40_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_700_000_010_000L,
+                responseReceivedAtEpochMs = 300L,
+            ),
+        )
+        val storedAfterStop = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(
+            WatchStatus.Unwatched.name,
+            storedAfterStop.watched_status,
+            "completeStop must not write back a fabricated watched_status",
+        )
+        val confirmedStopEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.InProgress, assertNotNull(confirmedStopEffective.toDetailUserState(scope)).watchedState?.status)
+    }
+
+    @Test
+    fun cachedWatchedWithPositiveProgressStaysWatchedAndZeroPositionUnwatchedStaysUnwatched() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "watched-media",
+            watched_status = WatchStatus.Watched.name,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "unwatched-zero-media",
+            watched_status = WatchStatus.Unwatched.name,
+            playback_position_ms = 0L,
+            playback_duration_ms = 90_000L,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+
+        val progress = store.enqueue(
+            input(
+                entityId = "watched-media",
+                payload = progressPayload(positionMs = 30_000L, durationMs = 90_000L, lastPlayedEpochMs = 1_500L),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val pendingWatched = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("watched-media"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched, assertNotNull(pendingWatched.toDetailUserState(scope)).watchedState?.status)
+
+        store.markInFlight(progress.id)
+        assertTrue(
+            store.completeProgress(
+                id = progress.id,
+                positionMs = 30_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_500L,
+                responseReceivedAtEpochMs = 200L,
+            ),
+        )
+        val confirmedWatched = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("watched-media"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched, assertNotNull(confirmedWatched.toDetailUserState(scope)).watchedState?.status)
+
+        val unwatchedZero = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("unwatched-zero-media"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched, assertNotNull(unwatchedZero.toDetailUserState(scope)).watchedState?.status)
+
+        val corruptRow = CachedMediaUserState(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "corrupt-media",
+            watched_status = "NotAValidStatus",
+            playback_position_ms = 25_000L,
+            playback_duration_ms = 90_000L,
+            last_played_epoch_ms = 1_500L,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+        assertEquals(
+            RestoredWatchedState.Corrupt,
+            corruptRow.toRestoredWatchedState(ServerId("server-1"), UserId("user-1"), MediaId("corrupt-media")),
+        )
+        assertNull(corruptRow.toDetailUserState(scope))
+    }
+
+    @Test
+    fun setWatchedUnwatchedFollowedBySetProgressOrReportStopDerivesInProgress() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = WatchStatus.Watched.name,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+
+        store.enqueue(
+            input(
+                payload = WatchStatus.Unwatched.name,
+                kind = PendingOperationKind.SetWatched,
+            ),
+        )
+        val afterUnwatched = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched, assertNotNull(afterUnwatched.toDetailUserState(scope)).watchedState?.status)
+
+        store.enqueue(
+            input(
+                payload = progressPayload(positionMs = 15_000L, durationMs = 90_000L, lastPlayedEpochMs = 2_000L),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val afterProgress = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched.name, afterProgress.watched_status)
+        assertEquals(WatchStatus.InProgress, assertNotNull(afterProgress.toDetailUserState(scope)).watchedState?.status)
+
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = ServerId("server-1"),
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-1"),
+                position = 35_000.milliseconds,
+                duration = 90_000.milliseconds,
+                playSessionId = "ps-2",
+                mediaSourceId = "ms-2",
+            ),
+            lastPlayedEpochMs = 3_000L,
+        )
+        val afterStop = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched.name, afterStop.watched_status)
+        val watchedAfterStop = assertNotNull(assertNotNull(afterStop.toDetailUserState(scope)).watchedState)
+        assertEquals(WatchStatus.InProgress, watchedAfterStop.status)
+        assertEquals(PlaybackPosition(35_000.milliseconds, 90_000.milliseconds), watchedAfterStop.position)
     }
 
     @Test

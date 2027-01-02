@@ -2,6 +2,7 @@ package me.paxton.yanamix.data.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -12,6 +13,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
@@ -134,5 +136,68 @@ class PlayerEngineSettingsRepositoryTest {
 
         writer.join()
         assertEquals(updated, reader.await())
+    }
+
+    @Test
+    fun writeSettingsUsesAtomicBatchAndLeavesStorageUnchangedOnFailure() = runTest {
+        val backing = mutableMapOf<String, String>()
+        var batchCalls = 0
+        var singleWriteCalls = 0
+        var failBatch = false
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = backing[key]
+            override suspend fun writeString(key: String, value: String?) {
+                singleWriteCalls++
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) {
+                singleWriteCalls++
+            }
+            override suspend fun writeBatch(entries: List<SettingsStoreEntry>) {
+                batchCalls++
+                if (failBatch) throw IllegalStateException("disk full")
+                entries.forEach { entry ->
+                    if (entry is SettingsStoreEntry.StringEntry) {
+                        val value = entry.value
+                        if (value == null) backing.remove(entry.key) else backing[entry.key] = value
+                    }
+                }
+            }
+        }
+        val repo = RealPlayerEngineSettingsRepository(store)
+        val initial = PlayerEngineSettings(
+            videoEnhancementMode = VideoEnhancementMode.Performance,
+            mpvOptionsText = "gpu-api=vulkan",
+        )
+        repo.setSettings(initial)
+        assertEquals(1, batchCalls)
+        assertEquals(0, singleWriteCalls)
+
+        val snapshotBeforeFailure = backing.toMap()
+        val emissions = mutableListOf<PlayerEngineSettings>()
+        val collector = launch {
+            repo.observeSettings().collect { emissions += it }
+        }
+        advanceUntilIdle()
+        assertEquals(listOf(initial), emissions)
+
+        failBatch = true
+        assertFailsWith<IllegalStateException> {
+            repo.setSettings(
+                PlayerEngineSettings(
+                    videoEnhancementMode = VideoEnhancementMode.Quality,
+                    mpvOptionsText = "deband=yes",
+                ),
+            )
+        }
+        advanceUntilIdle()
+
+        assertEquals(2, batchCalls)
+        assertEquals(0, singleWriteCalls)
+        assertEquals(snapshotBeforeFailure, backing)
+        assertEquals(initial, repo.getSettings())
+        assertEquals(listOf(initial), emissions)
+        collector.cancel()
     }
 }

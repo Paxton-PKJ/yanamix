@@ -1,11 +1,15 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -14,10 +18,13 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -40,6 +47,9 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import org.junit.Rule
 import org.junit.Test
@@ -158,11 +168,13 @@ class ServerManagementDialogLayoutDesktopTest {
     }
 
     @Test
-    fun tagEditorDuplicateSubmissionShowsPoliteLiveRegionErrorAndClearsOnEditOrAdd() {
+    fun tagEditorDuplicateSubmissionShowsSnackbarErrorAndClearsOnEditOrAdd() {
         val server = testServers(1).single()
         var currentTags by mutableStateOf(listOf("4K"))
         var updatedTags: List<String>? = null
-        setContent {
+        val snackbarManager = AppSnackbarManager()
+        composeRule.mainClock.autoAdvance = false
+        setContentWithSnackbar(snackbarManager) {
             ServerTagEditorPanel(
                 editor = ServerTagEditorUiState(
                     serverId = server.id,
@@ -182,29 +194,29 @@ class ServerManagementDialogLayoutDesktopTest {
         val input = composeRule.onNode(hasSetTextAction())
         input.performTextInput("4K")
         input.performImeAction()
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
-        val duplicateErrorNode = composeRule.onNodeWithText("标签「4K」已存在")
+        val duplicateErrorNode = composeRule.onNode(
+            hasText("标签「4K」已存在") and hasAnyAncestor(isDialog()),
+        )
         duplicateErrorNode.assertIsDisplayed()
         assertEquals(
-            LiveRegionMode.Polite,
+            LiveRegionMode.Assertive,
             duplicateErrorNode.fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion),
         )
         maybeSaveEnvScreenshot("tag-editor-duplicate-error.png", dialogTitle = "编辑标签 · ${server.name}")
 
-        input.performTextInput(" ")
+        composeRule.onNode(hasContentDescription("关闭") and hasAnyAncestor(isDialog()))
+            .performClick()
+        composeRule.mainClock.advanceTimeBy(1_000)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("标签「4K」已存在").assertDoesNotExist()
 
         input.performTextClearance()
-        input.performTextInput("4K")
-        input.performImeAction()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("标签「4K」已存在").assertIsDisplayed()
-
-        input.performTextClearance()
         input.performTextInput("HDR")
         input.performImeAction()
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
         assertEquals(listOf("4K", "HDR"), updatedTags)
@@ -212,9 +224,11 @@ class ServerManagementDialogLayoutDesktopTest {
     }
 
     @Test
-    fun tagEditorMessageUsesPoliteLiveRegion() {
+    fun tagEditorMessageEmitsSnackbarWithAssertiveLiveRegion() {
         val server = testServers(1).single()
-        setContent {
+        val snackbarManager = AppSnackbarManager()
+        composeRule.mainClock.autoAdvance = false
+        setContentWithSnackbar(snackbarManager) {
             ServerTagEditorPanel(
                 editor = ServerTagEditorUiState(
                     serverId = server.id,
@@ -229,16 +243,18 @@ class ServerManagementDialogLayoutDesktopTest {
             )
         }
 
-        val messageNode = composeRule.onNodeWithText("标签保存失败")
+        val messageNode = composeRule.onNode(
+            hasText("标签保存失败") and hasAnyAncestor(isDialog()),
+        )
         messageNode.assertIsDisplayed()
         assertEquals(
-            LiveRegionMode.Polite,
+            LiveRegionMode.Assertive,
             messageNode.fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion),
         )
     }
 
     @Test
-    fun serverLoginDialogStatusMessageUsesPoliteLiveRegionAndLocalizesRequiredErrors() {
+    fun serverLoginDialogStatusMessageEmitsSnackbarAndLocalizesRequiredErrors() {
         var language by mutableStateOf(AppDisplayLanguage.SimplifiedChinese)
         var operation by mutableStateOf(ServerManagementOperation.Idle)
         var dialogMessage by mutableStateOf<ServerManagementDialogMessage?>(
@@ -247,8 +263,9 @@ class ServerManagementDialogLayoutDesktopTest {
                 type = ServerManagementDialogMessageType.Error,
             ),
         )
-
-        setContent {
+        val snackbarManager = AppSnackbarManager()
+        composeRule.mainClock.autoAdvance = false
+        setContentWithSnackbar(snackbarManager) {
             CompositionLocalProvider(LocalAppDisplayLanguage provides language) {
                 ServerLoginDialog(
                     title = "Add Server",
@@ -265,12 +282,19 @@ class ServerManagementDialogLayoutDesktopTest {
             }
         }
 
-        val initialErrorNode = composeRule.onNodeWithText("Connection timed out")
+        val initialErrorNode = composeRule.onNode(
+            hasText("Connection timed out") and hasAnyAncestor(isDialog()),
+        )
         initialErrorNode.assertIsDisplayed()
         assertEquals(
-            LiveRegionMode.Polite,
+            LiveRegionMode.Assertive,
             initialErrorNode.fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion),
         )
+        assertNull(dialogMessage)
+        composeRule.onNode(hasContentDescription("关闭") and hasAnyAncestor(isDialog()))
+            .performClick()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.waitForIdle()
 
         val addressBeforeSubmit = composeRule.onNode(hasSetTextAction() and hasText("服务器地址"))
             .fetchSemanticsNode()
@@ -279,8 +303,11 @@ class ServerManagementDialogLayoutDesktopTest {
         assertNull(addressBeforeSubmit, "Reserved blank supporting text must not expose error semantics before validation")
 
         operation = ServerManagementOperation.TestingConnection
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        val testingNode = composeRule.onNodeWithText("正在测试连接…")
+        val testingNode = composeRule.onNode(
+            hasText("正在测试连接…") and hasAnyAncestor(isDialog()),
+        )
         testingNode.assertIsDisplayed()
         assertEquals(
             LiveRegionMode.Polite,
@@ -288,8 +315,10 @@ class ServerManagementDialogLayoutDesktopTest {
         )
 
         operation = ServerManagementOperation.Idle
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Confirm").performClick()
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
         assertEquals(3, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
@@ -310,6 +339,7 @@ class ServerManagementDialogLayoutDesktopTest {
         maybeSaveEnvScreenshot("server-login-validation-zh.png", dialogTitle = "Add Server")
 
         language = AppDisplayLanguage.English
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
         assertEquals(3, composeRule.onAllNodesWithText("Required").fetchSemanticsNodes().size)
         assertEquals(
@@ -409,6 +439,31 @@ class ServerManagementDialogLayoutDesktopTest {
         assertEquals("demo", submittedUsername)
         assertEquals("", submittedPassword)
         assertEquals(0, composeRule.onAllNodesWithText("必填").fetchSemanticsNodes().size)
+    }
+
+    private fun setContentWithSnackbar(
+        snackbarManager: AppSnackbarManager,
+        content: @androidx.compose.runtime.Composable () -> Unit,
+    ) {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier.size(width = 640.dp, height = 480.dp),
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            content()
+                            AppSnackbarHost(
+                                manager = snackbarManager,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
     }
 
     private fun setContent(content: @androidx.compose.runtime.Composable () -> Unit) {

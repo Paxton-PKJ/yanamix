@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetention
+import me.paxton.yanamix.platform.api.diagnostics.BoundedFileRetentionPolicy
 import me.paxton.yanamix.platform.api.system.formatLogFileTimestamp
 
 /**
@@ -272,34 +274,18 @@ internal class LaunchLogFileStore(
     private fun pruneRetention() {
         try {
             if (!directory.isDirectory) return
-            val managedFiles = directory.listFiles()
-                ?.filter(::isManagedLogFile)
-                ?.sortedWith(MANAGED_LOG_FILE_COMPARATOR)
-                ?: return
-
-            var remainingFiles = managedFiles.size
-            var remainingBytes = managedFiles.sumOf { it.length() }
-            val activeFile = currentFile
-
-            for (candidate in managedFiles) {
-                if (remainingFiles <= maxRetentionFiles && remainingBytes <= maxRetentionBytes) {
-                    break
-                }
-                if (candidate == activeFile) {
-                    continue
-                }
-                val candidateBytes = candidate.length()
-                if (candidate.delete() || !candidate.exists()) {
-                    remainingFiles -= 1
-                    remainingBytes = (remainingBytes - candidateBytes).coerceAtLeast(0L)
-                } else {
-                    onFailure(
-                        "删除过期日志文件失败：${candidate.absolutePath}",
-                        IllegalStateException("failed to delete expired log file"),
-                    )
-                }
-            }
-            estimatedDirectoryBytes = remainingBytes
+            val result = BoundedFileRetention.prune(
+                directory = directory,
+                policy = BoundedFileRetentionPolicy(
+                    maxFiles = maxRetentionFiles,
+                    maxTotalBytes = maxRetentionBytes,
+                ),
+                matches = ::isManagedLogFile,
+                protectedFile = currentFile,
+                comparator = MANAGED_LOG_FILE_COMPARATOR,
+                onFailure = onFailure,
+            )
+            estimatedDirectoryBytes = result.remainingBytes
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
@@ -404,5 +390,15 @@ internal class LaunchLogFileStore(
  * **刻意不经过 [AppLogger]**：避免递归。
  */
 internal fun reportLogStorageFailureToStderr(message: String, error: Throwable) {
-    System.err.println("[LogStorage] $message: ${error::class.simpleName}: ${error.message}")
+    reportDiagnosticStorageFailureToStderr("LogStorage", message, error)
+}
+
+/**
+ * Recursion-safe stderr fallback for diagnostic persistence and export components.
+ *
+ * Intentionally bypasses [AppLogger] so log/snapshot storage failures cannot trigger recursive
+ * logging loops.
+ */
+fun reportDiagnosticStorageFailureToStderr(tag: String, message: String, error: Throwable) {
+    System.err.println("[$tag] $message: ${error::class.simpleName}: ${error.message}")
 }

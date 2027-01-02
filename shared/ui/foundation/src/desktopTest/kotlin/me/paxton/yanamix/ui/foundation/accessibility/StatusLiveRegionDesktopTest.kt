@@ -7,9 +7,13 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -32,8 +36,13 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.BadgedNavigationIcon
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.MediaItemFilterOptions
 import me.paxton.yanamix.ui.foundation.component.MediaItemFilterSheet
 import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
@@ -43,7 +52,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationBadge
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationBadgeSeverity
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
-import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import org.junit.Rule
 import org.junit.Test
@@ -164,43 +172,57 @@ class StatusLiveRegionDesktopTest {
     }
 
     @Test
-    fun sidebarServersSectionExposesPoliteLiveRegionForErrorAndLoading() {
+    fun sidebarServersSectionEmitsErrorSnackbarAndExposesPoliteLoadingLiveRegion() {
         var loading by mutableStateOf(true)
         var error by mutableStateOf<String?>("Server unreachable")
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    SidebarServersSection(
-                        servers = emptyList(),
-                        loading = loading,
-                        error = error,
-                        expanded = true,
-                        sorting = false,
-                        itemHeight = 48.dp,
-                        labelAlpha = 1f,
-                        currentWidth = 240.dp,
-                        contentOverlap = 0.dp,
-                        onRetry = {},
-                        onServerSelected = {},
-                        onServerRemoved = {},
-                        onServerMoved = { _, _ -> },
-                        onServerMoveCommitted = {},
-                        onDragStarted = {},
-                        onDragCancelled = {},
-                        onDragStopped = {},
-                    )
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        SidebarServersSection(
+                            servers = emptyList(),
+                            loading = loading,
+                            error = error,
+                            expanded = true,
+                            sorting = false,
+                            itemHeight = 48.dp,
+                            labelAlpha = 1f,
+                            currentWidth = 240.dp,
+                            contentOverlap = 0.dp,
+                            onRetry = {},
+                            onServerSelected = {},
+                            onServerRemoved = {},
+                            onServerMoved = { _, _ -> },
+                            onServerMoveCommitted = {},
+                            onDragStarted = {},
+                            onDragCancelled = {},
+                            onDragStopped = {},
+                        )
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
                 }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Server unreachable")
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
-
-        val politeNodes = composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Polite), useUnmergedTree = true)
-            .fetchSemanticsNodes()
-        // Both error text and loading container expose LiveRegionMode.Polite.
-        assertTrue(politeNodes.size >= 2)
+        composeRule.onNodeWithText("Server unreachable").assertExists()
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Assertive), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Polite), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
     }
 
     @Test
@@ -224,7 +246,7 @@ class StatusLiveRegionDesktopTest {
     }
 
     @Test
-    fun aggregatePartitionComponentsExposePoliteLiveRegions() {
+    fun aggregatePartitionComponentsExposeLiveRegionsForFallbackAndDegradedSnackbar() {
         val profile = ServerProfile(
             id = ServerId("srv-1"),
             name = "Home Server",
@@ -237,78 +259,127 @@ class StatusLiveRegionDesktopTest {
             status = PartitionStatus.Degraded(DomainError.NetworkFailure("Offline")),
         )
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                FallbackNotice(message = "Single server fallback")
-                ServerPartitionSection(
-                    partition = degradedPartition,
-                    retryContentDescription = "Retry",
-                    emptyMessage = "No items",
-                    degradedMessage = { "Server degraded: ${it.message}" },
-                    onRetry = {},
-                ) {}
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        FallbackNotice(message = "Single server fallback")
+                        ServerPartitionSection(
+                            partition = degradedPartition,
+                            retryContentDescription = "Retry",
+                            emptyMessage = "No items",
+                            degradedMessage = { "Server degraded: ${it.message}" },
+                            onRetry = {},
+                        ) {}
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Single server fallback")
             .assert(hasLiveRegion(LiveRegionMode.Polite))
-        composeRule.onNodeWithText("Server degraded: Offline")
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
+        composeRule.onNodeWithText("Home Server: Server degraded: Offline").assertExists()
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Assertive), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
     }
 
     @Test
-    fun mediaItemFilterSheetAsyncMessagesExposePoliteLiveRegions() {
+    fun mediaItemFilterSheetAsyncMessagesExposeLiveRegions() {
         var loadingMsg by mutableStateOf<String?>("Loading filter options")
         var errorMsg by mutableStateOf<String?>(null)
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                MediaItemFilterSheet(
-                    filter = MediaItemFilterState(),
-                    options = MediaItemFilterOptions(),
-                    onApply = {},
-                    onConfirm = {},
-                    optionsLoadingMessage = loadingMsg,
-                    optionsErrorMessage = errorMsg,
-                )
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        MediaItemFilterSheet(
+                            filter = MediaItemFilterState(),
+                            options = MediaItemFilterOptions(),
+                            onApply = {},
+                            onConfirm = {},
+                            optionsLoadingMessage = loadingMsg,
+                            optionsErrorMessage = errorMsg,
+                        )
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Loading filter options")
             .assert(hasLiveRegion(LiveRegionMode.Polite))
 
         loadingMsg = null
         errorMsg = "Failed to load filters"
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Failed to load filters")
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
+        composeRule.onNodeWithText("Failed to load filters").assertExists()
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Assertive), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
     }
 
     @Test
-    fun inlineErrorBannerExposesPoliteLiveRegionAndInvokesRetryAndDismiss() {
+    fun errorSnackbarExposesAssertiveLiveRegionAndInvokesRetryAction() {
         var retryClicks = 0
-        var dismissClicks = 0
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                InlineErrorBanner(
-                    message = "Cache measurement failed",
-                    onRetry = { retryClicks += 1 },
-                    retryLabel = "Retry now",
-                    onDismiss = { dismissClicks += 1 },
-                    dismissLabel = "Dismiss banner",
+            val snackbarManager = remember { AppSnackbarManager() }
+            LaunchedEffect(snackbarManager) {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = "Cache measurement failed",
+                        severity = AppSnackbarSeverity.Error,
+                        actionLabel = "Retry now",
+                        onAction = { retryClicks += 1 },
+                    ),
                 )
             }
+            MaterialTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AppSnackbarHost(
+                        manager = snackbarManager,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
         }
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Cache measurement failed")
-            .assert(hasLiveRegion(LiveRegionMode.Polite))
+        composeRule.onNodeWithText("Cache measurement failed").assertExists()
+        assertTrue(
+            composeRule.onAllNodes(hasLiveRegion(LiveRegionMode.Assertive), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
         composeRule.onNodeWithText("Retry now").performClick()
-        composeRule.onNodeWithText("Dismiss banner").performClick()
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
 
         composeRule.runOnIdle {
             assertEquals(1, retryClicks)
-            assertEquals(1, dismissClicks)
         }
     }
 }

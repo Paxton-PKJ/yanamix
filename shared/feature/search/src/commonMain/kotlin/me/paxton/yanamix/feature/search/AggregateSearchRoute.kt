@@ -43,6 +43,7 @@ import me.paxton.yanamix.ui.foundation.component.ServerPartitionSection
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.i18n.presentAggregatePartitionError
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.media.imageUrl
 import me.paxton.yanamix.ui.foundation.media.images
 import me.paxton.yanamix.ui.foundation.media.open
@@ -196,7 +197,7 @@ class AggregateSearchStateHolder(
             },
             onFailure = { error ->
                 _state.value = preserveContent?.copy(isRefreshing = false)
-                    ?: AggregateSearchUiState.Error(query, options, error.message)
+                    ?: AggregateSearchUiState.Error(query, options, error)
             },
             fetchPartition = { server ->
                 aggregateContentUseCase.searchPartition(
@@ -270,7 +271,7 @@ sealed interface AggregateSearchUiState {
     data class Error(
         override val query: String,
         override val options: SearchOptions,
-        val message: String,
+        val error: DomainError,
     ) : AggregateSearchUiState
 }
 
@@ -316,7 +317,10 @@ internal fun AggregateSearchScreen(
             is AggregateSearchUiState.Idle -> CenteredNotice(message = strings.idle)
             is AggregateSearchUiState.Loading -> LoadingState(message = searchStrings.loading)
             is AggregateSearchUiState.Empty -> CenteredNotice(message = strings.noParticipatingServers)
-            is AggregateSearchUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+            is AggregateSearchUiState.Error -> ErrorState(
+                message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+                onRetry = onRetry,
+            )
             is AggregateSearchUiState.Content -> AggregateSearchContent(
                 content = state,
                 searchStrings = searchStrings,

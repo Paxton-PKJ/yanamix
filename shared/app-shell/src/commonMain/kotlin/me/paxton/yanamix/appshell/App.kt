@@ -75,6 +75,7 @@ import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.feature.settings.launchSettingsWrite
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -116,6 +117,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
@@ -318,7 +320,7 @@ private fun AppShell(
             }
         }
     }
-    val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
+    val nav = remember(appScope, appLogger) { AppNavigationState(holderScope = appScope, logger = appLogger) }
     val currentRouteState = nav.currentRoute.collectAsState()
     val currentRoute by currentRouteState
     var previousRouteForSnackbar by remember { mutableStateOf(currentRoute) }
@@ -392,6 +394,7 @@ private fun AppShell(
         mpvLogStore = mpvLogStore,
         detachedWindowRenderer = detachedWindowRenderer,
         onFailure = reportScopeFailure,
+        appLogger = appLogger,
     )
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
@@ -687,7 +690,7 @@ private fun AppShell(
         imageSourceResolutionCache = imageSourceResolutionCache,
     )
 
-    fun showBlockedServerPrompt(serverId: ServerId) {
+    fun showBlockedServerSnackbar(serverId: ServerId) {
         val serverName = sidebarServers.serverDisplayName(serverId)
         appScope.launch {
             snackbarManager.show(
@@ -703,10 +706,17 @@ private fun AppShell(
                 ),
             )
         }
+    }
+
+    fun showBlockedServerPrompt(serverId: ServerId) {
+        val serverName = sidebarServers.serverDisplayName(serverId)
         // 保留：这是「用户在 Blocked 期间主动发起写操作」时的既有 P4f 行为（见下方 runBlockedAction），
-        // 直接把他带到登录流程，不是上面那条 Snackbar 的动作。ADR-0072 决策 F 只改 Snackbar 动作，
-        // 没有推翻这条主动路径。
-        sidebarServers.requestLogin(serverId)
+        // 直接把他带到登录流程并将受阻原因直接展示在重新登录弹窗内，避免 Snackbar 被弹窗遮挡或静默超时；
+        // 若用户取消重新登录或弹窗无法打开，再由 onBlockedReloginDismissed 回落到带「查看」动作的根级 Snackbar。
+        sidebarServers.requestBlockedLogin(
+            serverId = serverId,
+            blockedReason = strings.syncBlockedServer(serverName),
+        )
     }
 
     fun runBlockedAction(serverId: ServerId, action: () -> Unit) {
@@ -803,6 +813,7 @@ private fun AppShell(
         mpvLogStore = mpvLogStore,
         snackbarManager = snackbarManager,
         detachedWindowRenderer = detachedWindowRenderer,
+        appLogger = appLogger,
     )
     val playerDependencies = AppPlayerDependencies(
         playbackUseCase = playbackUseCase,
@@ -892,6 +903,15 @@ private fun AppShell(
                         sideNavigationExpandedPreference = expanded
                         appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "writeSideNavigationExpanded") {
                             settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
+                            settingsWriteErrors.reportInfo(
+                                tag = "AppShell",
+                                operation = "setting_side_navigation_expanded_updated",
+                                message = "Setting updated: side_navigation_expanded=$expanded",
+                                extras = mapOf(
+                                    LogContext.EXTRA_SETTING_KEY to "side_navigation_expanded",
+                                    LogContext.EXTRA_SETTING_VALUE to expanded.toString(),
+                                ),
+                            )
                         }
                     },
                     // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏
@@ -907,7 +927,10 @@ private fun AppShell(
                     pageTransitions = pageTransitions,
                     sidebarServers = sidebarServers.servers,
                     sidebarServersLoading = sidebarServers.loading,
-                    sidebarServersError = sidebarServers.error,
+                    sidebarServersError = sidebarServers.error?.toDisplayMessage(
+                        strings = strings,
+                        language = LocalAppDisplayLanguage.current,
+                    ),
                     onSidebarServersRetry = sidebarServers::retryRefresh,
                     onSidebarServerSelected = sidebarServerActions::select,
                     onSidebarServerRemoved = sidebarServerActions::remove,
@@ -1002,6 +1025,7 @@ private fun AppShell(
                 AppInlineReloginDialog(
                     showDialog = shellChrome.appDialog,
                     inlineLoginServerIdState = sidebarServers.inlineLoginServerIdState,
+                    inlineLoginBlockedReasonState = sidebarServers.inlineLoginBlockedReasonState,
                     loggedOutServersState = sidebarServers.loggedOutServersState,
                     activeServerState = activeServerState,
                     serverManagementHolder = serverManagementHolder,
@@ -1009,6 +1033,7 @@ private fun AppShell(
                     nav = nav,
                     strings = strings,
                     requestSidebarServersRefresh = sidebarServers::requestRefresh,
+                    onBlockedReloginDismissed = ::showBlockedServerSnackbar,
                 )
             }
             // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区；播放页锁定时同样隐藏
