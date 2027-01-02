@@ -12,6 +12,7 @@ import me.paxton.yanamix.domain.error.ServerStorageRollbackFailure
 import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportErrorCode
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerErrorCode
 
@@ -355,5 +356,39 @@ class UiErrorPresenterTest {
         }
         assertEquals(PlayerErrorCode.entries.size, zhSet.size, "Each PlayerErrorCode should have distinct Chinese copy")
         assertEquals(PlayerErrorCode.entries.size, enSet.size, "Each PlayerErrorCode should have distinct English copy")
+    }
+
+    @Test
+    fun presentOperationalErrorCoversAllCodesInChineseAndEnglish() {
+        assertTrue(OperationalErrorCode.entries.isNotEmpty())
+        OperationalErrorCode.entries.forEach { code ->
+            val zh = presentOperationalError(code, AppDisplayLanguage.SimplifiedChinese)
+            val en = presentOperationalError(code, AppDisplayLanguage.English)
+            assertTrue(zh.isNotBlank(), "Chinese text must not be blank for $code")
+            assertTrue(en.isNotBlank(), "English text must not be blank for $code")
+            assertTrue(zh != en, "Chinese and English text should differ for $code: zh=$zh en=$en")
+            assertFalse(zh.contains("Exception"), "Chinese text must not expose exception class name for $code: $zh")
+            assertFalse(en.contains("Exception"), "English text must not expose exception class name for $code: $en")
+        }
+    }
+
+    @Test
+    fun presentDiagnosticExportErrorCoversAllCodesInChineseAndEnglish() {
+        assertEquals(4, DiagnosticExportErrorCode.entries.size)
+        val zhSet = mutableSetOf<String>()
+        val enSet = mutableSetOf<String>()
+        DiagnosticExportErrorCode.entries.forEach { code ->
+            val zh = presentDiagnosticExportError(code, AppDisplayLanguage.SimplifiedChinese)
+            val en = presentDiagnosticExportError(code, AppDisplayLanguage.English)
+            assertTrue(zh.isNotBlank(), "Chinese text must not be blank for $code")
+            assertTrue(en.isNotBlank(), "English text must not be blank for $code")
+            assertTrue(zh != en, "Chinese and English text should differ for $code: zh=$zh en=$en")
+            assertFalse(zh.contains(code.name), "Chinese text must not expose raw enum name ${code.name}: $zh")
+            assertFalse(en.contains(code.name), "English text must not expose raw enum name ${code.name}: $en")
+            zhSet += zh
+            enSet += en
+        }
+        assertEquals(DiagnosticExportErrorCode.entries.size, zhSet.size, "Each DiagnosticExportErrorCode should have distinct Chinese copy")
+        assertEquals(DiagnosticExportErrorCode.entries.size, enSet.size, "Each DiagnosticExportErrorCode should have distinct English copy")
     }
 }

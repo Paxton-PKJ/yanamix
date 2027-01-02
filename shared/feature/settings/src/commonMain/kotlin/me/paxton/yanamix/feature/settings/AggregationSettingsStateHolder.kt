@@ -19,14 +19,24 @@ import me.paxton.yanamix.domain.settings.comparisonOrder
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
-import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.moved
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 class AggregationSettingsStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
-    private val logger: AppLogger? = null,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
+    constructor(
+        repository: SettingsRepository,
+        scope: CoroutineScope,
+        logger: AppLogger?,
+    ) : this(
+        repository = repository,
+        scope = scope,
+        writeErrors = SettingsWriteErrors(logger = logger),
+    )
     private val _state = MutableStateFlow(
         AggregationSettingsUiState(
             aggregationEnabled = repository.aggregationEnabled.value,
@@ -52,6 +62,7 @@ class AggregationSettingsStateHolder(
     fun setAggregationEnabled(enabled: Boolean) {
         scope.launch {
             persist(
+                operation = "setAggregationEnabled",
                 settingKey = "aggregation_enabled",
                 settingValue = enabled.toString(),
             ) { repository.setAggregationEnabled(enabled) }
@@ -133,7 +144,11 @@ class AggregationSettingsStateHolder(
         scope.launch {
             preferenceWriteMutex.withLock {
                 val updated = repository.crossServerRecommendationPreferences.value.transform()
-                persist(settingKey = settingKey, settingValue = settingValue) {
+                persist(
+                    operation = "setCrossServerRecommendationPreferences",
+                    settingKey = settingKey,
+                    settingValue = settingValue,
+                ) {
                     repository.setCrossServerRecommendationPreferences(updated)
                 }
             }
@@ -141,6 +156,7 @@ class AggregationSettingsStateHolder(
     }
 
     private suspend fun persist(
+        operation: String,
         settingKey: String,
         settingValue: String,
         write: suspend () -> Unit,
@@ -148,24 +164,23 @@ class AggregationSettingsStateHolder(
         try {
             write()
             _state.value = _state.value.copy(writeError = null)
-            logger?.log(
-                level = LogLevel.Info,
+            writeErrors.reportInfo(
                 tag = LogTag,
+                operation = "settings_updated",
                 message = "Updated setting $settingKey=$settingValue",
-                cause = null,
-                context = LogContext(
-                    domain = LogDomain.Library,
-                    operation = "settings_updated",
-                    extras = mapOf(
-                        LogContext.EXTRA_SETTING_KEY to settingKey,
-                        LogContext.EXTRA_SETTING_VALUE to settingValue,
-                    ),
+                domain = LogDomain.Library,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to settingKey,
+                    LogContext.EXTRA_SETTING_VALUE to settingValue,
                 ),
             )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
-            _state.value = _state.value.copy(writeError = error.message ?: error.toString())
+            writeErrors.logSanitizedWrite(LogTag, operation, error)
+            _state.value = _state.value.copy(
+                writeError = presentOperationalError(OperationalErrorCode.SettingsSaveFailed),
+            )
         }
     }
 

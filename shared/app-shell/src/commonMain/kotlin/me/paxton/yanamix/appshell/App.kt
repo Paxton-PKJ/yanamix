@@ -98,6 +98,8 @@ import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
 import me.paxton.yanamix.ui.foundation.component.yanamixSafeDrawingTopInset
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
@@ -293,7 +295,7 @@ private fun AppShell(
                 val shellStrings = resolveAppShellStrings()
                 snackbarManager.show(
                     AppSnackbarMessage(
-                        text = shellStrings.pageFailed(failure.message ?: failure.toString()),
+                        text = presentOperationalError(OperationalErrorCode.AppShellPageFailed, shellStrings.language),
                         severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     ),
                 )
@@ -375,12 +377,14 @@ private fun AppShell(
     // 设置写入失败的统一出口（记日志 + Snackbar）。设置类 Holder 与壳层直接写设置的两处都经它上报，
     // 避免异常抛进 appScope、且用户看得到失败。文案沿用设置页既有的「设置保存失败」。
     val settingsWriteErrors = remember(snackbarManager, appLogger) {
-        SettingsWriteErrors(logger = appLogger) { error ->
+        SettingsWriteErrors(logger = appLogger) { _ ->
             appScope.launch {
                 val shellStrings = resolveAppShellStrings()
                 snackbarManager.show(
                     AppSnackbarMessage(
-                        text = shellStrings.settingsSaveFailed(error.message ?: error.toString()),
+                        text = shellStrings.settingsSaveFailed(
+                            presentOperationalError(OperationalErrorCode.SettingsSaveFailed, shellStrings.language),
+                        ),
                         severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     ),
                 )

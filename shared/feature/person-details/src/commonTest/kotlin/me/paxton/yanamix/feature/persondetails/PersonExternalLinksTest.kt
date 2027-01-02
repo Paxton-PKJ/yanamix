@@ -80,7 +80,6 @@ class PersonExternalLinksTest {
                 opened += uri
             }
         }
-        val template = "Failed: __DETAIL__"
 
         val rejected = listOf(
             "file:///tmp/yanamix-scheme-marker.txt",
@@ -91,13 +90,20 @@ class PersonExternalLinksTest {
             "https:///missing-host",
         )
         rejected.forEach { url ->
-            val error = assertNotNull(openUri(handler, url, template))
-            assertEquals("Failed: $url", error)
+            val error = assertNotNull(openUri(handler, url, me.paxton.yanamix.domain.settings.AppDisplayLanguage.English))
+            assertEquals(
+                me.paxton.yanamix.ui.foundation.i18n.presentOperationalError(
+                    me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode.ExternalLinkInvalidUrl,
+                    me.paxton.yanamix.domain.settings.AppDisplayLanguage.English,
+                ),
+                error,
+            )
+            kotlin.test.assertFalse(error.contains(url))
         }
         assertTrue(opened.isEmpty(), "UriHandler.openUri must not be called for rejected URLs: $opened")
 
-        assertNull(openUri(handler, "https://www.themoviedb.org/person/17419", template))
-        assertNull(openUri(handler, "  HTTP://www.imdb.com/name/nm0186505/  ", template))
+        assertNull(openUri(handler, "https://www.themoviedb.org/person/17419"))
+        assertNull(openUri(handler, "  HTTP://www.imdb.com/name/nm0186505/  "))
         assertEquals(
             listOf(
                 "https://www.themoviedb.org/person/17419",
@@ -105,5 +111,30 @@ class PersonExternalLinksTest {
             ),
             opened,
         )
+    }
+
+    @Test
+    fun openUriOmitsRawExceptionMessageWhenHandlerThrows() {
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) {
+                throw IllegalStateException("desktop browser launch failed")
+            }
+        }
+
+        val error = assertNotNull(
+            openUri(
+                handler,
+                "https://www.themoviedb.org/person/17419",
+                me.paxton.yanamix.domain.settings.AppDisplayLanguage.SimplifiedChinese,
+            ),
+        )
+        assertEquals(
+            me.paxton.yanamix.ui.foundation.i18n.presentOperationalError(
+                me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode.ExternalLinkOpenFailed,
+                me.paxton.yanamix.domain.settings.AppDisplayLanguage.SimplifiedChinese,
+            ),
+            error,
+        )
+        kotlin.test.assertFalse(error.contains("desktop browser launch failed"))
     }
 }

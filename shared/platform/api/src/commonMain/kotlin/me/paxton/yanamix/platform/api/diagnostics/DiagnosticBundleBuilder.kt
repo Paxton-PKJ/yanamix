@@ -68,6 +68,27 @@ data class DiagnosticBundleArtifact(
 )
 
 /**
+ * Typed failure classification for diagnostic bundle export operations.
+ *
+ * Keeps raw exception messages and local file system paths out of user-facing UI while preserving
+ * full exception details on [DiagnosticExportResult.Failed.cause] for structured logging.
+ */
+enum class DiagnosticExportErrorCode {
+    LogFlushFailed,
+    ExportDirectoryUnavailable,
+    ShareHandlerUnavailable,
+    ExportFailed,
+}
+
+/**
+ * Thrown when a diagnostic export staging or destination directory cannot be created.
+ */
+class DiagnosticExportDirectoryException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
+/**
  * Outcome of a platform-specific diagnostic bundle export.
  */
 sealed interface DiagnosticExportResult {
@@ -92,7 +113,7 @@ sealed interface DiagnosticExportResult {
     ) : DiagnosticExportResult
 
     data class Failed(
-        val message: String,
+        val code: DiagnosticExportErrorCode,
         val cause: Throwable? = null,
     ) : DiagnosticExportResult
 }
@@ -191,7 +212,7 @@ object DiagnosticBundleBuilder {
     ): DiagnosticBundleArtifact = withContext(Dispatchers.IO) {
         val parent = outputZipFile.parentFile
         if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-            throw IllegalStateException("Cannot create export directory: ${parent.absolutePath}")
+            throw DiagnosticExportDirectoryException("Cannot create export directory")
         }
 
         val logsDir = File(request.logsDirectory.value)

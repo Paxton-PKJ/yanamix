@@ -12,6 +12,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
+            implementation(projects.shared.platform.api)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             api(projects.shared.ui.strings)
             // 三端输入模型（LocalInputMode）：YanamixRefreshablePage 依据 InputMode 分派刷新入口（ADR-0043）。
