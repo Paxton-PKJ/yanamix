@@ -632,6 +632,73 @@ class RealTrackSelectionRepositoryTest {
         collector2.cancel()
     }
 
+    @Test
+    fun clearServerDeletesSelectionsWrittenViaDirectUpdateAndSetWithPreferredSourceIdAndSessionNotifications() = runTest {
+        val store = MemorySettingsStore()
+        val repo = RealTrackSelectionRepository(store)
+        val user1ServersJson = """
+            {"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"user-1","userName":"Demo 1"}}]}
+        """.trimIndent()
+        val user2ServersJson = """
+            {"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s2","userId":"user-2","userName":"Demo 2"}}]}
+        """.trimIndent()
+
+        // User 1 persists via set(), then updates tracks via update() while preserving preferredSourceId.
+        store.writeString("emby.servers", user1ServersJson)
+        assertIs<DomainResult.Success<Unit>>(
+            repo.set(ref, UserTrackSelection(audioTrackId = "1", preferredSourceId = "source-u1")),
+        )
+        assertIs<DomainResult.Success<Unit>>(
+            repo.update(ref) { existing ->
+                (existing ?: UserTrackSelection()).copy(audioTrackId = "1b", subtitleTrackId = "5")
+            },
+        )
+        val expectedUser1 = UserTrackSelection(
+            audioTrackId = "1b",
+            subtitleTrackId = "5",
+            preferredSourceId = "source-u1",
+        )
+        assertEquals(expectedUser1, (repo.get(ref) as DomainResult.Success).value)
+
+        // User 2 persists ONLY via direct update() (never calling set()).
+        store.writeString("emby.servers", user2ServersJson)
+        assertIs<DomainResult.Success<Unit>>(
+            repo.update(ref) { existing ->
+                (existing ?: UserTrackSelection()).copy(audioTrackId = "2", preferredSourceId = "source-u2")
+            },
+        )
+        val expectedUser2 = UserTrackSelection(
+            audioTrackId = "2",
+            preferredSourceId = "source-u2",
+        )
+        assertEquals(expectedUser2, (repo.get(ref) as DomainResult.Success).value)
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).toList(emissions) }
+        runCurrent()
+        assertEquals(listOf<UserTrackSelection?>(expectedUser2), emissions)
+
+        // Session switch back to user-1 triggers observer re-emission with preserved preferredSourceId.
+        store.writeString("emby.servers", user1ServersJson)
+        repo.onSessionChanged(serverId)
+        runCurrent()
+        assertEquals(listOf<UserTrackSelection?>(expectedUser2, expectedUser1), emissions)
+
+        // Server deletion clears both set()-written (user-1) and direct update()-written (user-2) entries.
+        repo.clearServer(serverId)
+        runCurrent()
+        assertEquals(listOf<UserTrackSelection?>(expectedUser2, expectedUser1, null), emissions)
+        collector.cancel()
+
+        assertNull(store.readString("trackSelection.server-1.user-1"))
+        assertNull(store.readString("trackSelection.server-1.user-2"))
+        assertNull(store.readString("trackSelectionUsers.server-1"))
+        assertNull((repo.get(ref) as DomainResult.Success).value)
+
+        store.writeString("emby.servers", user2ServersJson)
+        assertNull((repo.get(ref) as DomainResult.Success).value)
+    }
+
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()

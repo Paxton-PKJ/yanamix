@@ -584,14 +584,21 @@ class DataModuleTest {
             )
             val serverId = aliceLogin.value.server.id
             val ref = MediaRef(serverId, MediaId("media-1"))
-            val aliceSelection = UserTrackSelection(audioTrackId = "a1")
-            val bobSelection = UserTrackSelection(audioTrackId = "b2")
+            val aliceSelection = UserTrackSelection(audioTrackId = "a1", preferredSourceId = "source-alice")
+            val bobSelection = UserTrackSelection(audioTrackId = "b2", preferredSourceId = "source-bob")
             assertIs<DomainResult.Success<Unit>>(trackSelectionRepo.set(ref, aliceSelection))
 
             assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
                 serverRepo.login(ServerLoginRequest(serverUrl, "bob", "pw")),
             )
-            assertIs<DomainResult.Success<Unit>>(trackSelectionRepo.set(ref, bobSelection))
+            assertIs<DomainResult.Success<Unit>>(
+                trackSelectionRepo.update(ref) { existing ->
+                    (existing ?: UserTrackSelection()).copy(
+                        audioTrackId = bobSelection.audioTrackId,
+                        preferredSourceId = bobSelection.preferredSourceId,
+                    )
+                },
+            )
 
             // Switch back to Alice and start observing.
             assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
@@ -634,6 +641,12 @@ class DataModuleTest {
                 serverRepo.login(ServerLoginRequest(serverUrl, "alice", "pw")),
             )
             assertEquals(serverId, reAdded.value.server.id)
+            assertNull(assertIs<DomainResult.Success<UserTrackSelection?>>(trackSelectionRepo.get(ref)).value)
+
+            val reAddedBob = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "bob", "pw")),
+            )
+            assertEquals(serverId, reAddedBob.value.server.id)
             assertNull(assertIs<DomainResult.Success<UserTrackSelection?>>(trackSelectionRepo.get(ref)).value)
         } finally {
             koin.get<PendingOperationSynchronizer>().stop()
