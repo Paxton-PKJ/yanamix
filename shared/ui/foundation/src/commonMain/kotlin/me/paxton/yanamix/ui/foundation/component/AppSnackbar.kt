@@ -53,6 +53,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -146,12 +149,43 @@ class AppSnackbarManager(
     private val pendingQueue = ArrayDeque<AppSnackbarMessage>()
     private val activeDedupeKeys = mutableSetOf<String>()
     private val wakeupSignal = Channel<Unit>(Channel.CONFLATED)
+    private val modalDialogTokens = MutableStateFlow<Set<Any>>(emptySet())
 
     private var currentMessage: AppSnackbarMessage? = null
     private var currentDismissAction: (() -> Unit)? = null
 
     @Volatile
     private var activeDismissAction: (() -> Unit)? = null
+
+    /** `true` while one or more modal dialogs are pausing delivery from this manager. */
+    val isPausedForModalDialog: Boolean
+        get() = modalDialogTokens.value.isNotEmpty()
+
+    /**
+     * Pauses dequeuing of pending snackbars while a modal dialog window covers this manager's
+     * host. Queued messages remain intact (preserving priority and deduplication) and resume once
+     * every registered modal dialog scope exits, avoiding silent timeouts and duplicate
+     * announcements.
+     */
+    fun enterModalDialogScope(token: Any) {
+        modalDialogTokens.update { it + token }
+    }
+
+    /**
+     * Exits a previously entered modal dialog scope and resumes pending snackbar delivery once
+     * no modal dialog scopes remain active.
+     */
+    fun exitModalDialogScope(token: Any) {
+        var becameUnpaused = false
+        modalDialogTokens.update { current ->
+            val updated = current - token
+            becameUnpaused = current.isNotEmpty() && updated.isEmpty()
+            updated
+        }
+        if (becameUnpaused) {
+            wakeupSignal.trySend(Unit)
+        }
+    }
 
     suspend fun show(message: AppSnackbarMessage): Boolean {
         var dismissToInvoke: (() -> Unit)? = null
@@ -230,6 +264,7 @@ class AppSnackbarManager(
     }
 
     internal suspend fun tryNextMessage(): AppSnackbarMessage? = mutex.withLock {
+        if (modalDialogTokens.value.isNotEmpty()) return@withLock null
         val next = pendingQueue.removeFirstOrNull() ?: return@withLock null
         currentMessage = next
         currentDismissAction = null
@@ -239,6 +274,7 @@ class AppSnackbarManager(
 
     internal suspend fun awaitNextMessage(): AppSnackbarMessage {
         while (true) {
+            modalDialogTokens.first { it.isEmpty() }
             val next = tryNextMessage()
             if (next != null) return next
             wakeupSignal.receive()
@@ -306,11 +342,13 @@ class AppSnackbarManager(
 fun AppSnackbarHost(
     manager: AppSnackbarManager,
     modifier: Modifier = Modifier,
+    snackbarModifier: Modifier = Modifier,
 ) {
     AppSnackbarHost(
         manager = manager,
         hostState = remember { SnackbarHostState() },
         modifier = modifier,
+        snackbarModifier = snackbarModifier,
     )
 }
 
@@ -319,6 +357,7 @@ internal fun AppSnackbarHost(
     manager: AppSnackbarManager,
     hostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    snackbarModifier: Modifier = Modifier,
 ) {
     val modalOverlayRegistry = LocalModalOverlayRegistry.current
 
@@ -384,7 +423,7 @@ internal fun AppSnackbarHost(
         val dismissLabel = appStringResource(AppStrings.common_dismiss)
 
         Snackbar(
-            modifier = Modifier.widthIn(min = 280.dp, max = 560.dp),
+            modifier = snackbarModifier.widthIn(min = 280.dp, max = 560.dp),
             containerColor = severity.containerColor(),
             contentColor = severity.contentColor(),
             actionContentColor = severity.actionColor(),

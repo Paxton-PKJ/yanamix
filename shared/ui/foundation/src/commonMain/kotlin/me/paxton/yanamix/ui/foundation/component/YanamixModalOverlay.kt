@@ -51,6 +51,7 @@ internal const val SideSheetOverlayLayerPriority = 1
 private data class ActiveModalOverlayEntry(
     val token: Any,
     val layerPriority: Int,
+    val onEscape: (() -> Unit)? = null,
 )
 
 /**
@@ -73,9 +74,23 @@ internal class ModalOverlayRegistry {
         return topEntry.token === token
     }
 
-    fun register(token: Any, layerPriority: Int) {
+    fun register(token: Any, layerPriority: Int, onEscape: (() -> Unit)? = null) {
         entries.removeAll { it.token === token }
-        entries.add(ActiveModalOverlayEntry(token = token, layerPriority = layerPriority))
+        entries.add(
+            ActiveModalOverlayEntry(
+                token = token,
+                layerPriority = layerPriority,
+                onEscape = onEscape,
+            ),
+        )
+    }
+
+    fun tryDismissTopmost(): Boolean {
+        val maxPriority = entries.maxOfOrNull { it.layerPriority } ?: return false
+        val topEntry = entries.lastOrNull { it.layerPriority == maxPriority } ?: return false
+        val handler = topEntry.onEscape ?: return false
+        handler()
+        return true
     }
 
     fun unregister(token: Any) {
@@ -136,7 +151,12 @@ internal fun YanamixInTreeModalOverlay(
 
     DisposableEffect(registry, overlayToken, visible, layerPriority) {
         if (visible) {
-            registry?.register(overlayToken, layerPriority)
+            registry?.register(overlayToken, layerPriority) {
+                val handledByCustom = latestOnPreviewEscape.value?.invoke() == true
+                if (!handledByCustom) {
+                    latestOnDismissRequest.value()
+                }
+            }
         }
         onDispose {
             registry?.unregister(overlayToken)

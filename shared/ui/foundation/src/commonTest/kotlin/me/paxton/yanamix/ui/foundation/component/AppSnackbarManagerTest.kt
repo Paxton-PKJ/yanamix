@@ -1,6 +1,8 @@
 package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.material3.SnackbarDuration
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -257,6 +259,73 @@ class AppSnackbarManagerTest {
         // Rejected info1's dedupeKey ("i1") and evicted warn1's dedupeKey ("w1") are both reusable.
         assertTrue(manager.show(info1))
         assertTrue(manager.show(warn1))
+    }
+
+    @Test
+    fun modalDialogScopePausesPendingMessagesAndResumesWithoutDuplicates() = runTest {
+        val manager = AppSnackbarManager()
+        val dialogToken = Any()
+        val background = AppSnackbarMessage(
+            text = "Background sync failed",
+            severity = AppSnackbarSeverity.Error,
+            dedupeKey = "bg-sync",
+        )
+
+        manager.enterModalDialogScope(dialogToken)
+        assertTrue(manager.isPausedForModalDialog)
+        assertTrue(manager.show(background))
+        assertNull(manager.tryNextMessage())
+
+        val awaited = async { manager.awaitNextMessage() }
+        advanceUntilIdle()
+        assertFalse(awaited.isCompleted, "awaitNextMessage must remain paused while modal dialog is open")
+
+        manager.exitModalDialogScope(dialogToken)
+        advanceUntilIdle()
+        assertFalse(manager.isPausedForModalDialog)
+        assertTrue(awaited.isCompleted)
+        val delivered = awaited.await()
+        assertSame(background, delivered)
+        manager.onFinished(delivered)
+
+        // Resumed message is delivered exactly once (no duplicate delivery).
+        assertNull(manager.tryNextMessage())
+    }
+
+    @Test
+    fun nestedModalDialogScopesStayPausedUntilAllExitAndPreservePriorityAndDedupe() = runTest {
+        val manager = AppSnackbarManager()
+        val outerDialog = Any()
+        val innerDialog = Any()
+        val info = AppSnackbarMessage(text = "info", severity = AppSnackbarSeverity.Info, dedupeKey = "k-info")
+        val duplicateInfo = AppSnackbarMessage(text = "info-dup", severity = AppSnackbarSeverity.Info, dedupeKey = "k-info")
+        val error = AppSnackbarMessage(text = "error", severity = AppSnackbarSeverity.Error, dedupeKey = "k-err")
+
+        manager.enterModalDialogScope(outerDialog)
+        manager.enterModalDialogScope(innerDialog)
+
+        assertTrue(manager.show(info))
+        assertFalse(manager.show(duplicateInfo))
+        assertTrue(manager.show(error))
+
+        // Exiting only the inner dialog keeps the manager paused.
+        manager.exitModalDialogScope(innerDialog)
+        assertTrue(manager.isPausedForModalDialog)
+        assertNull(manager.tryNextMessage())
+
+        // Exiting the outer dialog resumes delivery with error priority intact.
+        manager.exitModalDialogScope(outerDialog)
+        assertFalse(manager.isPausedForModalDialog)
+
+        val first = manager.tryNextMessage()
+        assertSame(error, first)
+        manager.onFinished(first!!)
+
+        val second = manager.tryNextMessage()
+        assertSame(info, second)
+        manager.onFinished(second!!)
+
+        assertNull(manager.tryNextMessage())
     }
 
     @Test

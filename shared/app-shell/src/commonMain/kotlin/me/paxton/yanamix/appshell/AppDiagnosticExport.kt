@@ -43,6 +43,7 @@ internal class DiagnosticExportController(
     val savedDialogResult: DiagnosticExportResult.Saved?,
     val dismissSavedDialog: () -> Unit,
     val copySavedSummary: () -> Unit,
+    val savedDialogSnackbarManager: AppSnackbarManager = AppSnackbarManager(),
 )
 
 @Composable
@@ -64,6 +65,7 @@ internal fun rememberDiagnosticBundleExportController(
 
     var exportInProgress by remember { mutableStateOf(false) }
     var savedDialogResult by remember { mutableStateOf<DiagnosticExportResult.Saved?>(null) }
+    val savedDialogSnackbarManager = remember { AppSnackbarManager() }
 
     val savedToastTemplate = appStringResource(AppStrings.diagnostics_export_saved_toast)
     val failedToastTemplate = appStringResource(AppStrings.diagnostics_export_failed)
@@ -126,12 +128,15 @@ internal fun rememberDiagnosticBundleExportController(
         exportInProgress = exportInProgress,
         export = triggerExport,
         savedDialogResult = savedDialogResult,
-        dismissSavedDialog = { savedDialogResult = null },
+        dismissSavedDialog = {
+            savedDialogResult = null
+            scope.launch { savedDialogSnackbarManager.clear() }
+        },
         copySavedSummary = {
             val summary = savedDialogResult?.summaryText ?: return@DiagnosticExportController
             clipboardManager.setText(AnnotatedString(summary))
             scope.launch {
-                snackbarManager?.show(
+                savedDialogSnackbarManager.show(
                     AppSnackbarMessage(
                         text = summaryCopiedToast,
                         severity = AppSnackbarSeverity.Success,
@@ -140,6 +145,7 @@ internal fun rememberDiagnosticBundleExportController(
                 )
             }
         },
+        savedDialogSnackbarManager = savedDialogSnackbarManager,
     )
 }
 
@@ -149,6 +155,7 @@ internal fun DiagnosticExportSavedDialogHost(controller: DiagnosticExportControl
     YanamixDialog(
         title = appStringResource(AppStrings.diagnostics_export_saved_title),
         onDismissRequest = controller.dismissSavedDialog,
+        snackbarManager = controller.savedDialogSnackbarManager,
         confirmButton = {
             YanamixDialogActions(
                 primaryText = appStringResource(AppStrings.log_viewer_close),

@@ -688,7 +688,7 @@ private fun AppShell(
         imageSourceResolutionCache = imageSourceResolutionCache,
     )
 
-    fun showBlockedServerPrompt(serverId: ServerId) {
+    fun showBlockedServerSnackbar(serverId: ServerId) {
         val serverName = sidebarServers.serverDisplayName(serverId)
         appScope.launch {
             snackbarManager.show(
@@ -704,10 +704,17 @@ private fun AppShell(
                 ),
             )
         }
+    }
+
+    fun showBlockedServerPrompt(serverId: ServerId) {
+        val serverName = sidebarServers.serverDisplayName(serverId)
         // 保留：这是「用户在 Blocked 期间主动发起写操作」时的既有 P4f 行为（见下方 runBlockedAction），
-        // 直接把他带到登录流程，不是上面那条 Snackbar 的动作。ADR-0072 决策 F 只改 Snackbar 动作，
-        // 没有推翻这条主动路径。
-        sidebarServers.requestLogin(serverId)
+        // 直接把他带到登录流程并将受阻原因直接展示在重新登录弹窗内，避免 Snackbar 被弹窗遮挡或静默超时；
+        // 若用户取消重新登录或弹窗无法打开，再由 onBlockedReloginDismissed 回落到带「查看」动作的根级 Snackbar。
+        sidebarServers.requestBlockedLogin(
+            serverId = serverId,
+            blockedReason = strings.syncBlockedServer(serverName),
+        )
     }
 
     fun runBlockedAction(serverId: ServerId, action: () -> Unit) {
@@ -1006,6 +1013,7 @@ private fun AppShell(
                 AppInlineReloginDialog(
                     showDialog = shellChrome.appDialog,
                     inlineLoginServerIdState = sidebarServers.inlineLoginServerIdState,
+                    inlineLoginBlockedReasonState = sidebarServers.inlineLoginBlockedReasonState,
                     loggedOutServersState = sidebarServers.loggedOutServersState,
                     activeServerState = activeServerState,
                     serverManagementHolder = serverManagementHolder,
@@ -1013,6 +1021,7 @@ private fun AppShell(
                     nav = nav,
                     strings = strings,
                     requestSidebarServersRefresh = sidebarServers::requestRefresh,
+                    onBlockedReloginDismissed = ::showBlockedServerSnackbar,
                 )
             }
             // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区；播放页锁定时同样隐藏
