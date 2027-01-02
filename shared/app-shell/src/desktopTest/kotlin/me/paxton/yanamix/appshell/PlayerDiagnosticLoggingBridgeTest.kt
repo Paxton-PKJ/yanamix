@@ -16,6 +16,7 @@ class PlayerDiagnosticLoggingBridgeTest {
         val tag: String,
         val message: String,
         val cause: Throwable?,
+        val context: LogContext?,
     )
 
     @Test
@@ -29,7 +30,7 @@ class PlayerDiagnosticLoggingBridgeTest {
                 cause: Throwable?,
                 context: LogContext?,
             ) {
-                recorded += RecordedAppLog(level, tag, message, cause)
+                recorded += RecordedAppLog(level, tag, message, cause, context)
             }
         }
         val app = createYanamixApplication(
@@ -39,6 +40,12 @@ class PlayerDiagnosticLoggingBridgeTest {
             playerBackendModule = module {},
         )
         try {
+            assertEquals(1, recorded.size)
+            assertEquals(LogLevel.Info, recorded[0].level)
+            assertEquals("YanamixApplication", recorded[0].tag)
+            assertEquals("app_startup", recorded[0].context?.operation)
+            recorded.clear()
+
             val diagnosticLogger = app.koin.get<PlayerDiagnosticLogger>()
             val boom = IllegalStateException("anime4k failed")
             diagnosticLogger.log(PlayerDiagnosticLogLevel.Debug, "Anime4K", "debug msg", null)

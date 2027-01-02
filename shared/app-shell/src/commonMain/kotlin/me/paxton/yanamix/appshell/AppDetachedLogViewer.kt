@@ -104,9 +104,17 @@ internal fun rememberAppDetachedLogViewerState(
         } else {
             lazy {
                 LogViewerHolders(
-                    app = LogViewerStateHolder(logStorage = logStorage, scope = detachedLogViewerScope),
+                    app = LogViewerStateHolder(
+                        logStorage = logStorage,
+                        scope = detachedLogViewerScope,
+                        logger = appLogger,
+                    ),
                     mpv = mpvLogStore?.let { store ->
-                        MpvLogViewerStateHolder(store = store, scope = detachedLogViewerScope, logger = appLogger)
+                        MpvLogViewerStateHolder(
+                            store = store,
+                            scope = detachedLogViewerScope,
+                            logger = appLogger,
+                        )
                     },
                 )
             }

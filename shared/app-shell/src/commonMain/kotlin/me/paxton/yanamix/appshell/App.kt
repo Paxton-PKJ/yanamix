@@ -75,6 +75,7 @@ import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.feature.settings.launchSettingsWrite
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -321,7 +322,7 @@ private fun AppShell(
             }
         }
     }
-    val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
+    val nav = remember(appScope, appLogger) { AppNavigationState(holderScope = appScope, logger = appLogger) }
     val currentRouteState = nav.currentRoute.collectAsState()
     val currentRoute by currentRouteState
     var previousRouteForSnackbar by remember { mutableStateOf(currentRoute) }
@@ -814,9 +815,9 @@ private fun AppShell(
         dataDiagnosticsConfig = dataDiagnosticsConfig,
         logStorage = logStorage,
         mpvLogStore = mpvLogStore,
-        appLogger = appLogger,
         snackbarManager = snackbarManager,
         detachedWindowRenderer = detachedWindowRenderer,
+        appLogger = appLogger,
     )
     val playerDependencies = AppPlayerDependencies(
         playbackUseCase = playbackUseCase,
@@ -906,6 +907,15 @@ private fun AppShell(
                         sideNavigationExpandedPreference = expanded
                         appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "writeSideNavigationExpanded") {
                             settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
+                            settingsWriteErrors.reportInfo(
+                                tag = "AppShell",
+                                operation = "setting_side_navigation_expanded_updated",
+                                message = "Setting updated: side_navigation_expanded=$expanded",
+                                extras = mapOf(
+                                    LogContext.EXTRA_SETTING_KEY to "side_navigation_expanded",
+                                    LogContext.EXTRA_SETTING_VALUE to expanded.toString(),
+                                ),
+                            )
                         }
                     },
                     // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏

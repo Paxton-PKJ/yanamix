@@ -51,4 +51,30 @@ class MediaLibrarySettingsStateHolderTest {
         assertEquals("MediaLibrarySettingsStateHolder", tag)
         assertFalse("/var/private/media-library.db" in message)
     }
+
+    @Test
+    fun writeSuccessViaSettingsWriteErrorsEmitsSingleInfoLog() = runTest {
+        val repository = FakeSettingsRepository()
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val logged = mutableListOf<Pair<LogLevel, LogContext?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logged += level to context
+            }
+        }
+        val holder = MediaLibrarySettingsStateHolder(
+            repository = repository,
+            scope = scope,
+            writeErrors = SettingsWriteErrors(logger),
+        )
+
+        holder.setMediaImageQuality(MediaImageQuality.High)
+        scope.advanceUntilIdle()
+
+        val (level, context) = logged.single()
+        assertEquals(LogLevel.Info, level)
+        assertEquals("settings_updated", context?.operation)
+        assertEquals("media_image_quality", context?.extras?.get(LogContext.EXTRA_SETTING_KEY))
+        assertEquals(MediaImageQuality.High.name, context?.extras?.get(LogContext.EXTRA_SETTING_VALUE))
+    }
 }

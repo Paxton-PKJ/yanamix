@@ -61,7 +61,11 @@ internal class SerializedSettingsStateHolder<T>(
         }
     }
 
-    fun update(operation: String, transform: (T) -> T) {
+    fun update(
+        operation: String,
+        transform: (T) -> T,
+        onPersisted: ((T) -> Unit)? = null,
+    ) {
         if (loadFailed) {
             writeErrors.reportLoadFailedEdit(tag, operation)
             return
@@ -85,8 +89,8 @@ internal class SerializedSettingsStateHolder<T>(
                         writeErrors.reportLoadFailedEdit(tag, operation)
                         return@withLock
                     }
-                    try {
-                        confirmedState = persist(transform)
+                    val persisted = try {
+                        persist(transform)
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (error: Throwable) {
@@ -100,6 +104,7 @@ internal class SerializedSettingsStateHolder<T>(
                         writeErrors.report(tag, operation, error)
                         return@withLock
                     }
+                    confirmedState = persisted
                     if (!decremented) {
                         decremented = true
                         pendingEdits--
@@ -107,6 +112,7 @@ internal class SerializedSettingsStateHolder<T>(
                     if (pendingEdits == 0) {
                         _state.value = confirmedState
                     }
+                    onPersisted?.invoke(persisted)
                 }
             } finally {
                 if (!decremented) {

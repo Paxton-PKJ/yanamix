@@ -47,12 +47,13 @@ class AppDiagnosticExportTest {
         val tag: String,
         val message: String,
         val cause: Throwable?,
+        val context: LogContext?,
     )
 
     private class RecordingLogger : AppLogger {
         val entries = mutableListOf<LoggedEntry>()
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-            entries += LoggedEntry(level, tag, message, cause)
+            entries += LoggedEntry(level, tag, message, cause, context)
         }
     }
 
@@ -273,9 +274,70 @@ class AppDiagnosticExportTest {
             assertFalse(snackbar.text.contains(blockedLogsFile.absolutePath))
             val logged = logger.entries.single()
             assertEquals(LogLevel.Error, logged.level)
+            assertEquals("diagnostic_export_failed", logged.context?.operation)
+            assertEquals("failed", logged.context?.extras?.get(LogContext.EXTRA_DIAGNOSTIC_OUTCOME))
             assertTrue(logged.cause != null)
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun savedAndSharedExportsEmitSingleSuccessInfoLogWithoutDuplicateEntries() = runTest {
+        val savedLogger = RecordingLogger()
+        val savedExporter = object : DiagnosticBundleExporter {
+            override suspend fun export(request: DiagnosticBundleRequest): DiagnosticExportResult =
+                DiagnosticExportResult.Saved(
+                    bundlePath = FileRef("/tmp/diag.zip"),
+                    revealedDirectory = false,
+                    summaryText = "ok",
+                    showLocationDialog = false,
+                )
+        }
+        executeDiagnosticBundleExport(
+            platformServices = testPlatformServices(savedLogger),
+            platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
+            dataDiagnosticsConfig = DataDiagnosticsConfig.fake(),
+            networkState = NetworkState(isOnline = true, type = NetworkType.Wifi),
+            logStorage = null,
+            mpvLogStore = null,
+            exporter = savedExporter,
+            logger = savedLogger,
+            snackbarManager = null,
+            savedToastTemplate = "Saved: %1\$s",
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            onShowSnackbar = {},
+        )
+        val savedLog = savedLogger.entries.single()
+        assertEquals(LogLevel.Info, savedLog.level)
+        assertEquals("diagnostic_export_success", savedLog.context?.operation)
+        assertEquals("saved", savedLog.context?.extras?.get(LogContext.EXTRA_DIAGNOSTIC_OUTCOME))
+
+        val sharedLogger = RecordingLogger()
+        val sharedExporter = object : DiagnosticBundleExporter {
+            override suspend fun export(request: DiagnosticBundleRequest): DiagnosticExportResult =
+                DiagnosticExportResult.Shared(
+                    bundlePath = FileRef("/tmp/diag-shared.zip"),
+                    summaryText = "ok",
+                )
+        }
+        executeDiagnosticBundleExport(
+            platformServices = testPlatformServices(sharedLogger),
+            platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
+            dataDiagnosticsConfig = DataDiagnosticsConfig.fake(),
+            networkState = NetworkState(isOnline = true, type = NetworkType.Wifi),
+            logStorage = null,
+            mpvLogStore = null,
+            exporter = sharedExporter,
+            logger = sharedLogger,
+            snackbarManager = null,
+            savedToastTemplate = "Saved: %1\$s",
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            onShowSnackbar = {},
+        )
+        val sharedLog = sharedLogger.entries.single()
+        assertEquals(LogLevel.Info, sharedLog.level)
+        assertEquals("diagnostic_export_success", sharedLog.context?.operation)
+        assertEquals("shared", sharedLog.context?.extras?.get(LogContext.EXTRA_DIAGNOSTIC_OUTCOME))
     }
 }

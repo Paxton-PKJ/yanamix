@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.MediaImageQuality
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
 import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
@@ -22,6 +25,15 @@ class MediaLibrarySettingsStateHolder(
     private val scope: CoroutineScope,
     private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
+    constructor(
+        repository: SettingsRepository,
+        scope: CoroutineScope,
+        logger: AppLogger?,
+    ) : this(
+        repository = repository,
+        scope = scope,
+        writeErrors = SettingsWriteErrors(logger = logger),
+    )
     private val _state = MutableStateFlow(
         MediaLibrarySettingsUiState(
             quality = repository.mediaImageQuality.value,
@@ -39,7 +51,11 @@ class MediaLibrarySettingsStateHolder(
 
     fun setMediaImageQuality(quality: MediaImageQuality) {
         scope.launch {
-            persist("setMediaImageQuality") { repository.setMediaImageQuality(quality) }
+            persist(
+                operation = "setMediaImageQuality",
+                settingKey = "media_image_quality",
+                settingValue = quality.name,
+            ) { repository.setMediaImageQuality(quality) }
         }
     }
 
@@ -47,10 +63,25 @@ class MediaLibrarySettingsStateHolder(
         _state.value = _state.value.copy(writeError = null)
     }
 
-    private suspend fun persist(operation: String, write: suspend () -> Unit) {
+    private suspend fun persist(
+        operation: String,
+        settingKey: String,
+        settingValue: String,
+        write: suspend () -> Unit,
+    ) {
         try {
             write()
             _state.value = _state.value.copy(writeError = null)
+            writeErrors.reportInfo(
+                tag = LogTag,
+                operation = "settings_updated",
+                message = "Updated setting $settingKey=$settingValue",
+                domain = LogDomain.Library,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to settingKey,
+                    LogContext.EXTRA_SETTING_VALUE to settingValue,
+                ),
+            )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {

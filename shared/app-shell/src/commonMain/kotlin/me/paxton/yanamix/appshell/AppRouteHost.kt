@@ -150,9 +150,9 @@ internal class AppRouteHostDependencies(
     val dataDiagnosticsConfig: DataDiagnosticsConfig,
     val logStorage: LogStorage?,
     val mpvLogStore: MpvLogStore?,
-    val appLogger: AppLogger? = null,
     val snackbarManager: AppSnackbarManager,
     val detachedWindowRenderer: DetachedWindowRenderer?,
+    val appLogger: AppLogger? = null,
 )
 
 @Composable

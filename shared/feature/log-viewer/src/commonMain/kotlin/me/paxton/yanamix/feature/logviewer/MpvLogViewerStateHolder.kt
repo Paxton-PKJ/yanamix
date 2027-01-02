@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
 import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
@@ -241,6 +242,15 @@ class MpvLogViewerStateHolder(
             store.clear()
             val content = readContent(filter)
             if (generation == readGeneration) _state.value = content
+            logger?.log(
+                level = LogLevel.Info,
+                tag = "MpvLogViewerStateHolder",
+                message = "mpv logs cleared",
+                context = LogContext(
+                    operation = "mpv_logs_cleared",
+                    extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "cleared"),
+                ),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

@@ -29,6 +29,7 @@ import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportErrorCode
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportResult
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticManifestInfo
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
@@ -69,7 +70,7 @@ internal fun rememberDiagnosticBundleExportController(
 ): DiagnosticExportController {
     val koin = getKoin()
     val exporter = remember(koin) { koin.getOrNull<DiagnosticBundleExporter>() }
-    val logger = remember(koin) { koin.getOrNull<AppLogger>() }
+    val appLogger = remember(koin) { koin.getOrNull<AppLogger>() }
     val scope = rememberCoroutineScope()
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
@@ -83,6 +84,15 @@ internal fun rememberDiagnosticBundleExportController(
 
     val triggerExport: () -> Unit = {
         if (!exportInProgress && exporter != null) {
+            appLogger?.log(
+                level = LogLevel.Info,
+                tag = DiagnosticExportLogTag,
+                message = "Diagnostic bundle export started",
+                context = LogContext(
+                    operation = "diagnostic_export_start",
+                    extras = mapOf("platform" to platformDiagnosticsConfig.platformType),
+                ),
+            )
             scope.launch {
                 executeDiagnosticBundleExport(
                     platformServices = platformServices,
@@ -92,7 +102,7 @@ internal fun rememberDiagnosticBundleExportController(
                     logStorage = logStorage,
                     mpvLogStore = mpvLogStore,
                     exporter = exporter,
-                    logger = logger,
+                    logger = appLogger,
                     snackbarManager = snackbarManager,
                     savedToastTemplate = savedToastTemplate,
                     onSavedDialog = { savedDialogResult = it },
@@ -185,8 +195,27 @@ internal suspend fun executeDiagnosticBundleExport(
             }
         }
         when (result) {
-            is DiagnosticExportResult.Shared -> Unit
+            is DiagnosticExportResult.Shared -> {
+                logger?.log(
+                    level = LogLevel.Info,
+                    tag = DiagnosticExportLogTag,
+                    message = "Diagnostic bundle export completed (shared)",
+                    context = LogContext(
+                        operation = "diagnostic_export_success",
+                        extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "shared"),
+                    ),
+                )
+            }
             is DiagnosticExportResult.Saved -> {
+                logger?.log(
+                    level = LogLevel.Info,
+                    tag = DiagnosticExportLogTag,
+                    message = "Diagnostic bundle export completed (saved)",
+                    context = LogContext(
+                        operation = "diagnostic_export_success",
+                        extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "saved"),
+                    ),
+                )
                 if (result.showLocationDialog) {
                     onSavedDialog(result)
                 } else {
@@ -204,6 +233,10 @@ internal suspend fun executeDiagnosticBundleExport(
                     tag = DiagnosticExportLogTag,
                     message = "Diagnostic bundle export failed: ${result.code}",
                     cause = result.cause,
+                    context = LogContext(
+                        operation = "diagnostic_export_failed",
+                        extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "failed"),
+                    ),
                 )
                 onShowSnackbar(
                     AppSnackbarMessage(

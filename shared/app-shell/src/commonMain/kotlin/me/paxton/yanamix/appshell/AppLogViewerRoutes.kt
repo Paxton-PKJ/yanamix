@@ -75,6 +75,7 @@ internal fun LogViewerEntryContent(
                 app = LogViewerStateHolder(
                     logStorage = storage,
                     scope = scope,
+                    logger = appLogger,
                 ),
                 // mpvLogStore 为 null（Android / TV，或宿主未接入采集）时为 null，页面
                 // 退化为纯应用日志视图、不显示源切换器——即"不支持 mpv 的端不受影响"。
