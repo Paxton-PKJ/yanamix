@@ -103,12 +103,21 @@ fun YanamixDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val parentSnackbarManager = LocalAppSnackbarManager.current
+    val fallbackSnackbarManager = if (snackbarManager == null) remember { AppSnackbarManager() } else null
+    val effectiveSnackbarManager = snackbarManager ?: fallbackSnackbarManager!!
     val dialogToken = remember { Any() }
-    DisposableEffect(parentSnackbarManager, snackbarManager, dialogToken) {
-        val managerToPause = parentSnackbarManager?.takeIf { it !== snackbarManager }
+    DisposableEffect(parentSnackbarManager, effectiveSnackbarManager, dialogToken) {
+        val managerToPause = parentSnackbarManager?.takeIf { it !== effectiveSnackbarManager }
         managerToPause?.enterModalDialogScope(dialogToken)
         onDispose {
             managerToPause?.exitModalDialogScope(dialogToken)
+        }
+    }
+    if (fallbackSnackbarManager != null) {
+        DisposableEffect(fallbackSnackbarManager) {
+            onDispose {
+                fallbackSnackbarManager.tryDismissCurrent()
+            }
         }
     }
     LocalDesktopShortcutRegistry.current?.let { registry ->
@@ -118,40 +127,30 @@ fun YanamixDialog(
             onBack = onDismissRequest,
         )
     }
-    val provideDialogSnackbar: @Composable (@Composable () -> Unit) -> Unit = { inner ->
-        if (snackbarManager != null) {
-            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
-                inner()
-            }
-        } else {
-            inner()
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        modifier = modifier,
-        title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
-        text = {
-            provideDialogSnackbar {
+    CompositionLocalProvider(LocalAppSnackbarManager provides effectiveSnackbarManager) {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
+            text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    content()
-                    if (snackbarManager != null) {
-                        CompositionLocalProvider(LocalModalOverlayRegistry provides null) {
-                            AppSnackbarHost(
-                                manager = snackbarManager,
-                                modifier = Modifier.fillMaxWidth(),
-                                snackbarModifier = Modifier.padding(top = spacingS),
-                            )
-                        }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        content = content,
+                    )
+                    CompositionLocalProvider(LocalModalOverlayRegistry provides null) {
+                        AppSnackbarHost(
+                            manager = effectiveSnackbarManager,
+                            modifier = Modifier.fillMaxWidth(),
+                            snackbarModifier = Modifier.padding(top = spacingS),
+                        )
                     }
                 }
-            }
-        },
-        confirmButton = { provideDialogSnackbar(confirmButton) },
-        dismissButton = dismissButton?.let { button ->
-            { provideDialogSnackbar(button) }
-        },
-    )
+            },
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+        )
+    }
 }
 
 /**

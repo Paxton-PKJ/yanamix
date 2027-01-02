@@ -32,6 +32,9 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -345,6 +348,86 @@ class HoistedSnackbarAndDialogFeedbackDesktopTest {
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Background queued notice")
+            .assertIsDisplayed()
+            .assert(hasLiveRegion(LiveRegionMode.Polite))
+    }
+
+    @Test
+    fun yanamixDialogWithoutExplicitManagerUsesOwnHostWhilePausingRootSnackbar() {
+        val rootManager = AppSnackbarManager()
+        var capturedDialogManager: AppSnackbarManager? = null
+        var dialogOpen by mutableStateOf(true)
+
+        composeRule.setContent {
+            ProvideAppDisplayLanguage(AppDisplayLanguage.English) {
+                YanamixTheme(colorScheme = DarkColorScheme) {
+                    CompositionLocalProvider(LocalAppSnackbarManager provides rootManager) {
+                        Surface(Modifier.size(width = 800.dp, height = 600.dp)) {
+                            Box(Modifier.fillMaxSize()) {
+                                AppSnackbarHost(manager = rootManager)
+                                if (dialogOpen) {
+                                    YanamixDialog(
+                                        title = "Dialog Without Explicit Manager",
+                                        onDismissRequest = { dialogOpen = false },
+                                        confirmButton = {
+                                            TextButton(onClick = { dialogOpen = false }) {
+                                                Text("Close")
+                                            }
+                                        },
+                                    ) {
+                                        capturedDialogManager = LocalAppSnackbarManager.current
+                                        Text("Dialog Body")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        settle()
+
+        val dialogManager = requireNotNull(capturedDialogManager) {
+            "YanamixDialog must provide a dialog-scoped AppSnackbarManager when snackbarManager is null"
+        }
+        assertTrue(dialogManager !== rootManager, "Dialog must not reuse the paused parent AppSnackbarManager")
+        assertTrue(rootManager.isPausedForModalDialog)
+
+        // Parent message pauses while dialog is open.
+        runBlocking {
+            rootManager.show(
+                AppSnackbarMessage(
+                    text = "Paused parent notice",
+                    severity = AppSnackbarSeverity.Warning,
+                    duration = SnackbarDuration.Short,
+                ),
+            )
+        }
+        composeRule.mainClock.advanceTimeBy(6_000L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Paused parent notice").assertDoesNotExist()
+
+        // Error emitted via LocalAppSnackbarManager renders inside the dialog window instead of paused parent.
+        runBlocking {
+            dialogManager.show(
+                AppSnackbarMessage(
+                    text = "Dialog scoped failure",
+                    severity = AppSnackbarSeverity.Error,
+                    duration = SnackbarDuration.Indefinite,
+                ),
+            )
+        }
+        settle()
+        composeRule.onNode(hasText("Dialog scoped failure") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+            .assert(hasLiveRegion(LiveRegionMode.Assertive))
+
+        // Closing the dialog resumes the queued parent notice without leaking the dialog error.
+        dialogOpen = false
+        composeRule.mainClock.advanceTimeBy(200L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Dialog scoped failure").assertDoesNotExist()
+        composeRule.onNodeWithText("Paused parent notice")
             .assertIsDisplayed()
             .assert(hasLiveRegion(LiveRegionMode.Polite))
     }

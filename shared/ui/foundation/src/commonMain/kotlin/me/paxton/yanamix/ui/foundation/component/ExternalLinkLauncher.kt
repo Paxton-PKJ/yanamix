@@ -50,10 +50,11 @@ fun rememberExternalLinkOpener(
     uriHandler: UriHandler = LocalUriHandler.current,
     snackbarManager: AppSnackbarManager? = LocalAppSnackbarManager.current,
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+    dedupeKey: String = "external-link-open-failed",
     onFailure: ((OperationalErrorCode, Throwable?) -> Unit)? = null,
 ): (String) -> Unit {
     val scope = rememberCoroutineScope()
-    return remember(uriHandler, snackbarManager, language, scope, onFailure) {
+    return remember(uriHandler, snackbarManager, language, dedupeKey, scope, onFailure) {
         { url: String ->
             val errorMessage = openSanitizedExternalUri(
                 uriHandler = uriHandler,
@@ -67,7 +68,7 @@ fun rememberExternalLinkOpener(
                         AppSnackbarMessage(
                             text = errorMessage,
                             severity = AppSnackbarSeverity.Error,
-                            dedupeKey = "external-link-open-failed",
+                            dedupeKey = dedupeKey,
                         ),
                     )
                 }

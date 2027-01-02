@@ -332,7 +332,10 @@ private fun ExternalLinks(
     // 两个 provider ID 都缺失时隐藏整个外部链接区，不显示占位。
     if (tmdbUrl == null && imdbUrl == null) return
 
-    val openExternalLink = rememberExternalLinkOpener(uriHandler = uriHandler)
+    val openExternalLink = rememberExternalLinkOpener(
+        uriHandler = uriHandler,
+        dedupeKey = "person-details-link-error",
+    )
 
     Spacer(Modifier.height(spacingL))
     SectionHeader(title = appStringResource(AppStrings.person_details_external_links), modifier = modifier)

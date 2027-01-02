@@ -32,6 +32,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -168,7 +169,7 @@ class AppDialogFeedbackDesktopTest {
             val mediaRepo = application.koin.get<MediaRepository>()
             val categoryPreferenceRepo = application.koin.get<LibraryCategoryPreferenceRepository>()
             val cacheStore = object : ServerCardDetailsCacheStore {
-                override suspend fun read(serverId: ServerId): ServerCardDetailsCache? = null
+                override suspend fun read(serverId: ServerId, expectedUserId: UserId): ServerCardDetailsCache? = null
                 override suspend fun write(cache: ServerCardDetailsCache) = Unit
                 override suspend fun delete(serverId: ServerId) = Unit
             }

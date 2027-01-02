@@ -89,9 +89,11 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
@@ -142,6 +144,52 @@ internal fun DanmakuControlPanel(
     var showManualDialog by remember { mutableStateOf(false) }
     var showFilterAddDialog by remember { mutableStateOf(false) }
 
+    val snackbarManager = LocalAppSnackbarManager.current
+    val reloadLabel = appStringResource(AppStrings.danmaku_reload)
+    LaunchedEffect(snackbarManager, state.settingsLoadError, reloadLabel) {
+        val errorMessage = state.settingsLoadError ?: return@LaunchedEffect
+        snackbarManager?.show(
+            AppSnackbarMessage(
+                text = errorMessage,
+                severity = AppSnackbarSeverity.Error,
+                actionLabel = reloadLabel,
+                onAction = state::requestSettingsReload,
+                dedupeKey = "danmaku-settings-load-error",
+            ),
+        )
+    }
+
+    val retryLabel = appStringResource(AppStrings.common_retry)
+    val loadFailureMessage = state.loadFailure?.let { failureError ->
+        presentDomainError(failureError, LocalAppDisplayLanguage.current)
+    }
+    LaunchedEffect(snackbarManager, loadFailureMessage, retryLabel) {
+        val failureMessage = loadFailureMessage ?: return@LaunchedEffect
+        snackbarManager?.show(
+            AppSnackbarMessage(
+                text = failureMessage,
+                severity = AppSnackbarSeverity.Error,
+                actionLabel = retryLabel,
+                onAction = onRematch,
+                dedupeKey = "danmaku-load-failure",
+            ),
+        )
+    }
+
+    val isLowReadability = state.config.isLowReadability()
+    val lowReadabilityWarning = appStringResource(AppStrings.player_danmaku_low_readability_warning)
+    LaunchedEffect(snackbarManager, isLowReadability, lowReadabilityWarning) {
+        if (isLowReadability) {
+            snackbarManager?.show(
+                AppSnackbarMessage(
+                    text = lowReadabilityWarning,
+                    severity = AppSnackbarSeverity.Warning,
+                    dedupeKey = "danmaku-low-readability",
+                ),
+            )
+        }
+    }
+
     // 打开中央弹窗（手动选集 / 添加过滤器）时收起弹幕设置面板：把面板展开目标强制翻转为 false，
     // 让各分组卡片播放「向右滑出」的收起动画（复用 StaggeredPanelItem 的错峰弹性）。弹窗关闭后恢复
     // 真实展开目标，卡片再滑回来。注意：宿主 Popup 仍保持挂载（弹幕菜单按钮仍是展开态），故弹窗作为
@@ -178,19 +226,6 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        state.settingsLoadError?.let { errorMessage ->
-            GroupCard(index = 1) {
-                AppBanner(
-                    message = errorMessage,
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    actionLabel = appStringResource(AppStrings.danmaku_reload),
-                    onAction = state::requestSettingsReload,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
         // 弹幕总开关（第一张卡）
         GroupCard(index = 1) {
             YanamixSwitchRow(
@@ -210,13 +245,6 @@ internal fun DanmakuControlPanel(
                 animeTitle = state.currentAnimeTitle,
                 danmakuCount = state.currentDanmakuCount,
             )
-            state.loadFailure?.let { failureError ->
-                AppBanner(
-                    message = presentDomainError(failureError, LocalAppDisplayLanguage.current),
-                    severity = AppBannerSeverity.Error,
-                    onRetry = onRematch,
-                )
-            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -297,16 +325,6 @@ internal fun DanmakuControlPanel(
                 checked = state.config.highContrastBackdrop,
                 onCheckedChange = { onConfigChange { config -> config.copy(highContrastBackdrop = it) } },
             )
-            if (state.config.isLowReadability()) {
-                AppBanner(
-                    message = appStringResource(AppStrings.player_danmaku_low_readability_warning),
-                    severity = AppBannerSeverity.Warning,
-                    density = AppBannerDensity.Compact,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                )
-            }
         }
 
         // 字体（导入字体在设置页 D5；面板内仅切换已导入字体与粗体，即时作用于渲染）
@@ -831,68 +849,85 @@ private fun ManualSelectionDialog(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        // 弹窗从中心缩放 + 淡入弹出，退场反向；spring 轻回弹，与面板卡片弹性观感一致。
-        AnimatedVisibility(
-            visibleState = transitionState,
-            enter = fadeIn(tween(DIALOG_ANIM_MS)) + scaleIn(
-                initialScale = 0.88f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMedium,
+        val dialogSnackbarManager = remember { AppSnackbarManager() }
+        DisposableEffect(dialogSnackbarManager) {
+            onDispose {
+                dialogSnackbarManager.tryDismissCurrent()
+            }
+        }
+        CompositionLocalProvider(LocalAppSnackbarManager provides dialogSnackbarManager) {
+            // 弹窗从中心缩放 + 淡入弹出，退场反向；spring 轻回弹，与面板卡片弹性观感一致。
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(tween(DIALOG_ANIM_MS)) + scaleIn(
+                    initialScale = 0.88f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
                 ),
-            ),
-            exit = fadeOut(tween(DIALOG_ANIM_MS)) + scaleOut(
-                targetScale = 0.9f,
-                animationSpec = tween(DIALOG_ANIM_MS),
-            ),
-        ) {
-            Surface(
-                modifier = Modifier
-                    .widthIn(min = 340.dp, max = 500.dp)
-                    .padding(24.dp),
-                shape = MaterialTheme.shapes.extraLarge,
-                // 半透明：让下方视频/播放画面隐约透出，与面板分组卡片的悬浮半透观感统一。
-                color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
-                // 不设 tonalElevation：color 非纯 surface，本 Surface 不会被上色；tonalElevation 只会把绝对海拔
-                // 下发给子级，令用默认 surface 色的子组件被叠成更浅的不透明块。与屏蔽词弹窗同口径，仅留 shadowElevation。
-                shadowElevation = 12.dp,
+                exit = fadeOut(tween(DIALOG_ANIM_MS)) + scaleOut(
+                    targetScale = 0.9f,
+                    animationSpec = tween(DIALOG_ANIM_MS),
+                ),
             ) {
-                Column(
+                Surface(
                     modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                        .widthIn(min = 340.dp, max = 500.dp)
+                        .padding(24.dp),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    // 半透明：让下方视频/播放画面隐约透出，与面板分组卡片的悬浮半透观感统一。
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
+                    // 不设 tonalElevation：color 非纯 surface，本 Surface 不会被上色；tonalElevation 只会把绝对海拔
+                    // 下发给子级，令用默认 surface 色的子组件被叠成更浅的不透明块。与屏蔽词弹窗同口径，仅留 shadowElevation。
+                    shadowElevation = 12.dp,
                 ) {
-                    // 头部：标题+副标题在左，关闭走轻量图标按钮（不再用实心按钮抢主操作「搜索」的视觉层级）。
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = appStringResource(AppStrings.player_danmaku_manual_title),
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                            Text(
-                                text = appStringResource(AppStrings.player_danmaku_manual_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            // 头部：标题+副标题在左，关闭走轻量图标按钮（不再用实心按钮抢主操作「搜索」的视觉层级）。
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = appStringResource(AppStrings.player_danmaku_manual_title),
+                                        style = MaterialTheme.typography.titleLarge,
+                                    )
+                                    Text(
+                                        text = appStringResource(AppStrings.player_danmaku_manual_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                YanamixIconButton(
+                                    onClick = onDismiss,
+                                    contentDescription = appStringResource(AppStrings.common_close),
+                                    icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
+                                )
+                            }
+                            ManualSelectionSection(
+                                state = state,
+                                onManualSearch = onManualSearch,
+                                onManualSelect = onManualSelect,
+                                onLoadCounts = onLoadCounts,
+                                onActiveTabChanged = onActiveTabChanged,
                             )
                         }
-                        YanamixIconButton(
-                            onClick = onDismiss,
-                            contentDescription = appStringResource(AppStrings.common_close),
-                            icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
+                        AppSnackbarHost(
+                            manager = dialogSnackbarManager,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    ManualSelectionSection(
-                        state = state,
-                        onManualSearch = onManualSearch,
-                        onManualSelect = onManualSelect,
-                        onLoadCounts = onLoadCounts,
-                        onActiveTabChanged = onActiveTabChanged,
-                    )
                 }
             }
         }
@@ -1224,18 +1259,25 @@ private fun DanmakuCountBadge(countState: DanmakuCountState?) {
     }
 }
 
-/** 结果区提示行（错误/空结果）：错误走共享 AppBanner，空态用中性色文本。 */
+/** 结果区提示行（错误/空结果）：错误走底部 AppSnackbar，空态用中性色文本。 */
 @Composable
 private fun ManualSelectionHint(text: String, isError: Boolean) {
     if (isError) {
-        AppBanner(
-            message = text,
-            severity = AppBannerSeverity.Error,
-            density = AppBannerDensity.Compact,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-        )
+        val snackbarManager = LocalAppSnackbarManager.current
+        DisposableEffect(snackbarManager, text) {
+            onDispose {
+                snackbarManager?.tryDismissCurrent()
+            }
+        }
+        LaunchedEffect(snackbarManager, text) {
+            snackbarManager?.show(
+                AppSnackbarMessage(
+                    text = text,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "danmaku-manual-search-error:$text",
+                ),
+            )
+        }
     } else {
         Text(
             text = text,

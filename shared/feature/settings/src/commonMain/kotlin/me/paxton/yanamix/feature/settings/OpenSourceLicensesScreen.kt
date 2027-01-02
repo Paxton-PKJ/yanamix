@@ -48,7 +48,10 @@ import me.paxton.yanamix.ui.strings.appStringResource
 @Composable
 fun OpenSourceLicensesScreen() {
     val strings = openSourceLicensesStrings()
-    val openExternalLink = rememberExternalLinkOpener(uriHandler = LocalUriHandler.current)
+    val openExternalLink = rememberExternalLinkOpener(
+        uriHandler = LocalUriHandler.current,
+        dedupeKey = "open-source-license-link-error",
+    )
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {

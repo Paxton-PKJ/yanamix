@@ -102,6 +102,9 @@ fun resolveAppBannerColors(
  * Uses [ColorScheme.semanticColors] for WCAG 2.2 contrast and announces changes via
  * [Modifier.statusLiveRegion] (`Alert` for [AppBannerSeverity.Error], `Status` otherwise).
  */
+@Deprecated(
+    message = "Use LocalAppSnackbarManager / AppSnackbarMessage for transient feedback, or ErrorState for full-screen load failure.",
+)
 @Composable
 fun AppBanner(
     message: String,

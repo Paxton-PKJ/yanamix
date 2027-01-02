@@ -80,7 +80,10 @@ internal fun ExternalLinksSection(
         return
     }
 
-    val openExternalLink = rememberExternalLinkOpener(uriHandler = LocalUriHandler.current)
+    val openExternalLink = rememberExternalLinkOpener(
+        uriHandler = LocalUriHandler.current,
+        dedupeKey = "details-external-link-error",
+    )
 
     Column(modifier = modifier) {
         ExternalLinkButtons(
