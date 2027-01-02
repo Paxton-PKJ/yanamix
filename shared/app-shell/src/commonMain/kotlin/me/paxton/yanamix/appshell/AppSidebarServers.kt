@@ -27,6 +27,7 @@ internal class AppSidebarServersState(
     private val revisionState: MutableState<Int>,
     val pendingServerLoginIdState: MutableState<ServerId?>,
     val inlineLoginServerIdState: MutableState<ServerId?>,
+    val inlineLoginBlockedReasonState: MutableState<String?>,
     val loggedOutServersState: MutableState<Map<ServerId, String>>,
     val sortingState: MutableState<Boolean>,
     val sortingExitSignalState: MutableState<Int>,
@@ -63,6 +64,12 @@ internal class AppSidebarServersState(
     }
 
     fun requestLogin(serverId: ServerId) {
+        inlineLoginBlockedReasonState.value = null
+        inlineLoginServerIdState.value = serverId
+    }
+
+    fun requestBlockedLogin(serverId: ServerId, blockedReason: String) {
+        inlineLoginBlockedReasonState.value = blockedReason
         inlineLoginServerIdState.value = serverId
     }
 
@@ -95,6 +102,7 @@ internal fun rememberAppSidebarServersState(
     val revisionState = remember { mutableStateOf(0) }
     val pendingServerLoginIdState = remember { mutableStateOf<ServerId?>(null) }
     val inlineLoginServerIdState = remember { mutableStateOf<ServerId?>(null) }
+    val inlineLoginBlockedReasonState = remember { mutableStateOf<String?>(null) }
     val loggedOutServersState = remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
     val sortingState = remember { mutableStateOf(false) }
     val sortingExitSignalState = remember { mutableStateOf(0) }
@@ -119,6 +127,7 @@ internal fun rememberAppSidebarServersState(
         revisionState,
         pendingServerLoginIdState,
         inlineLoginServerIdState,
+        inlineLoginBlockedReasonState,
         loggedOutServersState,
         sortingState,
         sortingExitSignalState,
@@ -131,6 +140,7 @@ internal fun rememberAppSidebarServersState(
             revisionState = revisionState,
             pendingServerLoginIdState = pendingServerLoginIdState,
             inlineLoginServerIdState = inlineLoginServerIdState,
+            inlineLoginBlockedReasonState = inlineLoginBlockedReasonState,
             loggedOutServersState = loggedOutServersState,
             sortingState = sortingState,
             sortingExitSignalState = sortingExitSignalState,
