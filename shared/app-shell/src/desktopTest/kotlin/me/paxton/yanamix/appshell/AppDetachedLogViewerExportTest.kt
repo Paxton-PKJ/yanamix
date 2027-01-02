@@ -46,6 +46,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
@@ -80,6 +81,7 @@ class AppDetachedLogViewerExportTest {
     private fun testPlatformModule(
         tempDirectory: Path,
         exporter: DiagnosticBundleExporter,
+        logLevelController: LogLevelController? = null,
     ): Module = module {
         val fileSystem = object : AppFileSystem by FakeAppFileSystem() {
             override val directories = AppDirectories(
@@ -119,6 +121,9 @@ class AppDetachedLogViewerExportTest {
         single<SqlDriver> { JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY) }
         single { SqlCacheLifecycle(YanamixCache(get<SqlDriver>())) }
         single<LogStorage> { InMemoryLogStorage() }
+        if (logLevelController != null) {
+            single { logLevelController }
+        }
     }
 
     @Test
@@ -127,9 +132,12 @@ class AppDetachedLogViewerExportTest {
             val tempDir = Files.createTempDirectory("app-detached-export-")
             val exportedPath = tempDir.resolve("downloads/yanamix-diagnostics-test.zip").toString()
             var exportCalls = 0
+            var capturedRequest: DiagnosticBundleRequest? = null
+            val logLevelController = LogLevelController(defaultLevel = LogLevel.Info)
             val fakeExporter = object : DiagnosticBundleExporter {
                 override suspend fun export(request: DiagnosticBundleRequest): DiagnosticExportResult {
                     exportCalls += 1
+                    capturedRequest = request
                     return DiagnosticExportResult.Saved(
                         bundlePath = FileRef(exportedPath),
                         summaryText = "Diagnostic summary",
@@ -139,7 +147,7 @@ class AppDetachedLogViewerExportTest {
                 }
             }
             val application = createTestYanamixApplication(
-                platformModule = testPlatformModule(tempDir, fakeExporter),
+                platformModule = testPlatformModule(tempDir, fakeExporter, logLevelController),
             )
             val platformServices = application.koin.get<PlatformServices>()
             val logStorage = application.koin.get<LogStorage>()
@@ -188,6 +196,7 @@ class AppDetachedLogViewerExportTest {
                                 networkState = NetworkState(isOnline = true, type = NetworkType.Wifi),
                                 logStorage = logStorage,
                                 mpvLogStore = null,
+                                logLevelController = logLevelController,
                             )
                         }
                     }
@@ -203,6 +212,32 @@ class AppDetachedLogViewerExportTest {
                     }.getOrDefault(false)
                 }
                 assertEquals(1, exportCalls)
+                assertEquals("Info", capturedRequest?.manifestInfo?.activeLogLevel)
+                assertEquals(false, capturedRequest?.manifestInfo?.diagnosticVerboseOverride)
+
+                // Selecting a gated filter level (Debug) while activeCaptureMinLevel is Info shows AppSnackbar hint
+                val lang = AppLanguageSettings.lockedDisplayLanguage
+                val filterCd = resolveAppString(lang, AppStrings.log_viewer_filter_level_cd)
+                val gatedDebugLabel = resolveAppString(
+                    lang,
+                    AppStrings.log_viewer_level_not_captured,
+                    resolveAppString(lang, AppStrings.log_viewer_level_debug),
+                )
+                val expectedGatedToast = resolveAppString(
+                    lang,
+                    AppStrings.log_viewer_filter_gated_toast,
+                    resolveAppString(lang, AppStrings.log_viewer_level_info),
+                )
+                onNodeWithContentDescription(filterCd).performClick()
+                waitForIdle()
+                onNodeWithText(gatedDebugLabel).assertIsDisplayed().performClick()
+
+                waitUntil(timeoutMillis = 5_000L) {
+                    runCatching {
+                        onNodeWithText(expectedGatedToast).assertIsDisplayed()
+                        true
+                    }.getOrDefault(false)
+                }
             } finally {
                 application.close()
                 tempDir.toFile().deleteRecursively()

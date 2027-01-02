@@ -424,6 +424,7 @@
     <string name="diagnostics_label_form_factor">Form factor</string>
     <string name="diagnostics_label_input_mode">Input mode</string>
     <string name="diagnostics_label_layout_profile">Layout profile</string>
+    <string name="diagnostics_label_log_capture_level">Log capture level</string>
     <string name="diagnostics_label_log_disk_footprint">Log disk usage</string>
     <string name="diagnostics_label_log_file_count">Log files</string>
     <string name="diagnostics_label_logs_directory">Logs</string>
@@ -441,6 +442,11 @@
     <string name="diagnostics_section_directories">Directories</string>
     <string name="diagnostics_section_platform_capabilities">Platform capabilities</string>
     <string name="diagnostics_section_stage_notes">Stage notes</string>
+    <string name="diagnostics_verbose_logging_disabled_toast">Verbose diagnostic logging disabled; restored default capture level</string>
+    <string name="diagnostics_verbose_logging_enabled_toast">Verbose diagnostic logging enabled (capture level: Verbose)</string>
+    <string name="diagnostics_verbose_logging_persist_failed_toast">Failed to save log level setting; applied for this session only</string>
+    <string name="diagnostics_verbose_logging_summary">Temporarily lower capture level to Verbose for release troubleshooting</string>
+    <string name="diagnostics_verbose_logging_title">Verbose diagnostic logging</string>
     <string name="error_icon_pack_blank_icon_name">Icon name cannot be empty.</string>
     <string name="error_icon_pack_blank_pack_name">Icon pack name cannot be empty.</string>
     <string name="error_icon_pack_blank_source_url">Please enter an icon pack URL.</string>
@@ -608,6 +614,7 @@
     <string name="log_viewer_expand">Expand</string>
     <string name="log_viewer_export_bundle">Export diagnostic bundle</string>
     <string name="log_viewer_filter_all">All</string>
+    <string name="log_viewer_filter_gated_toast">Currently capturing %1$s and above only; enable Verbose diagnostic logging in Diagnostics</string>
     <string name="log_viewer_filter_level_cd">Filter log level</string>
     <string name="log_viewer_hide_stack_trace">Hide stack trace</string>
     <string name="log_viewer_hops_count">%1$d hops</string>
@@ -618,6 +625,7 @@
     <string name="log_viewer_level_debug">Debug</string>
     <string name="log_viewer_level_error">Error</string>
     <string name="log_viewer_level_info">Info</string>
+    <string name="log_viewer_level_not_captured">%1$s (not captured)</string>
     <string name="log_viewer_level_verbose">Verbose</string>
     <string name="log_viewer_level_warning">Warning</string>
     <string name="log_viewer_mpv_all_levels">All levels</string>
@@ -647,7 +655,9 @@
     <string name="log_viewer_source_mpv">mpv</string>
     <string name="log_viewer_title">Log viewer</string>
     <string name="log_viewer_total_count">%1$d logs</string>
+    <string name="log_viewer_total_count_capture_level">%1$d logs · Capture: %2$s</string>
     <string name="log_viewer_total_count_filtered">%1$d logs · Filter: %2$s</string>
+    <string name="log_viewer_total_count_filtered_gated">%1$d logs · Filter: %2$s (capturing %3$s and above)</string>
     <string name="log_viewer_unpin_window">Unpin window</string>
     <string name="media_continue_watching">Continue Watching</string>
     <string name="media_library_quality_high">High</string>

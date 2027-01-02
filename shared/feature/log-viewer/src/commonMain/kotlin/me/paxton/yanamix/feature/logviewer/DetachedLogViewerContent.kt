@@ -35,6 +35,10 @@ import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
 import me.paxton.yanamix.platform.api.file.revealDirectory
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import org.koin.compose.koinInject
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
@@ -58,11 +62,23 @@ fun DetachedLogViewerContent(
     mpvHolder: MpvLogViewerStateHolder? = null,
     onExportLogs: (() -> Unit)? = null,
     exportInProgress: Boolean = false,
+    activeCaptureMinLevel: LogLevel? = null,
 ) {
     val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
     val mpvAutoRefreshEnabled by (mpvHolder?.autoRefreshEnabled ?: holder.autoRefreshEnabled)
         .collectAsState()
     val scope = rememberCoroutineScope()
+    val snackbarManager = LocalAppSnackbarManager.current
+    val gatedFilterToast = activeCaptureMinLevel?.let { minLevel ->
+        val minLevelLabel = when (minLevel) {
+            LogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+            LogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+            LogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+            LogLevel.Warning -> appStringResource(AppStrings.log_viewer_level_warning)
+            LogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
+        }
+        appStringResource(AppStrings.log_viewer_filter_gated_toast, minLevelLabel)
+    }
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     // 独立窗口自己记住源选择：它与主窗口内页面是两个 Holder、两套状态（见类注释），源选择同理不共享。
@@ -133,7 +149,18 @@ fun DetachedLogViewerContent(
                             if (mpvSelected) mpvHolder!!.toggleAutoRefresh() else holder.toggleAutoRefresh()
                         },
                         onFilterLevelSelected = { level ->
-                            scope.launch { holder.filterByLevel(level) }
+                            scope.launch {
+                                holder.filterByLevel(level)
+                                if (level != null && activeCaptureMinLevel != null && level < activeCaptureMinLevel && gatedFilterToast != null) {
+                                    snackbarManager?.show(
+                                        AppSnackbarMessage(
+                                            text = gatedFilterToast,
+                                            severity = AppSnackbarSeverity.Info,
+                                            dedupeKey = "log-viewer-capture-gated",
+                                        ),
+                                    )
+                                }
+                            }
                         },
                         onClearLogs = {
                             scope.launch {
@@ -158,6 +185,7 @@ fun DetachedLogViewerContent(
                         exportInProgress = exportInProgress,
                         onRevealLogDirectory = onRevealLogDirectory,
                         showLevelFilter = !mpvSelected,
+                        activeCaptureMinLevel = activeCaptureMinLevel,
                     )
                 }
             }
@@ -174,6 +202,7 @@ fun DetachedLogViewerContent(
                     mpvHolder = mpvHolder,
                     source = source,
                     onSourceSelected = { source = it },
+                    activeCaptureMinLevel = activeCaptureMinLevel,
                 )
             }
         }

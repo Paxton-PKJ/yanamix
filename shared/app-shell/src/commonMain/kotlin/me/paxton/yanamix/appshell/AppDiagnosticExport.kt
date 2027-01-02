@@ -26,6 +26,7 @@ import me.paxton.yanamix.platform.api.diagnostics.DiagnosticManifestInfo
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -62,6 +63,7 @@ internal fun rememberDiagnosticBundleExportController(
 ): DiagnosticExportController {
     val koin = getKoin()
     val exporter = remember(koin) { koin.getOrNull<DiagnosticBundleExporter>() }
+    val logLevelController = remember(koin) { koin.getOrNull<LogLevelController>() }
     val appLogger = remember(koin) { koin.getOrNull<AppLogger>() }
     val scope = rememberCoroutineScope()
     @Suppress("DEPRECATION")
@@ -101,6 +103,8 @@ internal fun rememberDiagnosticBundleExportController(
                                 appVersion = YanamixAppVersion,
                                 networkState = "$status / ${networkState.type.name}",
                                 playerBackend = dataDiagnosticsConfig.playerBackend,
+                                activeLogLevel = logLevelController?.currentLevel?.name.orEmpty(),
+                                diagnosticVerboseOverride = logLevelController?.diagnosticVerboseEnabled?.value,
                             ),
                         )
                         exporter.export(request)

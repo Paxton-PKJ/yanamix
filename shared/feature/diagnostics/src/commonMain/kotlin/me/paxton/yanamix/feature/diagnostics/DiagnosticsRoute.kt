@@ -29,6 +29,7 @@ import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -55,6 +56,7 @@ data class PlatformDiagnosticsUiState(
     val logsDirectory: String = "",
     val logFileCount: Int = 0,
     val logDiskFootprintBytes: Long = 0L,
+    val activeLogLevel: String = "",
     val crashReportCount: Int = 0,
     val crashReportDiskFootprintBytes: Long = 0L,
 )
@@ -103,6 +105,9 @@ fun DiagnosticsRoute(
     platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
     onExportDiagnosticBundle: (() -> Unit)? = null,
     exportInProgress: Boolean = false,
+    diagnosticVerboseEnabled: Boolean = false,
+    onDiagnosticVerboseEnabledChange: ((Boolean) -> Unit)? = null,
+    diagnosticVerboseUpdating: Boolean = false,
     onClearCrashReports: (() -> Unit)? = null,
     clearCrashReportsInProgress: Boolean = false,
 ) {
@@ -168,6 +173,21 @@ fun DiagnosticsRoute(
                 appStringResource(AppStrings.diagnostics_label_crash_report_disk_footprint),
                 formatDiagnosticBytes(platformDiagnostics.crashReportDiskFootprintBytes),
             )
+            if (platformDiagnostics.activeLogLevel.isNotBlank()) {
+                InfoRow(
+                    appStringResource(AppStrings.diagnostics_label_log_capture_level),
+                    platformDiagnostics.activeLogLevel,
+                )
+            }
+            if (onDiagnosticVerboseEnabledChange != null) {
+                YanamixSwitchRow(
+                    title = appStringResource(AppStrings.diagnostics_verbose_logging_title),
+                    summary = appStringResource(AppStrings.diagnostics_verbose_logging_summary),
+                    checked = diagnosticVerboseEnabled,
+                    onCheckedChange = onDiagnosticVerboseEnabledChange,
+                    enabled = !diagnosticVerboseUpdating,
+                )
+            }
             if (onExportDiagnosticBundle != null) {
                 var isExportFocused by remember { mutableStateOf(false) }
                 YanamixButton(

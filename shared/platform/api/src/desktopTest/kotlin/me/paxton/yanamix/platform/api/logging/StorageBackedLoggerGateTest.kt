@@ -4,8 +4,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,7 +74,7 @@ class StorageBackedLoggerGateTest {
         assertFalse(controller.diagnosticVerboseEnabled.value)
 
         // 开启诊断 Verbose 覆盖并持久化
-        controller.setDiagnosticVerboseEnabled(true)
+        assertTrue(controller.setDiagnosticVerboseEnabled(true))
         assertEquals(LogLevel.Verbose, controller.currentLevel)
         assertTrue(controller.diagnosticVerboseEnabled.value)
         assertEquals(true, settings.readBoolean(LogLevelController.DIAGNOSTIC_VERBOSE_OVERRIDE_KEY))
@@ -88,10 +90,60 @@ class StorageBackedLoggerGateTest {
         assertTrue(restarted.diagnosticVerboseEnabled.value)
 
         // 关闭覆盖后干净恢复为默认 Info
-        restarted.setDiagnosticVerboseEnabled(false)
+        assertTrue(restarted.setDiagnosticVerboseEnabled(false))
         assertEquals(LogLevel.Info, restarted.currentLevel)
         assertFalse(restarted.diagnosticVerboseEnabled.value)
         assertEquals(false, settings.readBoolean(LogLevelController.DIAGNOSTIC_VERBOSE_OVERRIDE_KEY))
+    }
+
+    @Test
+    fun setDiagnosticVerboseEnabledCatchesPersistenceFailureAppliesInMemoryOverrideAndReportsFailure() = runBlocking {
+        val reportedFailures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        val failingStore = object : SettingsStore {
+            override suspend fun readString(key: String): String? = null
+            override suspend fun writeString(key: String, value: String?) = Unit
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) {
+                throw IllegalStateException("disk full")
+            }
+        }
+        val controller = LogLevelController(
+            defaultLevel = LogLevel.Info,
+            settingsStore = failingStore,
+            onFailure = { message, error -> reportedFailures += message to error },
+        )
+
+        val persisted = controller.setDiagnosticVerboseEnabled(true)
+
+        assertFalse(persisted, "持久化失败时应返回 false")
+        assertEquals(LogLevel.Verbose, controller.currentLevel, "持久化失败仍应立即应用内存态 Verbose 级别")
+        assertTrue(controller.diagnosticVerboseEnabled.value)
+        assertEquals(1, reportedFailures.size)
+        assertTrue(reportedFailures.single().second is IllegalStateException)
+    }
+
+    @Test
+    fun setDiagnosticVerboseEnabledRethrowsCancellationException() = runBlocking {
+        val reportedFailures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        val cancellingStore = object : SettingsStore {
+            override suspend fun readString(key: String): String? = null
+            override suspend fun writeString(key: String, value: String?) = Unit
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) {
+                throw CancellationException("cancelled write")
+            }
+        }
+        val controller = LogLevelController(
+            defaultLevel = LogLevel.Info,
+            settingsStore = cancellingStore,
+            onFailure = { message, error -> reportedFailures += message to error },
+        )
+
+        assertFailsWith<CancellationException> {
+            controller.setDiagnosticVerboseEnabled(true)
+        }
+        assertTrue(reportedFailures.isEmpty(), "CancellationException 不应走 onFailure")
+        assertEquals(LogLevel.Info, controller.currentLevel)
     }
 
     @Test

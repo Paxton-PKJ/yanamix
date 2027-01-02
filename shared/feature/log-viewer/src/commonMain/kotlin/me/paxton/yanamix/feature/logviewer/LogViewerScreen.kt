@@ -86,6 +86,7 @@ fun LogViewerScreen(
     onToggleDomain: (LogDomain) -> Unit = {},
     onClearDomainSelection: () -> Unit = {},
     onRetry: (() -> Unit)? = null,
+    activeCaptureMinLevel: LogLevel? = null,
 ) {
     // 渲染顶栏按钮（清空日志的确认对话框随清空按钮一起在 LogViewerTrailingActions 内）
     trailingActions()
@@ -124,6 +125,7 @@ fun LogViewerScreen(
                     onQueryChange = onQueryTextChange,
                     onToggleDomain = onToggleDomain,
                     onClearDomainSelection = onClearDomainSelection,
+                    activeCaptureMinLevel = activeCaptureMinLevel,
                 )
 
                 Spacer(Modifier.height(8.dp))
@@ -234,12 +236,31 @@ private fun AppLogFilterBar(
     onQueryChange: (String) -> Unit,
     onToggleDomain: (LogDomain) -> Unit,
     onClearDomainSelection: () -> Unit,
+    activeCaptureMinLevel: LogLevel? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val filterLevel = state.filterLevel
+        val summaryText = when {
+            filterLevel != null && activeCaptureMinLevel != null && filterLevel < activeCaptureMinLevel ->
+                appStringResource(
+                    AppStrings.log_viewer_total_count_filtered_gated,
+                    state.totalCount,
+                    filterLevel.displayName,
+                    activeCaptureMinLevel.displayName,
+                )
+            filterLevel != null ->
+                appStringResource(AppStrings.log_viewer_total_count_filtered, state.totalCount, filterLevel.displayName)
+            activeCaptureMinLevel != null && activeCaptureMinLevel > LogLevel.Verbose ->
+                appStringResource(
+                    AppStrings.log_viewer_total_count_capture_level,
+                    state.totalCount,
+                    activeCaptureMinLevel.displayName,
+                )
+            else ->
+                appStringResource(AppStrings.log_viewer_total_count, state.totalCount)
+        }
         Text(
-            text = state.filterLevel?.let { level ->
-                appStringResource(AppStrings.log_viewer_total_count_filtered, state.totalCount, level.displayName)
-            } ?: appStringResource(AppStrings.log_viewer_total_count, state.totalCount),
+            text = summaryText,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

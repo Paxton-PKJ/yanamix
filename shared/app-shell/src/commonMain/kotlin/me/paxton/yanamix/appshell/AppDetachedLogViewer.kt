@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
@@ -153,6 +155,7 @@ internal fun AppDetachedLogViewerHost(
     networkState: NetworkState? = null,
     logStorage: LogStorage? = null,
     mpvLogStore: MpvLogStore? = null,
+    logLevelController: LogLevelController? = null,
 ) {
     var logViewerDetached by state.detachedState
     val logViewerFocusRequest by state.focusRequestState
@@ -180,6 +183,7 @@ internal fun AppDetachedLogViewerHost(
             globalTheme.seed,
             globalTheme.amoledBlack,
             uiFormFactor,
+            logLevelController,
         ) {
             DetachedWindowSpec(
                 title = detachedTitle,
@@ -223,6 +227,7 @@ internal fun AppDetachedLogViewerHost(
                                 } else {
                                     null
                                 }
+                                val activeCaptureMinLevel = logLevelController?.minLevel?.collectAsState()?.value
                                 DetachedLogViewerContent(
                                     holder = detachedHolder.app,
                                     alwaysOnTop = logViewerAlwaysOnTop,
@@ -234,6 +239,7 @@ internal fun AppDetachedLogViewerHost(
                                         null
                                     },
                                     exportInProgress = exportController?.exportInProgress == true,
+                                    activeCaptureMinLevel = activeCaptureMinLevel,
                                 )
                                 if (exportController != null) {
                                     DiagnosticExportSavedDialogHost(exportController)

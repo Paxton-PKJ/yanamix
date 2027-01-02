@@ -53,6 +53,7 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -152,6 +153,7 @@ internal class AppRouteHostDependencies(
     val mpvLogStore: MpvLogStore?,
     val snackbarManager: AppSnackbarManager,
     val detachedWindowRenderer: DetachedWindowRenderer?,
+    val logLevelController: LogLevelController? = null,
     val appLogger: AppLogger? = null,
 )
 
@@ -398,6 +400,7 @@ internal fun AppRouteHost(
                 logStorage = dependencies.logStorage,
                 mpvLogStore = dependencies.mpvLogStore,
                 snackbarManager = dependencies.snackbarManager,
+                logLevelController = dependencies.logLevelController,
             )
         }
         // 关于页：只读信息子页，从设置页进入。版本号来自构建期生成的 YanamixAppVersion，
@@ -505,6 +508,7 @@ internal fun AppRouteHost(
                 snackbarManager = dependencies.snackbarManager,
                 currentRouteState = state.currentRouteState,
                 detachedWindowRenderer = dependencies.detachedWindowRenderer,
+                logLevelController = dependencies.logLevelController,
                 appLogger = dependencies.appLogger,
             )
         }

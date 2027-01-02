@@ -57,6 +57,7 @@ fun LogViewerRoute(
     mpvHolder: MpvLogViewerStateHolder? = null,
     source: LogViewerSource = LogViewerSource.App,
     onSourceSelected: (LogViewerSource) -> Unit = {},
+    activeCaptureMinLevel: LogLevel? = null,
 ) {
     // 首次加载已移至 Holder init 块，避免切换标签回到页面时因重组重入触发额外加载。
     // 暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
@@ -70,13 +71,21 @@ fun LogViewerRoute(
         // 记录过同一个坑）。
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             when (source) {
-                LogViewerSource.App -> AppLogViewerBody(holder = holder, trailingActions = trailingActions)
+                LogViewerSource.App -> AppLogViewerBody(
+                    holder = holder,
+                    trailingActions = trailingActions,
+                    activeCaptureMinLevel = activeCaptureMinLevel,
+                )
                 LogViewerSource.Mpv -> if (mpvHolder != null) {
                     MpvLogViewerBody(holder = mpvHolder)
                 } else {
                     // 理论不可达（无 mpvHolder 时切换器不显示，选中态无从变成 Mpv），但仍回落到应用日志
                     // 而不是抛异常或留空白页：日志查看器是排查工具，它自己先崩溃最没有价值。
-                    AppLogViewerBody(holder = holder, trailingActions = trailingActions)
+                    AppLogViewerBody(
+                        holder = holder,
+                        trailingActions = trailingActions,
+                        activeCaptureMinLevel = activeCaptureMinLevel,
+                    )
                 }
             }
         }
@@ -87,6 +96,7 @@ fun LogViewerRoute(
 private fun AppLogViewerBody(
     holder: LogViewerStateHolder,
     trailingActions: @Composable () -> Unit,
+    activeCaptureMinLevel: LogLevel? = null,
 ) {
     val state by holder.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -98,6 +108,7 @@ private fun AppLogViewerBody(
         onToggleDomain = { domain -> scope.launch { holder.toggleDomain(domain) } },
         onClearDomainSelection = { scope.launch { holder.clearDomainSelection() } },
         onRetry = { scope.launch { holder.load() } },
+        activeCaptureMinLevel = activeCaptureMinLevel,
     )
 }
 
@@ -170,6 +181,7 @@ fun LogViewerTrailingActions(
     onExportLogs: (() -> Unit)? = null,
     exportInProgress: Boolean = false,
     showLevelFilter: Boolean = true,
+    activeCaptureMinLevel: LogLevel? = null,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
@@ -251,8 +263,17 @@ fun LogViewerTrailingActions(
                         },
                     )
                     LogLevel.entries.forEach { level ->
+                        val isGated = activeCaptureMinLevel != null && level < activeCaptureMinLevel
                         DropdownMenuItem(
-                            text = { Text(level.displayName) },
+                            text = {
+                                Text(
+                                    if (isGated) {
+                                        appStringResource(AppStrings.log_viewer_level_not_captured, level.displayName)
+                                    } else {
+                                        level.displayName
+                                    },
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = level.icon,
