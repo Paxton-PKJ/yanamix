@@ -272,6 +272,89 @@ class SettingsInfoLoggingTest {
         assertFalse(mpvEntry.message.contains("very-secret-key"), "Must not log raw mpv options text")
     }
 
+    @Test
+    fun failedReadsAndWritesDoNotEmitSettingsUpdatedInfoLogs() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val logger = RecordingLogger()
+        val failure = IllegalStateException("disk full")
+        val reported = mutableListOf<Throwable>()
+        val writeErrors = SettingsWriteErrors(logger = logger) { reported += it }
+        val scope = TestScope(dispatcher)
+
+        val failingSettingsStore = object : SettingsStore {
+            override suspend fun readString(key: String): String? = "ja"
+            override suspend fun writeString(key: String, value: String?) = throw failure
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = throw failure
+        }
+        val failingRepo = FakeSettingsRepository(
+            initialAggregationEnabled = false,
+            initialFrostedBackdropBlurDp = 32f,
+            writeFailure = failure,
+        )
+        val settingsHolder = SettingsStateHolder(
+            settingsStore = failingSettingsStore,
+            settingsRepository = failingRepo,
+            cacheMaintenance = object : CacheMaintenance {
+                override suspend fun clearAll(): CacheClearResult = CacheClearResult(CacheComponent.entries.toSet())
+                override suspend fun measure(): CacheSizeMeasurement = CacheSizeMeasurement(
+                    clearable = ClearableCacheSizeMeasurement(0L, 0L, 0L, 0L),
+                    userContent = UserContentSizeMeasurement(0L, 0L),
+                )
+            },
+            scope = scope,
+            ioDispatcher = dispatcher,
+            writeErrors = writeErrors,
+        )
+        val appearanceHolder = AppearanceStateHolder(
+            repository = failingRepo,
+            scope = scope,
+            writeErrors = writeErrors,
+        )
+        val failingWriteEngineRepo = object : PlayerEngineSettingsRepository {
+            private val initial = PlayerEngineSettings(mpvOptionsText = "initial=yes")
+            override suspend fun getSettings(): PlayerEngineSettings = initial
+            override suspend fun setSettings(settings: PlayerEngineSettings) = throw failure
+            override suspend fun updateSettings(
+                transform: (PlayerEngineSettings) -> PlayerEngineSettings,
+            ): PlayerEngineSettings = throw failure
+            override fun observeSettings(): Flow<PlayerEngineSettings> = MutableStateFlow(initial)
+        }
+        val failingLoadEngineRepo = object : PlayerEngineSettingsRepository {
+            override suspend fun getSettings(): PlayerEngineSettings = throw failure
+            override suspend fun setSettings(settings: PlayerEngineSettings) = throw failure
+            override suspend fun updateSettings(
+                transform: (PlayerEngineSettings) -> PlayerEngineSettings,
+            ): PlayerEngineSettings = throw failure
+            override fun observeSettings(): Flow<PlayerEngineSettings> = MutableStateFlow(PlayerEngineSettings())
+        }
+        val writeFailEngineHolder = PlayerEngineSettingsStateHolder(failingWriteEngineRepo, scope, writeErrors)
+        val loadFailEngineHolder = PlayerEngineSettingsStateHolder(failingLoadEngineRepo, scope, writeErrors)
+        advanceUntilIdle()
+
+        settingsHolder.setAggregationEnabled(true)
+        settingsHolder.selectPreferredAudioLanguage("en")
+        settingsHolder.selectPreferredSubtitleLanguage("fr")
+        appearanceHolder.setAmoledBlack(true)
+        appearanceHolder.previewFrostedBackdropBlurDp(64f)
+        appearanceHolder.commitFrostedPreviews()
+        writeFailEngineHolder.setMpvOptionsText("updated=yes")
+        loadFailEngineHolder.setMpvOptionsText("blocked=yes")
+        advanceUntilIdle()
+
+        assertTrue(
+            logger.infoEntries().isEmpty(),
+            "Failed settings reads/writes must not emit Info logs, got: ${logger.infoEntries()}",
+        )
+        assertEquals(7, reported.size)
+        val settingsContent = settingsHolder.state.value as SettingsUiState.Content
+        assertFalse(settingsContent.aggregationEnabled)
+        assertEquals("ja", settingsContent.preferredAudioLanguage)
+        assertEquals("ja", settingsContent.preferredSubtitleLanguage)
+        assertEquals(32f, appearanceHolder.state.value.frostedBackdropBlurDp)
+        assertEquals("initial=yes", writeFailEngineHolder.settings.value.mpvOptionsText)
+    }
+
     private class InMemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
