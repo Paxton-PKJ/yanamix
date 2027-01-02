@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogEntry
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevel
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSnapshot
@@ -109,6 +112,7 @@ class MpvLogViewerStateHolder(
     private val store: MpvLogStore,
     scope: CoroutineScope,
     private val workDispatcher: CoroutineContext = Dispatchers.Default,
+    private val logger: AppLogger? = null,
 ) {
     private val _state = MutableStateFlow<MpvLogViewerUiState>(MpvLogViewerUiState.Loading)
     val state: StateFlow<MpvLogViewerUiState> = _state.asStateFlow()
@@ -226,6 +230,15 @@ class MpvLogViewerStateHolder(
             store.clear()
             val content = readContent(filter)
             if (generation == readGeneration) _state.value = content
+            logger?.log(
+                level = LogLevel.Info,
+                tag = "MpvLogViewerStateHolder",
+                message = "mpv logs cleared",
+                context = LogContext(
+                    operation = "mpv_logs_cleared",
+                    extras = mapOf(LogContext.EXTRA_DIAGNOSTIC_OUTCOME to "cleared"),
+                ),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

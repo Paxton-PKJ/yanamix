@@ -35,6 +35,8 @@ import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.feature.settings.launchSettingsWrite
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
 import me.paxton.yanamix.feature.settings.MpvOptionsEditorScreen
@@ -158,6 +160,18 @@ internal class MpvOptionsEditorState(
         // 写入失败时留在本页（草稿仍在）并经 Snackbar 提示，成功才返回；经 updateSettings 原子合并，不覆盖 videoEnhancementMode。
         appScope.launchSettingsWrite(writeErrors, "AppShell", "saveMpvOptions") {
             repository.updateSettings { it.copy(mpvOptionsText = textToSave) }
+            val lineCount = if (textToSave.isEmpty()) 0 else textToSave.count { it == '\n' } + 1
+            val summary = "lines=$lineCount,chars=${textToSave.length}"
+            writeErrors.reportInfo(
+                tag = "AppShell",
+                operation = "setting_mpv_options_updated",
+                message = "Setting updated: mpv_options ($summary)",
+                domain = LogDomain.Playback,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "mpv_options",
+                    LogContext.EXTRA_SETTING_VALUE to summary,
+                ),
+            )
             onSuccess()
         }
     }

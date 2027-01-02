@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.domain.server.ServerProfile
 
@@ -70,6 +73,7 @@ enum class NavTransition { None, Replace, TabSwitch, Push, Pop }
  */
 class AppNavigationState(
     private val holderScope: CoroutineScope,
+    private val logger: AppLogger? = null,
 ) {
 
     private val _currentRoute = MutableStateFlow<AppRoute>(AppRoute.Splash)
@@ -172,6 +176,8 @@ class AppNavigationState(
     }
 
     fun navigateTo(route: AppRoute) {
+        val previousRoute = _currentRoute.value
+        val previousPlayerOverlay = playerOverlay
         when {
             route is AppRoute.Splash -> {
                 // 回到 Splash 前置态（启动期语义）：离开标签系统，清覆盖层。标签栈保留但不再可见。
@@ -215,6 +221,24 @@ class AppNavigationState(
             }
         }
         recompute()
+        val nextRoute = _currentRoute.value
+        val transition = _lastTransition.value
+        if (transition == NavTransition.None && nextRoute == previousRoute) return
+        val operation = when {
+            route is AppRoute.Player -> "nav_player_open"
+            previousPlayerOverlay != null && playerOverlay == null -> "nav_player_close"
+            transition == NavTransition.TabSwitch -> "nav_tab_switch"
+            transition == NavTransition.Replace -> "nav_replace"
+            else -> "nav_push"
+        }
+        logNavigationEvent(
+            operation = operation,
+            message = "Navigated from ${routeName(previousRoute)} to ${routeName(nextRoute)} ($transition)",
+            from = previousRoute,
+            to = nextRoute,
+            transition = transition,
+            tab = activeTabRef,
+        )
     }
 
     /**
@@ -230,11 +254,20 @@ class AppNavigationState(
      * @param route 要压入的子页路由（非顶层 root 路由）。
      */
     fun navigateToInTab(tab: NavTab, route: AppRoute) {
+        val previousRoute = _currentRoute.value
         playerOverlay = null
         activeTabRef = tab
         tabStacks.getValue(tab).add(newEntry(route))
         _lastTransition.value = NavTransition.TabSwitch
         recompute()
+        logNavigationEvent(
+            operation = "nav_tab_push",
+            message = "Navigated from ${routeName(previousRoute)} to ${routeName(_currentRoute.value)} (TabSwitch)",
+            from = previousRoute,
+            to = _currentRoute.value,
+            transition = NavTransition.TabSwitch,
+            tab = tab,
+        )
     }
 
     /**
@@ -249,6 +282,7 @@ class AppNavigationState(
      * 无横向滑动 / 淡入淡出切换动画。
      */
     fun replaceCurrent(route: AppRoute) {
+        val previousRoute = _currentRoute.value
         if (route is AppRoute.Player) {
             playerOverlay = route
         } else {
@@ -259,14 +293,31 @@ class AppNavigationState(
         }
         _lastTransition.value = NavTransition.None
         recompute()
+        logNavigationEvent(
+            operation = "nav_replace_current",
+            message = "Replaced route ${routeName(previousRoute)} with ${routeName(_currentRoute.value)}",
+            from = previousRoute,
+            to = _currentRoute.value,
+            transition = NavTransition.None,
+            tab = activeTabRef,
+        )
     }
 
     fun goBack(): Boolean {
+        val previousRoute = _currentRoute.value
         // 全屏播放覆盖层优先出栈（退出播放）。
         if (playerOverlay != null) {
             playerOverlay = null
             _lastTransition.value = NavTransition.Pop
             recompute()
+            logNavigationEvent(
+                operation = "nav_player_close",
+                message = "Closed player overlay to ${routeName(_currentRoute.value)}",
+                from = previousRoute,
+                to = _currentRoute.value,
+                transition = NavTransition.Pop,
+                tab = activeTabRef,
+            )
             return true
         }
         // 只弹当前活动标签栈；到根不跨标签（ADR-0032 §1），交还系统。
@@ -278,6 +329,14 @@ class AppNavigationState(
         val popped = stack.removeAt(stack.lastIndex)
         _lastTransition.value = NavTransition.Pop
         recompute()
+        logNavigationEvent(
+            operation = "nav_pop",
+            message = "Navigated back from ${routeName(previousRoute)} to ${routeName(_currentRoute.value)}",
+            from = previousRoute,
+            to = _currentRoute.value,
+            transition = NavTransition.Pop,
+            tab = tab,
+        )
         // 延迟释放该条目的 feature Holder，等待 pop 动画完成（典型动画时长 300ms，预留 400ms）。
         // 立即释放会导致正在滑出的页面 Holder 被销毁，状态变回 Loading，用户看到"正在加载详情..."。
         retireEntry(popped)
@@ -297,6 +356,13 @@ class AppNavigationState(
         // Player 的 mediaRef 绑定具体服务器；换服务器时其内容已失效，清覆盖层。
         playerOverlay = null
         recompute()
+        logNavigationEvent(
+            operation = "nav_active_server_changed",
+            message = "Navigation active server changed",
+            to = _currentRoute.value,
+            tab = activeTabRef,
+            extras = mapOf(LogContext.EXTRA_SERVER_ID to server.id.value),
+        )
     }
 
     /**
@@ -304,12 +370,22 @@ class AppNavigationState(
      * 不自动选择其他服务器。取消侧边栏钉选不调用本方法，因为钉选状态与活动服务器身份彼此独立。
      */
     fun clearActiveServer() {
+        val previousServerId = _activeServer.value?.id
         _activeServer.value = null
         clearToRoot(NavTab.Library)
         clearToRoot(NavTab.Favorites)
         clearToRoot(NavTab.Search)
         playerOverlay = null
         recompute()
+        if (previousServerId != null) {
+            logNavigationEvent(
+                operation = "nav_active_server_cleared",
+                message = "Navigation active server cleared",
+                to = _currentRoute.value,
+                tab = activeTabRef,
+                extras = mapOf(LogContext.EXTRA_SERVER_ID to previousServerId.value),
+            )
+        }
     }
 
     /**
@@ -319,12 +395,51 @@ class AppNavigationState(
      * Library 顶层，避免壳层渲染已隐藏的顶层项。
      */
     fun clearAggregateHistory() {
+        val hadChildren = tabStacks.getValue(NavTab.AggregateHistory).size > 1
+        val wasActive = activeTabRef == NavTab.AggregateHistory
         clearToRoot(NavTab.AggregateHistory)
-        if (activeTabRef == NavTab.AggregateHistory) {
+        if (wasActive) {
             activeTabRef = NavTab.Library
             _lastTransition.value = NavTransition.TabSwitch
         }
         recompute()
+        if (hadChildren || wasActive) {
+            logNavigationEvent(
+                operation = "nav_aggregate_history_cleared",
+                message = "Cleared aggregate history stack",
+                to = _currentRoute.value,
+                tab = activeTabRef,
+            )
+        }
+    }
+
+    private fun routeName(route: AppRoute): String = route::class.simpleName ?: "UnknownRoute"
+
+    private fun logNavigationEvent(
+        operation: String,
+        message: String,
+        from: AppRoute? = null,
+        to: AppRoute? = null,
+        transition: NavTransition? = null,
+        tab: NavTab? = null,
+        extras: Map<String, String> = emptyMap(),
+    ) {
+        val mergedExtras = buildMap {
+            from?.let { put(LogContext.EXTRA_NAV_FROM, routeName(it)) }
+            to?.let { put(LogContext.EXTRA_NAV_TO, routeName(it)) }
+            transition?.let { put(LogContext.EXTRA_NAV_TRANSITION, it.name) }
+            tab?.let { put(LogContext.EXTRA_NAV_TAB, it.name) }
+            putAll(extras)
+        }
+        logger?.log(
+            level = LogLevel.Info,
+            tag = "AppNavigationState",
+            message = message,
+            context = LogContext(
+                operation = operation,
+                extras = mergedExtras,
+            ),
+        )
     }
 
     /** 原地弹回 root，保栈与 root 身份；被丢弃子页的 Holder 在既有退场窗口后释放。 */

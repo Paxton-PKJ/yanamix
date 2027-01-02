@@ -22,6 +22,8 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.ui.foundation.text.FontPickFailureReason
 import me.paxton.yanamix.ui.foundation.text.FontPickResult
@@ -94,11 +96,27 @@ class DanmakuSettingsStateHolder(
         expectedCount = sourceTargets.count { it.occurrence != null && it.matches(target.entry) },
     )
 
-    private fun launchWrite(operation: String, write: suspend () -> Unit) = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+    private fun launchWrite(
+        operation: String,
+        settingKey: String,
+        settingValue: () -> String,
+        write: suspend () -> Unit,
+    ) = scope.launch(start = CoroutineStart.UNDISPATCHED) {
         currentCoroutineContext().ensureActive()
         operations.withLock {
             try {
                 write()
+                val valueSummary = settingValue()
+                writeErrors.reportInfo(
+                    tag = "DanmakuSettingsStateHolder",
+                    operation = "settings_updated",
+                    message = "Updated setting $settingKey=$valueSummary",
+                    domain = LogDomain.Danmaku,
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to settingKey,
+                        LogContext.EXTRA_SETTING_VALUE to valueSummary,
+                    ),
+                )
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
@@ -181,7 +199,9 @@ class DanmakuSettingsStateHolder(
 
     fun toggleEnabled(enabled: Boolean) {
         edit { it.copy(enabled = enabled) }
-        launchWrite("弹幕总开关") { persistConfig { it.copy(enabled = enabled) } }
+        launchWrite("弹幕总开关", "danmaku_enabled", { enabled.toString() }) {
+            persistConfig { it.copy(enabled = enabled) }
+        }
     }
 
     fun toggleSource(index: Int, enabled: Boolean) {
@@ -191,7 +211,7 @@ class DanmakuSettingsStateHolder(
                 if (row.target === target) row.copy(entry = row.entry.copy(enabled = enabled)) else row
             }
         }
-        launchWrite("弹幕源开关") {
+        launchWrite("弹幕源开关", "danmaku_source_enabled", { "${target.entry.providerId}:$enabled" }) {
             danmakuSettingsRepository.updateSources { sources ->
                 val targetIndex = sourceIndex(target, sources)
                 sources.mapIndexed { i, source -> if (i == targetIndex) source.copy(enabled = enabled) else source }
@@ -203,7 +223,7 @@ class DanmakuSettingsStateHolder(
         val target = sourceRows[index].target
         if (target.entry.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID) return
         editSources { rows -> rows.filterNot { it.target === target } }
-        launchWrite("删除弹幕源") {
+        launchWrite("删除弹幕源", "danmaku_source_deleted", { target.entry.providerId }) {
             var deletedOccurrence: Int? = null
             danmakuSettingsRepository.updateSources { sources ->
                 deletedOccurrence = target.storedOccurrence()
@@ -232,7 +252,8 @@ class DanmakuSettingsStateHolder(
         )
         val target = SourceTarget(entry)
         editSources { it + SourceRow(target, entry) }
-        launchWrite("添加弹幕源") {
+        val sanitizedHost = sanitizeDanmakuSourceHost(address)
+        launchWrite("添加弹幕源", "danmaku_source_added", { "$providerId:$sanitizedHost" }) {
             val persisted = danmakuSettingsRepository.updateSources { it + entry }
             target.occurrence = persisted.count { target.matches(it) } - 1
             sourceTargets += target
@@ -244,7 +265,8 @@ class DanmakuSettingsStateHolder(
      */
     fun saveDandanplayCredentials(appId: String, appSecret: String) {
         edit { it.copy(dandanplayAppId = appId, dandanplayAppSecret = appSecret) }
-        launchWrite("弹幕源凭证") {
+        val summary = "has_app_id=${appId.isNotBlank()},has_app_secret=${appSecret.isNotBlank()}"
+        launchWrite("弹幕源凭证", "danmaku_credentials", { summary }) {
             tokenStore.write(DANDANPLAY_TOKEN_KEY_APP_ID, appId.ifBlank { null })
             tokenStore.write(DANDANPLAY_TOKEN_KEY_APP_SECRET, appSecret.ifBlank { null })
         }
@@ -260,7 +282,7 @@ class DanmakuSettingsStateHolder(
             state.copy(blocklist = if (state.blocklist.any { it.pattern == pattern }) state.blocklist
                 else state.blocklist + BlocklistEntry(pattern = pattern, isRegex = isRegex, enabled = true))
         }
-        launchWrite("添加弹幕屏蔽词") {
+        launchWrite("添加弹幕屏蔽词", "danmaku_blocklist_added", { "isRegex=$isRegex,length=${pattern.length}" }) {
             danmakuSettingsRepository.updateBlocklist { entries ->
                 if (entries.any { it.pattern == pattern }) entries else entries + BlocklistEntry(pattern, isRegex)
             }
@@ -269,7 +291,7 @@ class DanmakuSettingsStateHolder(
 
     fun removeBlocklistEntry(pattern: String) {
         edit { state -> state.copy(blocklist = state.blocklist.filterNot { it.pattern == pattern }) }
-        launchWrite("删除弹幕屏蔽词") {
+        launchWrite("删除弹幕屏蔽词", "danmaku_blocklist_removed", { "length=${pattern.length}" }) {
             danmakuSettingsRepository.updateBlocklist { entries -> entries.filterNot { it.pattern == pattern } }
         }
     }
@@ -280,7 +302,7 @@ class DanmakuSettingsStateHolder(
                 if (entry.pattern == pattern) entry.copy(enabled = enabled) else entry
             })
         }
-        launchWrite("弹幕屏蔽词开关") {
+        launchWrite("弹幕屏蔽词开关", "danmaku_blocklist_toggled", { "enabled=$enabled,length=${pattern.length}" }) {
             danmakuSettingsRepository.updateBlocklist { entries ->
                 entries.map { if (it.pattern == pattern) it.copy(enabled = enabled) else it }
             }
@@ -351,7 +373,7 @@ class DanmakuSettingsStateHolder(
         val entry = DanmakuFontEntry(id = id, displayName = displayName, fileName = storedFileName)
         // 先乐观更新列表 + 清错误，再异步写盘；写盘失败回滚并显式报错。
         edit { it.copy(fonts = it.fonts + entry, fontError = null) }
-        launchWrite("导入弹幕字体") {
+        launchWrite("导入弹幕字体", "danmaku_font_imported", { "id=$id,ext=$ext" }) {
             try {
                 withContext(Dispatchers.IO) {
                     danmakuFontStore.saveFont(storedFileName, bytes)
@@ -381,7 +403,7 @@ class DanmakuSettingsStateHolder(
                 fontError = null,
             )
         }
-        launchWrite("删除弹幕字体") {
+        launchWrite("删除弹幕字体", "danmaku_font_deleted", { id }) {
             var target: DanmakuFontEntry? = null
             danmakuSettingsRepository.updateFonts { fonts ->
                 target = fonts.firstOrNull { it.id == id }
@@ -401,7 +423,9 @@ class DanmakuSettingsStateHolder(
      */
     fun selectFont(id: String?) {
         edit { it.copy(fontId = id) }
-        launchWrite("选择弹幕字体") { persistConfig { it.copy(fontId = id) } }
+        launchWrite("选择弹幕字体", "danmaku_font_selected", { id ?: "default" }) {
+            persistConfig { it.copy(fontId = id) }
+        }
     }
 
     /** 清除字体导入/删除的即时错误提示。 */
@@ -441,4 +465,15 @@ private fun AppDisplayLanguage.preferredFontLanguageId(): Int? = when (this) {
     AppDisplayLanguage.Japanese -> 0x0411 // ja
     AppDisplayLanguage.Korean -> 0x0412 // ko
     else -> null
+}
+
+private fun sanitizeDanmakuSourceHost(rawAddress: String): String {
+    val trimmed = rawAddress.trim()
+    val schemeIndex = trimmed.indexOf("://")
+    if (schemeIndex <= 0) return "[REDACTED]"
+    val scheme = trimmed.substring(0, schemeIndex).lowercase()
+    val afterScheme = trimmed.substring(schemeIndex + 3)
+    val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    val hostPort = authority.substringAfterLast('@')
+    return if (hostPort.isNotBlank()) "$scheme://$hostPort" else "[REDACTED]"
 }

@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
 /**
@@ -45,6 +47,27 @@ class SettingsWriteErrors(
     fun logSanitizedWrite(tag: String, operation: String, error: Throwable) {
         val errorType = error::class.simpleName ?: "Throwable"
         logger?.log(LogLevel.Error, tag, "设置写入失败: $operation (type=$errorType)", cause = null)
+    }
+
+    /** Records a structured Info breadcrumb after a setting edit or maintenance action succeeds. */
+    fun reportInfo(
+        tag: String,
+        operation: String,
+        message: String,
+        domain: LogDomain? = null,
+        extras: Map<String, String>? = null,
+    ) {
+        logger?.log(
+            level = LogLevel.Info,
+            tag = tag,
+            message = message,
+            cause = null,
+            context = LogContext(
+                domain = domain,
+                operation = operation,
+                extras = extras,
+            ),
+        )
     }
 }
 
