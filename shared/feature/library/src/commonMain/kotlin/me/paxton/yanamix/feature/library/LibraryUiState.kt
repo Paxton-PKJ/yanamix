@@ -43,7 +43,8 @@ data class LibraryCategoryUi(
 
 data class LibraryLoadFailure(
     val source: LibraryLoadFailureSource,
-    val message: String,
+    val error: DomainError? = null,
+    val messageText: UiText? = null,
     val libraryName: String? = null,
     val libraryId: me.paxton.yanamix.domain.id.LibraryId? = null,
 )
@@ -78,7 +79,7 @@ sealed interface LibraryUiState {
     ) : LibraryUiState
     data object Empty : LibraryUiState
     data class Error(
-        val message: String,
+        val error: DomainError? = null,
         val messageText: UiText? = null,
     ) : LibraryUiState
 }

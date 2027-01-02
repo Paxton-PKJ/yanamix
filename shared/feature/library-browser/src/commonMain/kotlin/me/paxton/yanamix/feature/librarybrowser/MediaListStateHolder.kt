@@ -134,7 +134,7 @@ class MediaListStateHolder(
             }
             failure != null -> {
                 _state.value = current?.copy(isRefreshing = false)
-                    ?: MediaListUiState.Error(failure.message)
+                    ?: MediaListUiState.Error(failure)
             }
             resource.lastLoadedAt != null -> {
                 _state.value = MediaListUiState.Content(

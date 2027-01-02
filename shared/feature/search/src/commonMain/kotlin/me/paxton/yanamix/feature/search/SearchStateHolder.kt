@@ -237,7 +237,7 @@ class SearchStateHolder(
                         query = query,
                         options = options,
                         preserveOnError = preserveOnError,
-                        message = resolution.message,
+                        messageText = resolution.messageText,
                     )
                 }
                 is FilterOptionsResolution.Loaded -> {
@@ -253,7 +253,7 @@ class SearchStateHolder(
                                 query = query,
                                 options = options,
                                 preserveOnError = preserveOnError,
-                                message = check.message,
+                                messageText = check.messageText,
                             )
                             return@launch
                         }
@@ -300,13 +300,13 @@ class SearchStateHolder(
         data class Active(val value: String) : SessionIdentityRead
         data object LoggedOut : SessionIdentityRead
         data object Unsupported : SessionIdentityRead
-        data class Failed(val message: String) : SessionIdentityRead
+        data class Failed(val messageText: UiText) : SessionIdentityRead
     }
 
     private sealed interface SessionCheckResult {
         data object Valid : SessionCheckResult
         data object Superseded : SessionCheckResult
-        data class Failed(val message: String) : SessionCheckResult
+        data class Failed(val messageText: UiText) : SessionCheckResult
     }
 
     private suspend fun readSessionIdentity(): SessionIdentityRead = try {
@@ -317,19 +317,19 @@ class SearchStateHolder(
             }
             is DomainResult.Failure -> when (result.error) {
                 is DomainError.Unsupported -> SessionIdentityRead.Unsupported
-                else -> SessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
+                else -> SessionIdentityRead.Failed(sessionIdentityReadFailedUiText())
             }
         }
     } catch (error: CancellationException) {
         throw error
     } catch (_: Throwable) {
-        SessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
+        SessionIdentityRead.Failed(sessionIdentityReadFailedUiText())
     }
 
     private suspend fun checkSession(originSession: SessionIdentityRead): SessionCheckResult {
         if (originSession is SessionIdentityRead.Unsupported) return SessionCheckResult.Valid
         return when (val current = readSessionIdentity()) {
-            is SessionIdentityRead.Failed -> SessionCheckResult.Failed(current.message)
+            is SessionIdentityRead.Failed -> SessionCheckResult.Failed(current.messageText)
             is SessionIdentityRead.Unsupported -> SessionCheckResult.Valid
             else -> if (current == originSession) SessionCheckResult.Valid else SessionCheckResult.Superseded
         }
@@ -342,7 +342,7 @@ class SearchStateHolder(
         val current = _state.value
         val nextSuggestions = if (activeSuggestionsRequestId == suggestionsRequestIdAtStart) {
             activeSuggestionsSessionIdentity = null
-            SearchSuggestionUiState.Error(sessionChangedMessage(), sessionChangedUiText())
+            SearchSuggestionUiState.Error(messageText = sessionChangedUiText())
         } else {
             current.suggestions
         }
@@ -351,7 +351,6 @@ class SearchStateHolder(
             options = current.options,
             displayStyle = current.displayStyle,
             suggestions = nextSuggestions,
-            message = sessionChangedMessage(),
             messageText = sessionChangedUiText(),
         )
     }
@@ -361,7 +360,7 @@ class SearchStateHolder(
         query: String,
         options: SearchOptions,
         preserveOnError: SearchUiState.Content?,
-        message: String,
+        messageText: UiText,
     ) {
         if (activeSearchRequestId != requestId) return
         val current = _state.value
@@ -375,8 +374,7 @@ class SearchStateHolder(
                 options = options,
                 displayStyle = current.displayStyle,
                 suggestions = current.suggestions,
-                message = message,
-                messageText = sessionIdentityReadFailedUiText(),
+                messageText = messageText,
             )
         }
     }
@@ -385,15 +383,11 @@ class SearchStateHolder(
         if (activeSuggestionsRequestId != requestId) return
         activeSuggestionsSessionIdentity = null
         _state.value = _state.value.withSuggestions(
-            SearchSuggestionUiState.Error(sessionChangedMessage(), sessionChangedUiText()),
+            SearchSuggestionUiState.Error(messageText = sessionChangedUiText()),
         )
     }
 
-    private fun sessionChangedMessage(): String = "Session changed. Please refresh to retry."
-
     private fun sessionChangedUiText(): UiText = UiText.Resource(AppStrings.error_session_changed_refresh)
-
-    private fun sessionIdentityReadFailedMessage(): String = "Failed to read current session. Please try again."
 
     private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(AppStrings.error_session_identity_read_failed)
 
@@ -417,7 +411,7 @@ class SearchStateHolder(
                     query = query,
                     options = options,
                     preserveOnError = preserveOnError,
-                    message = originSession.message,
+                    messageText = originSession.messageText,
                 )
                 return
             }
@@ -449,7 +443,7 @@ class SearchStateHolder(
             suggestionsSessionChanged -> SearchSuggestionUiState.Loading
             sessionChangedFromPrevious && activeSuggestionsRequestId == suggestionsRequestIdAtStart -> {
                 activeSuggestionsSessionIdentity = null
-                SearchSuggestionUiState.Error(sessionChangedMessage())
+                SearchSuggestionUiState.Error(messageText = sessionChangedUiText())
             }
             else -> _state.value.suggestions
         }
@@ -486,7 +480,7 @@ class SearchStateHolder(
                         return
                     }
                     is SessionCheckResult.Failed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
+                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.messageText)
                         return
                     }
                 }
@@ -496,7 +490,7 @@ class SearchStateHolder(
                         return
                     }
                     is VisibleFilterResult.SessionReadFailed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, filtered.message)
+                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, filtered.messageText)
                         return
                     }
                     is VisibleFilterResult.Filtered -> filtered.items
@@ -509,7 +503,7 @@ class SearchStateHolder(
                         return
                     }
                     is SessionCheckResult.Failed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
+                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.messageText)
                         return
                     }
                 }
@@ -557,7 +551,7 @@ class SearchStateHolder(
                         return
                     }
                     is SessionCheckResult.Failed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
+                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.messageText)
                         return
                     }
                 }
@@ -572,7 +566,7 @@ class SearchStateHolder(
                         options = options,
                         displayStyle = current.displayStyle,
                         suggestions = current.suggestions,
-                        message = result.error.message,
+                        error = result.error,
                     )
                 }
             }
@@ -581,7 +575,7 @@ class SearchStateHolder(
 
     private sealed interface FilterOptionsResolution {
         data object Superseded : FilterOptionsResolution
-        data class SessionReadFailed(val message: String) : FilterOptionsResolution
+        data class SessionReadFailed(val messageText: UiText) : FilterOptionsResolution
         data class Loaded(val state: SearchFilterOptionsUiState) : FilterOptionsResolution
     }
 
@@ -593,7 +587,7 @@ class SearchStateHolder(
         when (val check = checkSession(originSession)) {
             SessionCheckResult.Valid -> Unit
             SessionCheckResult.Superseded -> return FilterOptionsResolution.Superseded
-            is SessionCheckResult.Failed -> return FilterOptionsResolution.SessionReadFailed(check.message)
+            is SessionCheckResult.Failed -> return FilterOptionsResolution.SessionReadFailed(check.messageText)
         }
         return when (result) {
             is DomainResult.Success -> FilterOptionsResolution.Loaded(
@@ -602,7 +596,7 @@ class SearchStateHolder(
             is DomainResult.Failure -> if (result.error.isSuperseded) {
                 FilterOptionsResolution.Superseded
             } else {
-                FilterOptionsResolution.Loaded(SearchFilterOptionsUiState.Error(result.error.message))
+                FilterOptionsResolution.Loaded(SearchFilterOptionsUiState.Error(result.error))
             }
         }
     }
@@ -626,7 +620,7 @@ class SearchStateHolder(
                 return when (val check = checkSession(originSession)) {
                     SessionCheckResult.Valid -> VisibleFilterResult.Filtered(results)
                     SessionCheckResult.Superseded -> VisibleFilterResult.Superseded
-                    is SessionCheckResult.Failed -> VisibleFilterResult.SessionReadFailed(check.message)
+                    is SessionCheckResult.Failed -> VisibleFilterResult.SessionReadFailed(check.messageText)
                 }
             }
             HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
@@ -635,7 +629,7 @@ class SearchStateHolder(
         when (val check = checkSession(originSession)) {
             SessionCheckResult.Valid -> Unit
             SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
+            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.messageText)
         }
         if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(results)
         val unresolvedIds = linkedSetOf<MediaId>()
@@ -650,7 +644,7 @@ class SearchStateHolder(
         when (val check = checkSession(originSession)) {
             SessionCheckResult.Valid -> Unit
             SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
+            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.messageText)
         }
         return VisibleFilterResult.Filtered(
             results.filter { result ->
@@ -667,7 +661,7 @@ class SearchStateHolder(
         when (originSession) {
             is SessionIdentityRead.Failed -> {
                 _state.value = _state.value.withSuggestions(
-                    SearchSuggestionUiState.Error(originSession.message),
+                    SearchSuggestionUiState.Error(messageText = originSession.messageText),
                 )
                 return
             }
@@ -694,7 +688,7 @@ class SearchStateHolder(
                         return
                     }
                     is SessionCheckResult.Failed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(check.message))
+                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(messageText = check.messageText))
                         return
                     }
                 }
@@ -704,7 +698,7 @@ class SearchStateHolder(
                         return
                     }
                     is VisibleFilterResult.SessionReadFailed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(filtered.message))
+                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(messageText = filtered.messageText))
                         return
                     }
                     is VisibleFilterResult.Filtered -> filtered.items
@@ -717,7 +711,7 @@ class SearchStateHolder(
                         return
                     }
                     is SessionCheckResult.Failed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(check.message))
+                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(messageText = check.messageText))
                         return
                     }
                 }
@@ -742,12 +736,12 @@ class SearchStateHolder(
                         return
                     }
                     is SessionCheckResult.Failed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(check.message))
+                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(messageText = check.messageText))
                         return
                     }
                 }
                 _state.value = _state.value.withSuggestions(
-                    SearchSuggestionUiState.Error(result.error.message),
+                    SearchSuggestionUiState.Error(error = result.error),
                 )
             }
         }
@@ -766,7 +760,7 @@ class SearchStateHolder(
                 return when (val check = checkSession(originSession)) {
                     SessionCheckResult.Valid -> VisibleFilterResult.Filtered(suggestions)
                     SessionCheckResult.Superseded -> VisibleFilterResult.Superseded
-                    is SessionCheckResult.Failed -> VisibleFilterResult.SessionReadFailed(check.message)
+                    is SessionCheckResult.Failed -> VisibleFilterResult.SessionReadFailed(check.messageText)
                 }
             }
             HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
@@ -775,7 +769,7 @@ class SearchStateHolder(
         when (val check = checkSession(originSession)) {
             SessionCheckResult.Valid -> Unit
             SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
+            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.messageText)
         }
         if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(suggestions)
         val unresolvedIds = linkedSetOf<MediaId>()
@@ -789,7 +783,7 @@ class SearchStateHolder(
         when (val check = checkSession(originSession)) {
             SessionCheckResult.Valid -> Unit
             SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
+            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.messageText)
         }
         return VisibleFilterResult.Filtered(
             suggestions.filter { suggestion ->
@@ -815,7 +809,7 @@ class SearchStateHolder(
 
     private sealed interface VisibleFilterResult<out T> {
         data object Superseded : VisibleFilterResult<Nothing>
-        data class SessionReadFailed(val message: String) : VisibleFilterResult<Nothing>
+        data class SessionReadFailed(val messageText: UiText) : VisibleFilterResult<Nothing>
         data class Filtered<T>(val items: List<T>) : VisibleFilterResult<T>
     }
 

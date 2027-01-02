@@ -155,7 +155,10 @@ fun DetailsScreen(
     }
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = appStringResource(AppStrings.details_loading))
-        is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+        is DetailsUiState.Error -> ErrorState(
+            message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is DetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
@@ -347,10 +350,10 @@ private fun DetailsContent(
                 )
             }
 
-            state.tracksError?.let { errorMessage ->
+            state.tracksError?.let { error ->
                 Spacer(Modifier.height(spacingS))
                 AppBanner(
-                    message = errorMessage,
+                    message = presentDomainError(error, LocalAppDisplayLanguage.current),
                     severity = AppBannerSeverity.Error,
                     density = AppBannerDensity.Compact,
                     actionLabel = appStringResource(AppStrings.common_retry),
@@ -389,23 +392,24 @@ private fun DetailsContent(
                 }
             }
 
-            state.favoriteError?.let { message ->
+            state.favoriteError?.let { error ->
                 Spacer(Modifier.height(spacingS))
                 AppBanner(
-                    message = message,
+                    message = presentDomainError(error, LocalAppDisplayLanguage.current),
                     severity = AppBannerSeverity.Error,
                     density = AppBannerDensity.Compact,
                     modifier = horizontal.fillMaxWidth(),
                 )
             }
 
-            (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
+            (state.seasonWatchedRefreshError ?: state.watchedError)?.let { error ->
+                val detail = presentDomainError(error, LocalAppDisplayLanguage.current)
                 Spacer(Modifier.height(spacingS))
                 AppBanner(
                     message = if (state.seasonWatchedRefreshError != null) {
-                        appStringResource(AppStrings.details_season_watched_refresh_error, message)
+                        appStringResource(AppStrings.details_season_watched_refresh_error, detail)
                     } else {
-                        appStringResource(AppStrings.details_watched_error, message)
+                        appStringResource(AppStrings.details_watched_error, detail)
                     },
                     severity = AppBannerSeverity.Error,
                     density = AppBannerDensity.Compact,

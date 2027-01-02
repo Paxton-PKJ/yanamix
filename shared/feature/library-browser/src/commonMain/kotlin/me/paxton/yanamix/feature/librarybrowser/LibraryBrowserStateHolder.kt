@@ -155,7 +155,7 @@ class LibraryBrowserStateHolder(
                     is DomainResult.Success -> LibraryBrowserUiState.Content(
                         next.copy(tags = result.value, loadingTab = null),
                     )
-                    is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error.message)
+                    is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error)
                 }
             }
         }
@@ -190,7 +190,7 @@ class LibraryBrowserStateHolder(
                         )
                     }
                     failure != null -> if (latest.tabItems(tab) == null) {
-                        LibraryBrowserUiState.Error(failure.message)
+                        LibraryBrowserUiState.Error(failure)
                     } else {
                         LibraryBrowserUiState.Content(latest.copy(loadingTab = null, isRefreshing = false))
                     }
@@ -254,7 +254,7 @@ class LibraryBrowserStateHolder(
                         ),
                     )
                     failure != null -> if (latest.genres == null) {
-                        LibraryBrowserUiState.Error(failure.message)
+                        LibraryBrowserUiState.Error(failure)
                     } else {
                         LibraryBrowserUiState.Content(
                             latest.copy(loadingTab = null, isRefreshing = false),

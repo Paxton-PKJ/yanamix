@@ -57,6 +57,7 @@ import me.paxton.yanamix.ui.foundation.media.stableKey
 import me.paxton.yanamix.ui.foundation.media.title
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
@@ -246,7 +247,7 @@ class AggregateFavoritesStateHolder(
             },
             onFailure = { error ->
                 _state.value = if (preserveContent == null) {
-                    _state.value.withTabState(tab, AggregateFavoritesTabState.Error(error.message))
+                    _state.value.withTabState(tab, AggregateFavoritesTabState.Error(error))
                 } else {
                     _state.value.withTabState(tab, preserveContent).copy(isRefreshing = false)
                 }
@@ -309,7 +310,7 @@ sealed interface AggregateFavoritesTabState {
         val singleServerFallback: Boolean,
     ) : AggregateFavoritesTabState
 
-    data class Error(val message: String) : AggregateFavoritesTabState
+    data class Error(val error: DomainError) : AggregateFavoritesTabState
 }
 
 @Composable
@@ -339,7 +340,10 @@ internal fun AggregateFavoritesScreen(
                 message = favoritesStrings.loading,
                 visibilityDelay = PageEntryLoadingIndicatorDelay,
             )
-            is AggregateFavoritesTabState.Error -> ErrorState(message = tabState.message, onRetry = onRetry)
+            is AggregateFavoritesTabState.Error -> ErrorState(
+                message = presentDomainError(tabState.error, LocalAppDisplayLanguage.current),
+                onRetry = onRetry,
+            )
             AggregateFavoritesTabState.Empty -> CenteredNotice(message = strings.noParticipatingServers)
             is AggregateFavoritesTabState.Content -> YanamixRefreshablePage(
                 isRefreshing = state.isRefreshing,

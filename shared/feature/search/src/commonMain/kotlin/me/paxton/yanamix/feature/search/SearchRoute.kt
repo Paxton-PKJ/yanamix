@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -93,6 +94,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeries
 import me.paxton.yanamix.ui.foundation.media.imageUrl
@@ -187,7 +189,12 @@ internal fun SearchScreen(
                 onPersonClick = onPersonClick,
             )
             is SearchUiState.Empty -> SearchEmpty(query = state.query, strings = strings)
-            is SearchUiState.Error -> ErrorState(message = state.messageText?.asString() ?: state.message, onRetry = onRetry)
+            is SearchUiState.Error -> ErrorState(
+                message = state.error?.let { presentDomainError(it, LocalAppDisplayLanguage.current) }
+                    ?: state.messageText?.asString()
+                    ?: presentDomainError(DomainError.ExternalFailure(""), LocalAppDisplayLanguage.current),
+                onRetry = onRetry,
+            )
         }
     }
 }
@@ -300,7 +307,12 @@ private fun SearchIdle(
 ) {
     when (suggestions) {
         SearchSuggestionUiState.Loading -> LoadingState(message = strings.loadingSuggestions)
-        is SearchSuggestionUiState.Error -> ErrorState(message = suggestions.messageText?.asString() ?: suggestions.message, onRetry = onRetry)
+        is SearchSuggestionUiState.Error -> ErrorState(
+            message = suggestions.error?.let { presentDomainError(it, LocalAppDisplayLanguage.current) }
+                ?: suggestions.messageText?.asString()
+                ?: presentDomainError(DomainError.ExternalFailure(""), LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is SearchSuggestionUiState.Content -> {
             if (suggestions.suggestions.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -610,7 +622,9 @@ private fun SearchResults(
                 } else {
                     null
                 },
-                optionsErrorMessage = (state.filterOptions as? SearchFilterOptionsUiState.Error)?.message,
+                optionsErrorMessage = (state.filterOptions as? SearchFilterOptionsUiState.Error)
+                    ?.error
+                    ?.let { presentDomainError(it, LocalAppDisplayLanguage.current) },
             )
         }
         SearchSheet.Sort -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
