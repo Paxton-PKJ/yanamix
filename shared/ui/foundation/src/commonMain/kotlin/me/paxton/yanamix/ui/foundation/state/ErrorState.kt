@@ -17,13 +17,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainErrorCode
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainErrorCode
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -32,9 +36,11 @@ import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * Resolves a [DomainError] into a [UiText] suitable for UI display, preferring a typed
- * [DomainErrorCode] resource when present and falling back to [DomainError.message].
+ * [DomainErrorCode] resource when present and delegating to [presentDomainError] otherwise.
  */
-fun DomainError.toUiText(): UiText = when (val errorCode = code) {
+fun DomainError.toUiText(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): UiText = when (val errorCode = code) {
     DomainErrorCode.IconPackBlankSourceUrl -> UiText.Resource(AppStrings.error_icon_pack_blank_source_url)
     DomainErrorCode.IconPackInvalidSourceUrl -> UiText.Resource(AppStrings.error_icon_pack_invalid_url)
     is DomainErrorCode.IconPackNotFound -> UiText.Resource(AppStrings.error_icon_pack_not_found_id, errorCode.packId)
@@ -53,12 +59,12 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     is DomainErrorCode.IconPackRequestFailed -> if (errorCode.httpStatusCode == null) {
         UiText.Resource(AppStrings.error_icon_pack_request_failed)
     } else {
-        UiText.Raw(presentDomainErrorCode(errorCode))
+        UiText.Raw(presentDomainErrorCode(errorCode, language))
     }
     is DomainErrorCode.IconPackIconDownloadFailed -> if (errorCode.httpStatusCode == null) {
         UiText.Resource(AppStrings.error_icon_pack_download_failed)
     } else {
-        UiText.Raw(presentDomainErrorCode(errorCode))
+        UiText.Raw(presentDomainErrorCode(errorCode, language))
     }
     DomainErrorCode.IconPackLocalStorageFailed -> UiText.Resource(AppStrings.error_icon_pack_local_storage_failed)
     DomainErrorCode.IconPackChangedDuringCaching -> UiText.Resource(AppStrings.error_icon_pack_changed_during_caching)
@@ -90,12 +96,12 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     DomainErrorCode.DanmakuBindingSaveFailed,
     DomainErrorCode.SyncQueueReadFailed,
     DomainErrorCode.SyncQueueActionFailed,
-    -> UiText.Raw(presentDomainErrorCode(errorCode))
-    null -> UiText.Raw(message)
+    -> UiText.Raw(presentDomainErrorCode(errorCode, language))
+    null -> UiText.Raw(presentDomainError(this, language))
 }
 
 @Composable
-fun DomainError.toLocalizedMessage(): String = toUiText().asString()
+fun DomainError.toLocalizedMessage(): String = toUiText(LocalAppDisplayLanguage.current).asString()
 
 /**
  * 错误页。[secondaryActionText] 与 [onSecondaryAction] 同时非空时，在「重试」旁加一个次要动作（如播放器的

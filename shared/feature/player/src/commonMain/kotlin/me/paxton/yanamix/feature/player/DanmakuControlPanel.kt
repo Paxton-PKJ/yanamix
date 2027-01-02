@@ -157,14 +157,17 @@ internal fun DanmakuControlPanel(
         )
     }
 
-    val rematchLabel = appStringResource(AppStrings.player_danmaku_rematch)
-    LaunchedEffect(snackbarManager, state.loadFailure, rematchLabel) {
-        val failureMessage = state.loadFailure ?: return@LaunchedEffect
+    val retryLabel = appStringResource(AppStrings.common_retry)
+    val loadFailureMessage = state.loadFailure?.let { failureError ->
+        presentDomainError(failureError, LocalAppDisplayLanguage.current)
+    }
+    LaunchedEffect(snackbarManager, loadFailureMessage, retryLabel) {
+        val failureMessage = loadFailureMessage ?: return@LaunchedEffect
         snackbarManager?.show(
             AppSnackbarMessage(
                 text = failureMessage,
                 severity = AppSnackbarSeverity.Error,
-                actionLabel = rematchLabel,
+                actionLabel = retryLabel,
                 onAction = onRematch,
                 dedupeKey = "danmaku-load-failure",
             ),

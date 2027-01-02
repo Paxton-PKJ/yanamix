@@ -1,10 +1,13 @@
 package me.paxton.yanamix.feature.player
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -20,7 +23,13 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
@@ -30,17 +39,26 @@ import me.paxton.yanamix.ui.strings.resolveAppString
 class DanmakuControlPanelLoadFailureDesktopTest {
     @Test
     fun displaysLoadFailureBannerWithWorkingRetryAndKeepsLoadFailureReadable() = runComposeUiTest {
+        val failure = DomainError.ExternalFailure(
+            message = "RAW_HTTP_503_TRACE",
+            code = DomainErrorCode.DanmakuProviderHttpFailure(503),
+        )
         val state = DanmakuPanelState().apply {
-            recordLoadFailure("Danmaku provider returned HTTP 503.")
+            recordLoadFailure(failure)
         }
         var rematchCount = 0
         val retryLabel = resolveAppString(AppDisplayLanguage.English, AppStrings.common_retry)
 
+        mainClock.autoAdvance = false
         setContent {
-            CompositionLocalProvider(LocalAppDisplayLanguage provides AppDisplayLanguage.English) {
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(
+                LocalAppDisplayLanguage provides AppDisplayLanguage.English,
+                LocalAppSnackbarManager provides snackbarManager,
+            ) {
                 MaterialTheme(colorScheme = DarkColorScheme) {
                     Surface(modifier = Modifier.width(360.dp)) {
-                        Box {
+                        Box(modifier = Modifier.fillMaxSize()) {
                             DanmakuControlPanel(
                                 state = state,
                                 fonts = emptyList(),
@@ -54,16 +72,23 @@ class DanmakuControlPanelLoadFailureDesktopTest {
                                 onRemoveBlocklistEntry = {},
                                 onToggleBlocklistEntry = { _, _ -> },
                             )
+                            AppSnackbarHost(
+                                manager = snackbarManager,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
                         }
                     }
                 }
             }
         }
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
-        assertEquals("Danmaku provider returned HTTP 503.", state.loadFailure)
-        onNodeWithText("Danmaku provider returned HTTP 503.").assertIsDisplayed()
+        assertEquals(failure, state.loadFailure)
+        onNodeWithText(presentDomainError(failure, AppDisplayLanguage.English)).assertIsDisplayed()
         onNodeWithText(retryLabel).assertIsDisplayed().performClick()
+        mainClock.advanceTimeBy(500)
+        waitForIdle()
         assertEquals(1, rematchCount)
 
         val dir = System.getenv("YANAMIX_SCREENSHOT_DIR")
@@ -80,27 +105,39 @@ class DanmakuControlPanelLoadFailureDesktopTest {
         val state = DanmakuPanelState()
         val retryLabel = resolveAppString(AppDisplayLanguage.English, AppStrings.common_retry)
 
+        mainClock.autoAdvance = false
         setContent {
-            CompositionLocalProvider(LocalAppDisplayLanguage provides AppDisplayLanguage.English) {
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(
+                LocalAppDisplayLanguage provides AppDisplayLanguage.English,
+                LocalAppSnackbarManager provides snackbarManager,
+            ) {
                 MaterialTheme(colorScheme = DarkColorScheme) {
                     Surface(modifier = Modifier.width(360.dp)) {
-                        DanmakuControlPanel(
-                            state = state,
-                            fonts = emptyList(),
-                            blocklist = emptyList(),
-                            onConfigChange = {},
-                            onRematch = {},
-                            onManualSearch = {},
-                            onManualSelect = {},
-                            onLoadCounts = {},
-                            onAddBlocklistEntry = { _, _ -> },
-                            onRemoveBlocklistEntry = {},
-                            onToggleBlocklistEntry = { _, _ -> },
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            DanmakuControlPanel(
+                                state = state,
+                                fonts = emptyList(),
+                                blocklist = emptyList(),
+                                onConfigChange = {},
+                                onRematch = {},
+                                onManualSearch = {},
+                                onManualSelect = {},
+                                onLoadCounts = {},
+                                onAddBlocklistEntry = { _, _ -> },
+                                onRemoveBlocklistEntry = {},
+                                onToggleBlocklistEntry = { _, _ -> },
+                            )
+                            AppSnackbarHost(
+                                manager = snackbarManager,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
                     }
                 }
             }
         }
+        mainClock.advanceTimeBy(500)
         waitForIdle()
 
         onNodeWithText(retryLabel).assertDoesNotExist()

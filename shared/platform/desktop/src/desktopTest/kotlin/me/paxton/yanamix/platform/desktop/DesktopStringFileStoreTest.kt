@@ -20,6 +20,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.platform.api.file.AtomicFileWriter
 import me.paxton.yanamix.platform.api.storage.CachingTokenStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import org.koin.core.annotation.KoinInternalApi
 
@@ -187,6 +188,65 @@ class DesktopStringFileStoreTest {
             assertNull(settingsStore.readBoolean("invalid.word"))
             assertNull(settingsStore.readBoolean("invalid.number"))
             assertNull(settingsStore.readBoolean("missing"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopSettingsStoreWriteBatchCommitsInSingleFlushAndLeavesStorageUnchangedOnFailure() = runBlocking {
+        val dir = createTempDirectory("yanamix-settings-batch").toFile()
+        try {
+            val file = File(dir, "settings.properties")
+            val shouldFail = AtomicBoolean(false)
+            val flushCount = AtomicInteger(0)
+            val writer = AtomicFileWriter(
+                writeAndSync = { tempPath, write ->
+                    flushCount.incrementAndGet()
+                    if (shouldFail.get()) {
+                        throw IOException("Simulated batch write failure")
+                    }
+                    Files.newOutputStream(tempPath).use(write)
+                },
+            )
+            val settingsStore = DesktopSettingsStore(file, writer)
+
+            settingsStore.writeBatch(
+                listOf(
+                    SettingsStoreEntry.StringEntry("selected_palette", "Green"),
+                    SettingsStoreEntry.BooleanEntry("dynamic_color_enabled", false),
+                    SettingsStoreEntry.StringEntry("obsolete_key", "old"),
+                ),
+            )
+            assertEquals(1, flushCount.get(), "writeBatch must flush atomically in a single file write")
+            assertEquals("Green", settingsStore.readString("selected_palette"))
+            assertEquals(false, settingsStore.readBoolean("dynamic_color_enabled"))
+            assertEquals("old", settingsStore.readString("obsolete_key"))
+
+            // Empty batch performs zero flushes
+            settingsStore.writeBatch(emptyList())
+            assertEquals(1, flushCount.get())
+
+            // Failing batch leaves both in-memory snapshot and on-disk file unchanged
+            shouldFail.set(true)
+            assertFailsWith<IOException> {
+                settingsStore.writeBatch(
+                    listOf(
+                        SettingsStoreEntry.StringEntry("selected_palette", "Purple"),
+                        SettingsStoreEntry.BooleanEntry("dynamic_color_enabled", true),
+                        SettingsStoreEntry.StringEntry("obsolete_key", null),
+                    ),
+                )
+            }
+            assertEquals(2, flushCount.get())
+            assertEquals("Green", settingsStore.readString("selected_palette"))
+            assertEquals(false, settingsStore.readBoolean("dynamic_color_enabled"))
+            assertEquals("old", settingsStore.readString("obsolete_key"))
+
+            val reloaded = DesktopSettingsStore(file, AtomicFileWriter.Default)
+            assertEquals("Green", reloaded.readString("selected_palette"))
+            assertEquals(false, reloaded.readBoolean("dynamic_color_enabled"))
+            assertEquals("old", reloaded.readString("obsolete_key"))
         } finally {
             dir.deleteRecursively()
         }

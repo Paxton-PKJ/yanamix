@@ -59,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -141,14 +143,15 @@ internal fun CrossServerSection(
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
             val snackbarManager = LocalAppSnackbarManager.current
-            val errorMessage = appStringResource(AppStrings.details_cross_server_error, state.message)
+            val localizedError = presentDomainError(state.error, LocalAppDisplayLanguage.current)
+            val errorMessage = appStringResource(AppStrings.details_cross_server_error, localizedError)
             LaunchedEffect(snackbarManager, errorMessage) {
                 snackbarManager?.show(
                     AppSnackbarMessage(
                         text = errorMessage,
                         severity = AppSnackbarSeverity.Error,
                         actionLabel = strings.retry,
-                        dedupeKey = "details-cross-server-error:${state.message}",
+                        dedupeKey = "details-cross-server-error:$localizedError",
                         onAction = onFindSameMedia,
                     ),
                 )
@@ -371,14 +374,20 @@ private fun crossServerStatusMessage(
     CrossServerCardState.Missing -> crossServerMissingEpisodeLabel().asString()
     CrossServerCardState.NotFound -> strings.notFound
     CrossServerCardState.Degraded -> when (val status = partition.status) {
-        is PartitionStatus.Degraded -> appStringResource(AppStrings.details_cross_server_partition_error, status.error.message)
+        is PartitionStatus.Degraded -> appStringResource(
+            AppStrings.details_cross_server_partition_error,
+            presentDomainError(status.error, LocalAppDisplayLanguage.current),
+        )
         // 重试进行中：live status 已回到 Loading，旧的 Degraded 帧回退到加载文案，不崩溃。
         PartitionStatus.Loading -> partition.crossServerTransitionMessage(strings)
         PartitionStatus.Success -> when (evaluationState) {
             is CrossServerEpisodeEvaluationState.Failed ->
-                appStringResource(AppStrings.details_cross_server_partition_error, evaluationState.message)
+                appStringResource(
+                    AppStrings.details_cross_server_partition_error,
+                    presentDomainError(evaluationState.error, LocalAppDisplayLanguage.current),
+                )
             else -> partition.items.firstOrNull()?.let { match ->
-                crossServerCardPresentation(match, evaluationState).status?.asString()
+                crossServerCardPresentation(match, evaluationState, LocalAppDisplayLanguage.current).status?.asString()
             }
                 // items 在动画中被清空（旧帧读到空 items）时回退，不 requireNotNull 崩溃。
                 ?: partition.crossServerTransitionMessage(strings)
@@ -401,6 +410,7 @@ private fun CrossServerMatchCard(
     val presentation = crossServerCardPresentation(
         match = match,
         evaluationState = evaluationState,
+        language = LocalAppDisplayLanguage.current,
     )
     val posterUrl = crossServerPosterUrl(match)
     var posterLoaded by remember(posterUrl) { mutableStateOf(false) }

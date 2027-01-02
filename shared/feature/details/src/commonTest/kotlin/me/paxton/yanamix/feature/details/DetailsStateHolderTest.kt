@@ -276,7 +276,7 @@ class DetailsStateHolderTest {
         val content = assertIs<DetailsUiState.Content>(holder.state.value)
         assertNull(content.tracks)
         assertEquals(TrackPreviewState.Unavailable, content.trackPreviewState)
-        assertEquals("resolve failed", content.tracksError)
+        assertEquals("resolve failed", content.tracksError?.message)
         assertEquals(3, playbackUseCase.resolveCount)
     }
 
@@ -753,7 +753,7 @@ class DetailsStateHolderTest {
 
         val after = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(false, after.detailWatched, "写失败不得伪造成功态")
-        assertEquals("write failed", after.watchedError)
+        assertEquals("write failed", after.watchedError?.message)
         assertNull(after.localDetailWatchedOverride, "失败时不得留下任何乐观覆盖")
         assertEquals(WatchStatus.Unwatched, after.detail.watchedState?.status)
         assertEquals(
@@ -1388,7 +1388,7 @@ class DetailsStateHolderTest {
 
         val content = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(WatchStatus.Unwatched, content.detail.seasons.single().watchedState?.status)
-        assertEquals("write failed", content.watchedError)
+        assertEquals("write failed", content.watchedError?.message)
         assertNull(content.seasonWatchedRefreshError)
         assertNull(content.seasonWatchedInFlightId)
         assertEquals(callsBefore, repo.detailsCount)

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import kotlin.test.assertEquals
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -29,6 +30,7 @@ import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import org.junit.Rule
 import org.junit.Test
@@ -46,9 +48,10 @@ class DetailsTracksErrorDesktopTest {
             title = "Sample Movie",
             type = MediaType.Movie,
         )
+        val tracksError = DomainError.NetworkFailure("RAW_UNABLE_TO_LOAD_STREAMS")
         val content = DetailsUiState.Content(
             detail = detail,
-            tracksError = "Unable to load media streams",
+            tracksError = tracksError,
         )
 
         composeRule.mainClock.autoAdvance = false
@@ -93,7 +96,7 @@ class DetailsTracksErrorDesktopTest {
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Unable to load media streams").assertIsDisplayed()
+        composeRule.onNodeWithText(presentDomainError(tracksError, AppDisplayLanguage.English)).assertIsDisplayed()
         composeRule.onNodeWithText("Retry").assertIsDisplayed().performClick()
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
@@ -109,10 +112,12 @@ class DetailsTracksErrorDesktopTest {
             title = "Sample Movie",
             type = MediaType.Movie,
         )
+        val favoriteError = DomainError.NetworkFailure("RAW_FAVORITE_UPDATE_FAILED")
+        val expectedMessage = presentDomainError(favoriteError, AppDisplayLanguage.English)
         var content by mutableStateOf(
             DetailsUiState.Content(
                 detail = detail,
-                favoriteError = "Favorite update failed",
+                favoriteError = favoriteError,
             ),
         )
         var recomposeTrigger by mutableIntStateOf(0)
@@ -164,7 +169,7 @@ class DetailsTracksErrorDesktopTest {
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Favorite update failed").assertIsDisplayed()
+        composeRule.onNodeWithText(expectedMessage).assertIsDisplayed()
         assertEquals(1, clearFavoriteErrorCalls)
         assertEquals(null, content.favoriteError)
 
@@ -175,7 +180,7 @@ class DetailsTracksErrorDesktopTest {
         composeRule.waitForIdle()
 
         assertEquals(1, clearFavoriteErrorCalls)
-        composeRule.onNodeWithText("Favorite update failed").assertDoesNotExist()
+        composeRule.onNodeWithText(expectedMessage).assertDoesNotExist()
     }
 
     @Test

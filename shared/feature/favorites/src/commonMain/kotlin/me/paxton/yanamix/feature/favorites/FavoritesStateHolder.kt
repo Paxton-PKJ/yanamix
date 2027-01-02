@@ -242,7 +242,7 @@ class FavoritesStateHolder(
                 filter = current?.filter ?: MediaItemFilterState(),
             )
             failure != null && current != null -> current
-            failure != null -> FavoritesTabState.Error(failure.message)
+            failure != null -> FavoritesTabState.Error(failure)
             resource.lastLoadedAt != null -> FavoritesTabState.Content(
                 rawResults = emptyList(),
                 filterOptions = emptyList<SearchResult>().availableFilters(),

@@ -155,7 +155,10 @@ fun DetailsScreen(
     }
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = appStringResource(AppStrings.details_loading))
-        is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+        is DetailsUiState.Error -> ErrorState(
+            message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is DetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
@@ -247,7 +250,15 @@ private fun DetailsContent(
     val currentOnRetryTracks by rememberUpdatedState(onRetryTracks)
     val currentOnRetryFailed by rememberUpdatedState(onRetryFailed)
     val currentOnDiscardFailed by rememberUpdatedState(onDiscardFailed)
-    val watchedErrorMessage = (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
+    val displayLanguage = LocalAppDisplayLanguage.current
+    val tracksErrorMessage = state.tracksError?.let { error ->
+        presentDomainError(error, displayLanguage)
+    }
+    val favoriteErrorMessage = state.favoriteError?.let { error ->
+        presentDomainError(error, displayLanguage)
+    }
+    val watchedErrorMessage = (state.seasonWatchedRefreshError ?: state.watchedError)?.let { error ->
+        val message = presentDomainError(error, displayLanguage)
         if (state.seasonWatchedRefreshError != null) {
             appStringResource(AppStrings.details_season_watched_refresh_error, message)
         } else {
@@ -255,18 +266,17 @@ private fun DetailsContent(
         }
     }
     val failedOperationsErrorMessage = state.failedOperationsError?.let { error ->
-        presentDomainError(error, LocalAppDisplayLanguage.current)
+        presentDomainError(error, displayLanguage)
     }
     val failedOperationMessages = state.failedOperations.map { operation ->
         operation.id to failedOperationLabel(operation)
     }
     var emittedFailedOperationIds by remember(detail.ref) { mutableStateOf<Set<Long>>(emptySet()) }
-    LaunchedEffect(snackbarManager, detail.ref, state.tracksError) {
-        val errorMessage = state.tracksError
-        if (errorMessage != null && snackbarManager != null) {
+    LaunchedEffect(snackbarManager, detail.ref, tracksErrorMessage) {
+        if (tracksErrorMessage != null && snackbarManager != null) {
             snackbarManager.show(
                 AppSnackbarMessage(
-                    text = errorMessage,
+                    text = tracksErrorMessage,
                     severity = AppSnackbarSeverity.Error,
                     actionLabel = retryLabel,
                     dedupeKey = "details-tracks-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
@@ -275,12 +285,11 @@ private fun DetailsContent(
             )
         }
     }
-    LaunchedEffect(snackbarManager, state.favoriteError) {
-        val errorMessage = state.favoriteError
-        if (errorMessage != null && snackbarManager != null) {
+    LaunchedEffect(snackbarManager, favoriteErrorMessage) {
+        if (favoriteErrorMessage != null && snackbarManager != null) {
             snackbarManager.show(
                 AppSnackbarMessage(
-                    text = errorMessage,
+                    text = favoriteErrorMessage,
                     severity = AppSnackbarSeverity.Error,
                     dedupeKey = "details-favorite-error:${detail.ref.serverId.value}:${detail.ref.mediaId.value}",
                 ),

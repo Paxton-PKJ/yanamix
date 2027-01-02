@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.Image
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -42,6 +43,7 @@ import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
 import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
 import me.paxton.yanamix.ui.foundation.state.EmptyState
@@ -51,6 +53,7 @@ import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.asString
 
@@ -173,7 +176,9 @@ fun LibraryScreen(
                     visibilityDelay = PageEntryLoadingIndicatorDelay,
                 )
                 is LibraryUiState.Error -> ErrorState(
-                    message = state.messageText?.asString() ?: state.message,
+                    message = state.error?.let { presentDomainError(it, LocalAppDisplayLanguage.current) }
+                        ?: state.messageText?.asString()
+                        ?: presentDomainError(DomainError.ExternalFailure(""), LocalAppDisplayLanguage.current),
                     onRetry = onRetry,
                 )
                 is LibraryUiState.Empty -> EmptyState(message = appStringResource(AppStrings.library_empty))
