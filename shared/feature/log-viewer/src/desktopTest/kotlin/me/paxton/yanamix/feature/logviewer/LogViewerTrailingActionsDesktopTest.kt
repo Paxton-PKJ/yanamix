@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -116,5 +117,45 @@ class LogViewerTrailingActionsDesktopTest {
 
         assertEquals(1, copied)
         assertEquals(1, exported)
+    }
+
+    @Test
+    fun filterMenuMarksLevelsBelowActiveCaptureMinLevelAsNotCaptured() {
+        var selectedLevel: LogLevel? = null
+        composeRule.setContent {
+            LogViewerTrailingActions(
+                autoRefreshEnabled = true,
+                onToggleAutoRefresh = {},
+                onFilterLevelSelected = { selectedLevel = it },
+                onClearLogs = {},
+                activeCaptureMinLevel = LogLevel.Info,
+            )
+        }
+
+        val lang = AppLanguageSettings.lockedDisplayLanguage
+        composeRule.onNodeWithContentDescription(
+            resolveAppString(lang, AppStrings.log_viewer_filter_level_cd),
+        ).performClick()
+        composeRule.waitForIdle()
+
+        val verboseLabel = resolveAppString(
+            lang,
+            AppStrings.log_viewer_level_not_captured,
+            resolveAppString(lang, AppStrings.log_viewer_level_verbose),
+        )
+        val debugLabel = resolveAppString(
+            lang,
+            AppStrings.log_viewer_level_not_captured,
+            resolveAppString(lang, AppStrings.log_viewer_level_debug),
+        )
+        val infoLabel = resolveAppString(lang, AppStrings.log_viewer_level_info)
+
+        composeRule.onNodeWithText(verboseLabel).assertExists()
+        composeRule.onNodeWithText(debugLabel).assertExists()
+        composeRule.onNodeWithText(infoLabel).assertExists()
+
+        composeRule.onNodeWithText(debugLabel).performClick()
+        composeRule.waitForIdle()
+        assertEquals(LogLevel.Debug, selectedLevel)
     }
 }

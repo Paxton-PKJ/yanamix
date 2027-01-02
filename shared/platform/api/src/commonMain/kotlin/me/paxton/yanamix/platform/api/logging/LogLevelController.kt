@@ -68,12 +68,27 @@ class LogLevelController(
     /**
      * 切换诊断 Verbose 覆盖开关：持久化到 [SettingsStore] 并立即更新生效的最低日志级别。
      * 关闭时恢复到 [defaultLevel]。
+     *
+     * 若持久化写入失败（非 [CancellationException]），通过 [onFailure] 上报并仍应用内存态运行期覆盖，
+     * 返回 `false` 表示未持久化（仅本次会话生效）；返回 `true` 表示持久化成功或未配置 [settingsStore]。
      */
-    suspend fun setDiagnosticVerboseEnabled(enabled: Boolean) {
-        settingsStore?.writeBoolean(settingsKey, enabled)
+    suspend fun setDiagnosticVerboseEnabled(enabled: Boolean): Boolean {
+        var persisted = true
+        val store = settingsStore
+        if (store != null) {
+            try {
+                store.writeBoolean(settingsKey, enabled)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                persisted = false
+                onFailure("写入诊断日志级别覆盖设置失败（key=$settingsKey）", error)
+            }
+        }
         explicitlyModified.set(true)
         _diagnosticVerboseEnabled.value = enabled
         _minLevel.value = if (enabled) LogLevel.Verbose else defaultLevel
+        return persisted
     }
 
     companion object {

@@ -23,6 +23,7 @@ import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.resolveAppString
@@ -47,6 +48,7 @@ data class PlatformDiagnosticsUiState(
     val logsDirectory: String = "",
     val logFileCount: Int = 0,
     val logDiskFootprintBytes: Long = 0L,
+    val activeLogLevel: String = "",
 )
 
 val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
@@ -91,6 +93,9 @@ fun DiagnosticsRoute(
     platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
     onExportDiagnosticBundle: (() -> Unit)? = null,
     exportInProgress: Boolean = false,
+    diagnosticVerboseEnabled: Boolean = false,
+    onDiagnosticVerboseEnabledChange: ((Boolean) -> Unit)? = null,
+    diagnosticVerboseUpdating: Boolean = false,
 ) {
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -146,6 +151,21 @@ fun DiagnosticsRoute(
                 appStringResource(AppStrings.diagnostics_label_log_disk_footprint),
                 formatDiagnosticBytes(platformDiagnostics.logDiskFootprintBytes),
             )
+            if (platformDiagnostics.activeLogLevel.isNotBlank()) {
+                InfoRow(
+                    appStringResource(AppStrings.diagnostics_label_log_capture_level),
+                    platformDiagnostics.activeLogLevel,
+                )
+            }
+            if (onDiagnosticVerboseEnabledChange != null) {
+                YanamixSwitchRow(
+                    title = appStringResource(AppStrings.diagnostics_verbose_logging_title),
+                    summary = appStringResource(AppStrings.diagnostics_verbose_logging_summary),
+                    checked = diagnosticVerboseEnabled,
+                    onCheckedChange = onDiagnosticVerboseEnabledChange,
+                    enabled = !diagnosticVerboseUpdating,
+                )
+            }
             if (onExportDiagnosticBundle != null) {
                 YanamixButton(
                     text = if (exportInProgress) {

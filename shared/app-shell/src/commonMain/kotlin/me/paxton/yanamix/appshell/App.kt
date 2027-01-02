@@ -75,6 +75,7 @@ import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.feature.settings.launchSettingsWrite
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -370,6 +371,7 @@ private fun AppShell(
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val logStorage = getKoin().getOrNull<LogStorage>()
+    val logLevelController = getKoin().getOrNull<LogLevelController>()
     // 设置写入失败的统一出口（记日志 + Snackbar）。设置类 Holder 与壳层直接写设置的两处都经它上报，
     // 避免异常抛进 appScope、且用户看得到失败。文案沿用设置页既有的「设置保存失败」。
     val settingsWriteErrors = remember(snackbarManager, appLogger) {
@@ -803,6 +805,7 @@ private fun AppShell(
         mpvLogStore = mpvLogStore,
         snackbarManager = snackbarManager,
         detachedWindowRenderer = detachedWindowRenderer,
+        logLevelController = logLevelController,
     )
     val playerDependencies = AppPlayerDependencies(
         playbackUseCase = playbackUseCase,
@@ -1035,6 +1038,7 @@ private fun AppShell(
             networkState = networkState,
             logStorage = logStorage,
             mpvLogStore = mpvLogStore,
+            logLevelController = logLevelController,
         )
     }
 }

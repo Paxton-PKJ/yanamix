@@ -10,6 +10,7 @@ internal fun PlatformServices.toDiagnosticsUiState(
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     networkState: NetworkState,
     logsDirectoryStats: LogsDirectoryStats = LogsDirectoryStats(),
+    activeLogLevel: String = "",
 ): PlatformDiagnosticsUiState {
     val directories = fileSystem.directories
     return PlatformDiagnosticsUiState(
@@ -31,6 +32,7 @@ internal fun PlatformServices.toDiagnosticsUiState(
         logsDirectory = directories.logs.value,
         logFileCount = logsDirectoryStats.fileCount,
         logDiskFootprintBytes = logsDirectoryStats.totalBytes,
+        activeLogLevel = activeLogLevel,
     )
 }
 

@@ -31,6 +31,8 @@ data class DiagnosticManifestInfo(
     val playerBackend: String = "",
     val osName: String = System.getProperty("os.name").orEmpty(),
     val osVersion: String = System.getProperty("os.version").orEmpty(),
+    val activeLogLevel: String = "",
+    val diagnosticVerboseOverride: Boolean? = null,
 )
 
 /**
@@ -287,6 +289,12 @@ object DiagnosticBundleBuilder {
             }
             if (info.osName.isNotBlank()) {
                 appendLine("os: ${LogRedactor.redactText(info.osName)} ${LogRedactor.redactText(info.osVersion)}".trim())
+            }
+            if (info.activeLogLevel.isNotBlank()) {
+                appendLine("activeLogLevel: ${LogRedactor.redactText(info.activeLogLevel)}")
+            }
+            if (info.diagnosticVerboseOverride != null) {
+                appendLine("diagnosticVerboseOverride: ${info.diagnosticVerboseOverride}")
             }
             appendLine("appLogFiles: $appLogCount")
             appendLine("mpvLogSnapshots: $mpvLogCount")

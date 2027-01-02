@@ -63,6 +63,8 @@ class DiagnosticBundleBuilderTest {
                         appVersion = "1.2.3-test",
                         networkState = "Online / WIFI",
                         playerBackend = "MediaMP",
+                        activeLogLevel = "Verbose",
+                        diagnosticVerboseOverride = true,
                     ),
                 ),
                 outputZipFile = outputZip,
@@ -83,6 +85,8 @@ class DiagnosticBundleBuilderTest {
                     .readText()
                 assertTrue(manifestContent.contains("platform: Desktop"))
                 assertTrue(manifestContent.contains("appVersion: 1.2.3-test"))
+                assertTrue(manifestContent.contains("activeLogLevel: Verbose"))
+                assertTrue(manifestContent.contains("diagnosticVerboseOverride: true"))
 
                 val zippedAppLog = zip.getInputStream(zip.getEntry("logs/app-log-20270101-100000.txt"))
                     .bufferedReader(StandardCharsets.UTF_8)

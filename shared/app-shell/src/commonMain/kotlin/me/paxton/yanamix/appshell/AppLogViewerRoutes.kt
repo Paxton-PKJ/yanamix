@@ -31,6 +31,8 @@ import me.paxton.yanamix.feature.logviewer.MpvLogViewerUiState
 import me.paxton.yanamix.feature.logviewer.formatVisibleAppLogsForClipboard
 import me.paxton.yanamix.feature.logviewer.formatVisibleMpvLogsForClipboard
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogLevelController
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +64,7 @@ internal fun LogViewerEntryContent(
     snackbarManager: AppSnackbarManager,
     currentRouteState: State<AppRoute>,
     detachedWindowRenderer: DetachedWindowRenderer?,
+    logLevelController: LogLevelController? = null,
 ) {
     val currentRoute by currentRouteState
     var logViewerDetached by logViewerDetachedState
@@ -103,6 +106,17 @@ internal fun LogViewerEntryContent(
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     val copiedToast = appStringResource(AppStrings.log_viewer_copied_toast)
+    val activeCaptureMinLevel = logLevelController?.minLevel?.collectAsState()?.value
+    val gatedFilterToast = activeCaptureMinLevel?.let { minLevel ->
+        val minLevelLabel = when (minLevel) {
+            LogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+            LogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+            LogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+            LogLevel.Warning -> appStringResource(AppStrings.log_viewer_level_warning)
+            LogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
+        }
+        appStringResource(AppStrings.log_viewer_filter_gated_toast, minLevelLabel)
+    }
     val exportController = rememberDiagnosticBundleExportController(
         platformServices = platformServices,
         platformDiagnosticsConfig = platformDiagnosticsConfig,
@@ -159,6 +173,15 @@ internal fun LogViewerEntryContent(
                 onFilterLevelSelected = { level ->
                     scope.launch {
                         holder.filterByLevel(level)
+                        if (level != null && activeCaptureMinLevel != null && level < activeCaptureMinLevel && gatedFilterToast != null) {
+                            snackbarManager.show(
+                                AppSnackbarMessage(
+                                    text = gatedFilterToast,
+                                    severity = AppSnackbarSeverity.Info,
+                                    dedupeKey = "log-viewer-capture-gated",
+                                ),
+                            )
+                        }
                     }
                 },
                 onClearLogs = {
@@ -206,6 +229,7 @@ internal fun LogViewerEntryContent(
                 },
                 // mpv 的等级筛选是页内 chip（与模块筛选同形态），顶栏不再重复给一个下拉。
                 showLevelFilter = !mpvSelected,
+                activeCaptureMinLevel = activeCaptureMinLevel,
             )
         },
     ) { backAwarePadding ->
@@ -216,6 +240,7 @@ internal fun LogViewerEntryContent(
                 mpvHolder = mpvHolder,
                 source = logSource,
                 onSourceSelected = { logSource = it },
+                activeCaptureMinLevel = activeCaptureMinLevel,
             )
             DiagnosticExportSavedDialogHost(exportController)
         }

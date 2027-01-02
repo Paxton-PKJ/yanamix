@@ -418,6 +418,7 @@
     <string name="diagnostics_label_form_factor">執行形態</string>
     <string name="diagnostics_label_input_mode">輸入模式</string>
     <string name="diagnostics_label_layout_profile">版面策略</string>
+    <string name="diagnostics_label_log_capture_level">日誌擷取層級</string>
     <string name="diagnostics_label_log_disk_footprint">日誌磁碟佔用</string>
     <string name="diagnostics_label_log_file_count">日誌檔案數</string>
     <string name="diagnostics_label_logs_directory">日誌</string>
@@ -435,6 +436,11 @@
     <string name="diagnostics_section_directories">檔案目錄</string>
     <string name="diagnostics_section_platform_capabilities">平台能力</string>
     <string name="diagnostics_section_stage_notes">階段說明</string>
+    <string name="diagnostics_verbose_logging_disabled_toast">已關閉詳細診斷日誌，已恢復預設擷取層級</string>
+    <string name="diagnostics_verbose_logging_enabled_toast">已開啟詳細診斷日誌（目前擷取層級：Verbose）</string>
+    <string name="diagnostics_verbose_logging_persist_failed_toast">日誌層級設定儲存失敗，僅本次工作階段生效，重啟後將恢復預設</string>
+    <string name="diagnostics_verbose_logging_summary">暫時將擷取層級降至詳細（Verbose），便於在發佈版本中排查問題</string>
+    <string name="diagnostics_verbose_logging_title">詳細診斷日誌</string>
     <string name="error_icon_pack_blank_icon_name">圖示名稱不能為空</string>
     <string name="error_icon_pack_blank_pack_name">圖示包名稱不能為空</string>
     <string name="error_icon_pack_blank_source_url">請輸入圖示包網址</string>
@@ -602,6 +608,7 @@
     <string name="log_viewer_expand">展開</string>
     <string name="log_viewer_export_bundle">匯出診斷日誌包</string>
     <string name="log_viewer_filter_all">全部</string>
+    <string name="log_viewer_filter_gated_toast">目前僅擷取 %1$s 及以上日誌，請在「診斷資訊」中開啟詳細診斷日誌</string>
     <string name="log_viewer_filter_level_cd">篩選日誌等級</string>
     <string name="log_viewer_hops_count">%1$d 跳</string>
     <string name="log_viewer_image_source_summary">快取 %1$d · 網路 %2$d</string>
@@ -611,6 +618,7 @@
     <string name="log_viewer_level_debug">偵錯</string>
     <string name="log_viewer_level_error">錯誤</string>
     <string name="log_viewer_level_info">資訊</string>
+    <string name="log_viewer_level_not_captured">%1$s（未擷取）</string>
     <string name="log_viewer_level_verbose">詳細</string>
     <string name="log_viewer_level_warning">警告</string>
     <string name="log_viewer_mpv_all_levels">全部等級</string>
@@ -639,7 +647,9 @@
     <string name="log_viewer_source_mpv">mpv 日誌</string>
     <string name="log_viewer_title">日誌檢視器</string>
     <string name="log_viewer_total_count">共 %1$d 筆日誌</string>
+    <string name="log_viewer_total_count_capture_level">共 %1$d 筆日誌 · 擷取層級：%2$s</string>
     <string name="log_viewer_total_count_filtered">共 %1$d 筆日誌 · 篩選：%2$s</string>
+    <string name="log_viewer_total_count_filtered_gated">共 %1$d 筆日誌 · 篩選：%2$s（目前僅擷取 %3$s 及以上）</string>
     <string name="log_viewer_unpin_window">取消視窗置頂</string>
     <string name="media_continue_watching">繼續觀看</string>
     <string name="media_library_quality_high">高</string>
