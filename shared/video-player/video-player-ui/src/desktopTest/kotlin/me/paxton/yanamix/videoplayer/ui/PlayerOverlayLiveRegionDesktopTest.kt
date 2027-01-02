@@ -16,11 +16,18 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.IntSize
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerDismissTag
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerTag
+import me.paxton.yanamix.ui.foundation.component.playerFeedbackSeverityIconTag
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
@@ -148,7 +155,7 @@ class PlayerOverlayLiveRegionDesktopTest {
     }
 
     @Test
-    fun playerOverlayControlsKeepsCommandErrorLiveRegionMounted() = runComposeUiTest {
+    fun playerOverlayControlsKeepsCommandErrorLiveRegionMountedAndSupportsDismiss() = runComposeUiTest {
         var commandError by mutableStateOf<PlayerError?>(null)
 
         setContent {
@@ -161,6 +168,7 @@ class PlayerOverlayLiveRegionDesktopTest {
                     selected = SelectedTrackState(),
                     sources = emptyList(),
                     commandError = commandError,
+                    onDismissCommandError = { commandError = null },
                     onPlayPause = {},
                     onSeek = {},
                     onVideoSelected = {},
@@ -175,11 +183,26 @@ class PlayerOverlayLiveRegionDesktopTest {
         // Mounted even when commandError is null.
         onNodeWithTag(PlayerCommandErrorLiveRegionTag)
             .assert(hasLiveRegion(LiveRegionMode.Polite))
+        onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
 
-        commandError = PlayerError.BackendFailure("Seek failed")
+        val error = PlayerError.BackendFailure(
+            message = "Seek failed",
+            cause = "FFmpeg av_seek_frame errno=-5",
+        )
+        val expectedText = presentPlayerError(error)
+        commandError = error
         waitForIdle()
+
         onNodeWithTag(PlayerCommandErrorLiveRegionTag)
             .assert(hasLiveRegion(LiveRegionMode.Polite))
-            .assert(hasText("Seek failed"))
+            .assert(hasText(expectedText))
+        onNodeWithTag(PlayerFeedbackBannerTag, useUnmergedTree = true).assertExists()
+        onNodeWithTag(playerFeedbackSeverityIconTag(AppSnackbarSeverity.Error), useUnmergedTree = true).assertExists()
+        onNodeWithText("Seek failed", substring = true).assertDoesNotExist()
+        onNodeWithText("FFmpeg", substring = true).assertDoesNotExist()
+
+        onNodeWithTag(PlayerFeedbackBannerDismissTag).assertExists().performClick()
+        waitForIdle()
+        onNodeWithTag(PlayerFeedbackBannerTag, useUnmergedTree = true).assertDoesNotExist()
     }
 }

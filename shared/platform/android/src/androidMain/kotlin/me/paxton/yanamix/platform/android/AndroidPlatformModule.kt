@@ -18,17 +18,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleExporter
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.file.JvmAppFileSystem
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.FileCrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.PlatformLogResources
-import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.network.NetworkType
@@ -36,6 +37,7 @@ import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
@@ -43,7 +45,7 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 import org.koin.dsl.onClose
 
-fun androidPlatformModule(context: Context): Module {
+fun androidPlatformModule(context: Context, isTv: Boolean = false): Module {
     val appContext = context.applicationContext
     return module {
         single { appContext }
@@ -67,7 +69,19 @@ fun androidPlatformModule(context: Context): Module {
         single { get<PlatformLogResources>().levelController }
         single { get<PlatformLogResources>().storage } bind LogStorage::class
         single<AppLogger> { get<PlatformLogResources>().logger }
-        single { NoopCrashReporter } bind CrashReporter::class
+        single {
+            FileCrashReporter(
+                logsDirectory = File(get<AppFileSystem>().directories.logs.value),
+                platformId = "android",
+            )
+        } bind CrashReporter::class
+        single<DiagnosticBundleExporter> {
+            if (isTv) {
+                AndroidTvDiagnosticBundleExporter(appContext)
+            } else {
+                AndroidMobileDiagnosticBundleExporter(appContext)
+            }
+        }
         // Eager PlatformServices is the concrete production lifecycle root: resolving it constructs
         // the appearance/network callbacks, persistent log drain, and filesystem initializer.
         single(createdAtStart = true) {
@@ -110,11 +124,18 @@ class AndroidTokenStore(context: Context) : TokenStore {
     }
 }
 
-class AndroidSettingsStore(context: Context) : SettingsStore {
-    private val appContext = context.applicationContext
-    private val preferences by lazy {
-        appContext.privatePreferences("yanamix_settings")
-    }
+class AndroidSettingsStore private constructor(
+    private val preferencesProvider: () -> SharedPreferences,
+) : SettingsStore {
+    constructor(context: Context) : this(
+        preferencesProvider = { context.applicationContext.privatePreferences("yanamix_settings") },
+    )
+
+    internal constructor(preferences: SharedPreferences) : this(
+        preferencesProvider = { preferences },
+    )
+
+    private val preferences by lazy { preferencesProvider() }
 
     override suspend fun readString(key: String): String? = withContext(Dispatchers.IO) {
         preferences.getString(key, null)
@@ -133,6 +154,24 @@ class AndroidSettingsStore(context: Context) : SettingsStore {
     override suspend fun writeBoolean(key: String, value: Boolean?) = withContext(Dispatchers.IO) {
         preferences.editAndCommit {
             if (value != null) putBoolean(key, value) else remove(key)
+        }
+    }
+
+    override suspend fun writeBatch(entries: List<SettingsStoreEntry>) = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext
+        preferences.editAndCommit {
+            entries.forEach { entry ->
+                when (entry) {
+                    is SettingsStoreEntry.StringEntry -> {
+                        val value = entry.value
+                        if (value != null) putString(entry.key, value) else remove(entry.key)
+                    }
+                    is SettingsStoreEntry.BooleanEntry -> {
+                        val value = entry.value
+                        if (value != null) putBoolean(entry.key, value) else remove(entry.key)
+                    }
+                }
+            }
         }
     }
 }

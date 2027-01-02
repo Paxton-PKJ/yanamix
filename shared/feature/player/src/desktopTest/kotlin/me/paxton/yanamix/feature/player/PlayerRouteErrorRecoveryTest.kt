@@ -5,7 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -76,9 +80,15 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerDismissTag
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBannerTag
+import me.paxton.yanamix.ui.foundation.component.playerFeedbackSeverityIconTag
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerErrorCode
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.videoplayer.api.PlayerErrorCode
 
 @OptIn(ExperimentalTestApi::class)
 class PlayerRouteErrorRecoveryTest {
@@ -86,6 +96,9 @@ class PlayerRouteErrorRecoveryTest {
     private val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit_action)
     private val unlockLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_unlock)
     private val creationFallbackLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_creation_failed)
+    private val playbackFailedLabel = presentPlayerErrorCode(PlayerErrorCode.PlaybackFailed)
+    private val mediaLoadFailedLabel = presentPlayerErrorCode(PlayerErrorCode.MediaLoadFailed)
+    private val invalidStateLabel = presentPlayerErrorCode(PlayerErrorCode.InvalidState)
     private val dismissNoticeLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_notice_dismiss)
     private val reportingFailedLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_reporting_failed)
     private val reportingNetworkFailedLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_reporting_network_failed)
@@ -103,7 +116,9 @@ class PlayerRouteErrorRecoveryTest {
         f.player.triggerFatalError(PlayerError.PlaybackFailed("stream dropped", cause = "ECONNRESET"))
         waitForIdle()
 
-        onNodeWithText("stream dropped\nECONNRESET").assertExists()
+        onNodeWithText(playbackFailedLabel).assertExists()
+        onNodeWithText("ECONNRESET", substring = true).assertDoesNotExist()
+        onNodeWithText("stream dropped", substring = true).assertDoesNotExist()
         onNodeWithText(retryLabel).assertExists()
         onNodeWithText(exitLabel).assertExists()
 
@@ -111,7 +126,7 @@ class PlayerRouteErrorRecoveryTest {
         waitUntil { f.player.state.value == PlayerState.Playing }
         waitForIdle()
 
-        onNodeWithText("stream dropped\nECONNRESET").assertDoesNotExist()
+        onNodeWithText(playbackFailedLabel).assertDoesNotExist()
         onNodeWithText(retryLabel).assertDoesNotExist()
         assertEquals(0, f.exitCount, "重试不得退出播放器")
         assertEquals(1, f.factory.created, "已有实例时重试应复用同一播放器实例")
@@ -201,7 +216,7 @@ class PlayerRouteErrorRecoveryTest {
         waitForIdle()
 
         onNodeWithContentDescription(unlockLabel).assertExists()
-        onNodeWithText("mid-stream failure").assertDoesNotExist()
+        onNodeWithText(playbackFailedLabel).assertDoesNotExist()
         onNodeWithText(retryLabel).assertDoesNotExist()
         onNodeWithText(exitLabel).assertDoesNotExist()
         assertEquals(1, f.player.bindCount, "锁态中途错误不得重绑 surface")
@@ -211,7 +226,7 @@ class PlayerRouteErrorRecoveryTest {
         waitForIdle()
 
         assertFalse(f.lockState.isLocked)
-        onNodeWithText("mid-stream failure").assertExists()
+        onNodeWithText(playbackFailedLabel).assertExists()
         onNodeWithText(retryLabel).assertExists()
         onNodeWithText(exitLabel).assertExists()
 
@@ -219,7 +234,7 @@ class PlayerRouteErrorRecoveryTest {
         waitUntil { f.player.state.value == PlayerState.Playing }
         waitForIdle()
 
-        onNodeWithText("mid-stream failure").assertDoesNotExist()
+        onNodeWithText(playbackFailedLabel).assertDoesNotExist()
         assertEquals(2, f.useCase.prepareCalls)
     }
 
@@ -232,14 +247,14 @@ class PlayerRouteErrorRecoveryTest {
 
         f.player.triggerFatalError(PlayerError.PlaybackFailed("ep1 broken"))
         waitForIdle()
-        onNodeWithText("ep1 broken").assertExists()
+        onNodeWithText(playbackFailedLabel).assertExists()
         onNodeWithText(retryLabel).assertExists()
 
         f.currentRef = ref("ep2")
         waitUntil { f.player.state.value == PlayerState.Playing }
         waitForIdle()
 
-        onNodeWithText("ep1 broken").assertDoesNotExist()
+        onNodeWithText(playbackFailedLabel).assertDoesNotExist()
         onNodeWithText(retryLabel).assertDoesNotExist()
         assertEquals(2, f.useCase.prepareCalls)
         assertEquals(1, f.factory.created)
@@ -450,7 +465,7 @@ class PlayerRouteErrorRecoveryTest {
             f.player.triggerFatalError(PlayerError.PlaybackFailed("ep3 real playback error"))
             waitForIdle()
 
-            onNodeWithText("ep3 real playback error").assertExists()
+            onNodeWithText(playbackFailedLabel).assertExists()
             onNodeWithText(retryLabel).assertExists()
             onNodeWithText(exitLabel).assertExists()
 
@@ -458,13 +473,13 @@ class PlayerRouteErrorRecoveryTest {
             waitUntil { f.useCase.prepareCalls == 4 && f.player.state.value == PlayerState.Playing }
             waitForIdle()
 
-            onNodeWithText("ep3 real playback error").assertDoesNotExist()
+            onNodeWithText(playbackFailedLabel).assertDoesNotExist()
             onNodeWithText(retryLabel).assertDoesNotExist()
 
             // 重试恢复后再次真实报错，点击退出可正常退出。
             f.player.triggerFatalError(PlayerError.PlaybackFailed("ep3 second real error"))
             waitForIdle()
-            onNodeWithText("ep3 second real error").assertExists()
+            onNodeWithText(playbackFailedLabel).assertExists()
             onNodeWithText(exitLabel).assertExists().performClick()
             waitForIdle()
             assertEquals(1, f.exitCount)
@@ -481,7 +496,7 @@ class PlayerRouteErrorRecoveryTest {
             // ep1 报错并携带 ep1 的 sessionEpoch 进入缓冲区（尚未被采集器消费）。
             val ep1Epoch = f.player.currentSessionEpoch
             val bufferedOldError = PlayerEvent.ErrorOccurred(
-                PlayerError.PlaybackFailed("ep1 stale buffered error"),
+                PlayerError.BackendFailure("ep1 stale buffered error"),
                 sessionEpoch = ep1Epoch,
             )
 
@@ -496,14 +511,14 @@ class PlayerRouteErrorRecoveryTest {
             waitForIdle()
 
             // 即使当前 player.state.value 已经是 PlayerState.Error，旧会话的 ErrorOccurred 仍不得冒充新会话错误展示。
-            onNodeWithText("ep1 stale buffered error").assertDoesNotExist()
-            onNodeWithText("ep2 real fatal error").assertDoesNotExist()
+            onNodeWithText(presentPlayerErrorCode(PlayerErrorCode.BackendFailure)).assertDoesNotExist()
+            onNodeWithText(mediaLoadFailedLabel).assertDoesNotExist()
 
             // 随后真正属于 ep2 的 ErrorOccurred 到达：应展示 ep2 的真实错误，且可重试恢复与退出。
-            f.player.emitErrorEventForCurrentSession(PlayerError.PlaybackFailed("ep2 real fatal error"))
+            f.player.emitErrorEventForCurrentSession(PlayerError.MediaLoadFailed("ep2 real fatal error"))
             waitForIdle()
 
-            onNodeWithText("ep2 real fatal error").assertExists()
+            onNodeWithText(mediaLoadFailedLabel).assertExists()
             onNodeWithText(retryLabel).assertExists()
             onNodeWithText(exitLabel).assertExists()
 
@@ -511,7 +526,7 @@ class PlayerRouteErrorRecoveryTest {
             waitUntil { f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
             waitForIdle()
 
-            onNodeWithText("ep2 real fatal error").assertDoesNotExist()
+            onNodeWithText(mediaLoadFailedLabel).assertDoesNotExist()
             onNodeWithText(retryLabel).assertDoesNotExist()
         }
 
@@ -764,7 +779,8 @@ class PlayerRouteErrorRecoveryTest {
         waitForIdle()
 
         assertEquals(epochA, f.player.currentSessionEpoch, "前置校验失败不得递增会话 epoch")
-        onNodeWithText("source unavailable").assertExists()
+        onNodeWithText(invalidStateLabel).assertExists()
+        onNodeWithText("source unavailable", substring = true).assertDoesNotExist()
         onNodeWithText("重试").assertDoesNotExist()
         assertEquals(PlayerState.Playing, f.player.state.value)
 
@@ -801,7 +817,8 @@ class PlayerRouteErrorRecoveryTest {
         waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Error }
         waitForIdle()
 
-        onNodeWithText("4K stream failed").assertExists()
+        onNodeWithText(mediaLoadFailedLabel).assertExists()
+        onNodeWithText("4K stream failed", substring = true).assertDoesNotExist()
         onNodeWithText("重试").assertExists()
         onNodeWithText(exitLabel).assertExists()
 
@@ -815,7 +832,7 @@ class PlayerRouteErrorRecoveryTest {
         onNodeWithText("重试").performClick()
         waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
         waitForIdle()
-        onNodeWithText("4K stream failed").assertDoesNotExist()
+        onNodeWithText(mediaLoadFailedLabel).assertDoesNotExist()
     }
 
     @Test
@@ -838,14 +855,14 @@ class PlayerRouteErrorRecoveryTest {
         // 换源成功后，新源 B 播放中致命错误必须被 PlayerRoute 接管到恢复边界（重试 + 退出）。
         f.player.triggerFatalError(PlayerError.PlaybackFailed("source B fatal"))
         waitForIdle()
-        onNodeWithText("source B fatal").assertExists()
+        onNodeWithText(playbackFailedLabel).assertExists()
         onNodeWithText("重试").assertExists()
         onNodeWithText(exitLabel).assertExists()
 
         onNodeWithText("重试").performClick()
         waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
         waitForIdle()
-        onNodeWithText("source B fatal").assertDoesNotExist()
+        onNodeWithText(playbackFailedLabel).assertDoesNotExist()
     }
 
     @Test
@@ -1214,7 +1231,8 @@ class PlayerRouteErrorRecoveryTest {
         onNodeWithText("AltVersion").assertExists().performClick()
         waitForIdle()
         assertEquals(epochA, f.player.currentSessionEpoch)
-        onNodeWithText("precheck blocked").assertExists()
+        onNodeWithText(invalidStateLabel).assertExists()
+        onNodeWithText("precheck blocked", substring = true).assertDoesNotExist()
 
         // 3) 放行原源 A 的完成上报成功回执：前置校验失败保留原源资格，应正常续播至 ep2。
         reportGate.complete(Unit)
@@ -1324,7 +1342,12 @@ class PlayerRouteErrorRecoveryTest {
             assertEquals(PlayerState.Playing, f.player.state.value)
             onNodeWithText(retryLabel).assertDoesNotExist()
             onNodeWithText("SocketTimeoutException: raw host 10.0.0.1").assertDoesNotExist()
-            onNodeWithText(reportingNetworkFailedLabel).assertExists()
+            onAllNodesWithText(reportingNetworkFailedLabel).assertCountEquals(1)
+            onAllNodesWithTag(PlayerFeedbackBannerTag).assertCountEquals(1)
+            onNodeWithTag(
+                playerFeedbackSeverityIconTag(AppSnackbarSeverity.Warning),
+                useUnmergedTree = true,
+            ).assertExists()
 
             // Structured warning logged through appLogger with Playback domain.
             assertTrue(
@@ -1351,10 +1374,12 @@ class PlayerRouteErrorRecoveryTest {
             waitUntil { f.useCase.stoppedSessions.isNotEmpty() }
             waitForIdle()
 
-            // Notice is dismissible by the user.
+            // Notice is dismissible by the user via the unified PlayerFeedbackBanner dismiss button.
+            onNodeWithTag(PlayerFeedbackBannerDismissTag).assertExists()
             onNodeWithContentDescription(dismissNoticeLabel).assertExists().performClick()
             waitForIdle()
             onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+            onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
         }
 
     @Test
@@ -1440,15 +1465,17 @@ class PlayerRouteErrorRecoveryTest {
         waitForIdle()
         onNodeWithText(reportingNetworkFailedLabel).assertExists()
 
-        // 1) Page lock hides reporting notice; unlocking reveals it.
+        // 1) Page lock hides reporting notice; unlocking reveals it in a single PlayerFeedbackBanner.
         f.lockState.lock()
         waitForIdle()
         onNodeWithContentDescription(unlockLabel).assertExists()
         onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+        onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
 
         f.lockState.unlock()
         waitForIdle()
-        onNodeWithText(reportingNetworkFailedLabel).assertExists()
+        onAllNodesWithText(reportingNetworkFailedLabel).assertCountEquals(1)
+        onAllNodesWithTag(PlayerFeedbackBannerTag).assertCountEquals(1)
 
         // 2) Switching episodes clears the reporting notice.
         f.useCase.startReportFailure = null
@@ -1471,8 +1498,10 @@ class PlayerRouteErrorRecoveryTest {
 
         f.player.triggerFatalError(PlayerError.PlaybackFailed("ep2 fatal"))
         waitForIdle()
-        onNodeWithText("ep2 fatal").assertExists()
+        onNodeWithText(playbackFailedLabel).assertExists()
+        onNodeWithText("ep2 fatal", substring = true).assertDoesNotExist()
         onNodeWithText(reportingNetworkFailedLabel).assertDoesNotExist()
+        onNodeWithTag(PlayerFeedbackBannerTag).assertDoesNotExist()
 
         onNodeWithText(retryLabel).performClick()
         waitUntil { f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }

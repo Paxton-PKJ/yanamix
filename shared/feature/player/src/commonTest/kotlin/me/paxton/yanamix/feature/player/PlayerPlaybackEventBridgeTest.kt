@@ -261,6 +261,45 @@ class PlayerPlaybackEventBridgeTest {
     }
 
     @Test
+    fun userTrackChangePreservesPreferredSourceIdAndAppliesClearedTrackIds() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val trackRepo = RecordingTrackSelectionRepository()
+        trackRepo.set(
+            ref,
+            UserTrackSelection(
+                videoTrackId = "0",
+                audioTrackId = "1",
+                subtitleTrackId = "4",
+                preferredSourceId = "source-2",
+            ),
+        )
+        val bridge = bridge(useCase, trackSelectionRepository = trackRepo)
+
+        assertIs<DomainResult.Success<Unit>>(
+            bridge.onEvent(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(
+                        videoTrackId = "0",
+                        audioTrackId = "2",
+                        subtitleTrackId = null,
+                    ),
+                    origin = TrackChangeOrigin.User,
+                ),
+            ),
+        )
+
+        val expected = UserTrackSelection(
+            videoTrackId = "0",
+            audioTrackId = "2",
+            subtitleTrackId = null,
+            preferredSourceId = "source-2",
+        )
+        assertEquals(DomainResult.Success(expected), trackRepo.get(ref))
+        assertEquals(ref to expected, trackRepo.writes.last())
+    }
+
+    @Test
     fun systemTrackChangeDoesNotWriteSelection() = runTest {
         val useCase = RecordingPlaybackUseCase()
         val trackRepo = RecordingTrackSelectionRepository()

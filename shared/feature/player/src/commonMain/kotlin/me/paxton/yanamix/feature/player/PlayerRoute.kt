@@ -4,21 +4,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +21,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -38,13 +35,16 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -67,12 +67,15 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
-import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.PlayerFeedbackBanner
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.state.toUiText
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
@@ -99,6 +102,12 @@ import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.resolveAppString
 
+private sealed interface PlayerRouteError {
+    data class Domain(val error: DomainError) : PlayerRouteError
+    data class Player(val error: PlayerError) : PlayerRouteError
+    data class Text(val text: UiText) : PlayerRouteError
+}
+
 @Composable
 fun PlayerRoute(
     mediaRef: MediaRef,
@@ -115,6 +124,8 @@ fun PlayerRoute(
     seekPreviewProvider: SeekPreviewProvider? = null,
     appLogger: AppLogger? = null,
     onDanmakuSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
+    danmakuFeedbackNotice: String? = null,
+    onDismissDanmakuFeedback: () -> Unit = {},
     onExit: () -> Unit,
     // startPosition：非空时从该位置起播（章节点播），优先于服务端续播位置；null 时沿用原续播逻辑。
     startPosition: kotlin.time.Duration? = null,
@@ -139,8 +150,15 @@ fun PlayerRoute(
     // （假数据装配 / 预览）→ 本 route 自持一份 remember 状态，行为等价于「不锁定」。
     // **不得**以 mediaRef 之类媒体身份作 remember key：那样每次换集都会悄悄解锁。
     pageLock: PlayerPageLockState? = null,
+    // 宿主应用级退出收尾作用域（如 app-shell 的 dependencies.appScope）：route 退出释放后，后台
+    // closingQueue.close() 挂在其子 SupervisorJob 下运行，宿主关闭时统一取消；null（独立预览/测试）时
+    // 回退到带显式超时上限的受监督子作用域，避免卡死的关闭协程永久泄漏。
+    exitCleanupScope: CoroutineScope? = null,
 ) {
-    val routeScope = rememberCoroutineScope()
+    val compositionScope = rememberCoroutineScope()
+    val routeScope = remember(compositionScope, appLogger) {
+        PlayerRouteScope(parent = compositionScope, logger = appLogger)
+    }
     // 诊断自动播放场景（仅桌面统一采集显式提供；普通启动为 null）。弹幕层可见性只控制本次 Host 挂载。
     val diagnosticScenario = LocalPlayerDiagnosticScenario.current
     // 注入优先，缺失时自持一份。remember 无 key ⇒ 跨重组稳定；键里没有 mediaRef ⇒ 原地换集不重置锁。
@@ -152,7 +170,7 @@ fun PlayerRoute(
     var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridgeQueue by remember { mutableStateOf<PlayerPlaybackEventQueue?>(null) }
-    var error by remember { mutableStateOf<UiText?>(null) }
+    var error by remember { mutableStateOf<PlayerRouteError?>(null) }
     var reportingNotice by remember { mutableStateOf<UiText?>(null) }
     // 播放器实例创建的代际：仅当 player == null（如原生初始化失败）且用户点击重试时自增，
     // 以便重新执行 playerFactory.createPlayer()；已有播放器实例时的重试只自增 retryGeneration，
@@ -179,6 +197,7 @@ fun PlayerRoute(
     val currentMediaRef by rememberUpdatedState(mediaRef)
     val currentOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
     val currentIsExiting by rememberUpdatedState(isExiting)
+    val currentExitCleanupScope by rememberUpdatedState(exitCleanupScope)
 
     // 自动续播的一次尝试。只在「本集完成事件的上报已成功」之后由采集器调用；调用内**不再挂起**，故从判定到
     // 导航之间不会被打断（判定与会话作废都在同一组合线程里原子发生）。
@@ -202,7 +221,7 @@ fun PlayerRoute(
     // PlayerScreenshotActionController（见 PlayerScreenshotAction.kt）：后端只提供 capture、平台只提供
     // save，route 只做透明转发。可测试的生命周期规则——重复点击不排队、换集/卸载取消、旧轮次迟到结果
     // 不污染新轮次——都在那个类里。
-    val screenshotSaver = rememberPlayerScreenshotSaver()
+    val screenshotSaver = rememberPlayerScreenshotSaver(logger = appLogger)
     val screenshotController = remember(routeScope, appLogger) {
         PlayerScreenshotActionController(scope = routeScope, logger = appLogger)
     }
@@ -212,7 +231,7 @@ fun PlayerRoute(
     // ---------------------------------------------------------------- 页面锁定
     // 锁定前置（取消在途截图 + 抑制 native 统计 OSD）与解除恢复收在 PlayerPageLockController；本 route 只
     // 提供锁态、入口回调与解除按钮。锁定/解除的 UI 呈现都不依赖 error / loading 分支，见下方 Box。
-    val lockController = remember(lockState, screenshotController, appLogger) {
+    val lockController = remember(lockState, routeScope, screenshotController, appLogger) {
         PlayerPageLockController(
             lockState = lockState,
             scope = routeScope,
@@ -287,7 +306,7 @@ fun PlayerRoute(
                     cause = throwable,
                 )
                 switching = false
-                error = throwable.playerCreationErrorUiText()
+                error = PlayerRouteError.Text(throwable.playerCreationErrorUiText())
                 return@withPageScope
             }
             if (!currentCoroutineContext().isActive || !errorGuard.isCurrentPlayerCreation(creationEpoch)) {
@@ -308,8 +327,13 @@ fun PlayerRoute(
                         if (!errorGuard.shouldAcceptPlaybackError(bridge, event.sessionEpoch)) {
                             return@collect
                         }
+                        appLogger?.log(
+                            LogLevel.Error,
+                            PlayerRouteLogTag,
+                            "播放过程中发生错误 (${event.error.code}): ${event.error.rawDiagnosticDescription()}",
+                        )
                         switching = false
-                        error = UiText.Raw(event.error.displayMessage())
+                        error = PlayerRouteError.Player(event.error)
                         if (bridge != null) {
                             autoNextController.invalidateActiveSession(bridge)
                         }
@@ -347,6 +371,7 @@ fun PlayerRoute(
                     closingQueue = closingQueue,
                     appLogger = appLogger,
                     diagnosticScenario = diagnosticScenario,
+                    exitCleanupScope = currentExitCleanupScope,
                 )
             }
         }
@@ -489,6 +514,9 @@ fun PlayerRoute(
                                     }
                                 }
                             },
+                            onWorkerFailure = { event, error ->
+                                logSanitizedPlaybackQueueWorkerFailure(appLogger, event, error)
+                            },
                         )
                         eventBridgeQueue = newQueue
                         media = pb.media
@@ -535,7 +563,12 @@ fun PlayerRoute(
                                     closeQueueSafely(newQueue, sessionSnapshot = null, appLogger = appLogger)
                                 }
                                 errorGuard.markSessionFailed(sessionEpoch)
-                                error = UiText.Raw(loadResult.error.displayMessage())
+                                appLogger?.log(
+                                    LogLevel.Error,
+                                    PlayerRouteLogTag,
+                                    "媒体加载失败 (${loadResult.error.code}): ${loadResult.error.rawDiagnosticDescription()}",
+                                )
+                                error = PlayerRouteError.Player(loadResult.error)
                                 // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
                                 // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
                                 autoNextController.invalidateSession(newBridge)
@@ -547,7 +580,7 @@ fun PlayerRoute(
                         if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
                         errorGuard.markSessionFailed(sessionEpoch)
                         switching = false
-                        error = result.error.toUiText()
+                        error = PlayerRouteError.Domain(result.error)
                     }
                 }
             } catch (cancellation: CancellationException) {
@@ -569,7 +602,7 @@ fun PlayerRoute(
                 }
                 errorGuard.markSessionFailed(sessionEpoch)
                 switching = false
-                error = throwable.playbackSessionErrorUiText()
+                error = PlayerRouteError.Text(throwable.playbackSessionErrorUiText())
             }
         }
     }
@@ -663,7 +696,7 @@ fun PlayerRoute(
                 if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
                     switching = false
                     autoNextController.invalidateActiveSession(activeBridge)
-                    error = throwable.playbackSessionErrorUiText()
+                    error = PlayerRouteError.Text(throwable.playbackSessionErrorUiText())
                 }
             } else {
                 errorGuard.cancelSourceSwitch(switchToken)
@@ -694,7 +727,12 @@ fun PlayerRoute(
                     if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
                         switching = false
                         autoNextController.invalidateActiveSession(activeBridge)
-                        error = UiText.Raw(result.error.displayMessage())
+                        appLogger?.log(
+                            LogLevel.Error,
+                            PlayerRouteLogTag,
+                            "切换播放源失败 (${result.error.code}): ${result.error.rawDiagnosticDescription()}",
+                        )
+                        error = PlayerRouteError.Player(result.error)
                     }
                 } else {
                     errorGuard.cancelSourceSwitch(switchToken)
@@ -740,7 +778,7 @@ fun PlayerRoute(
             val readiness = ScenarioDanmakuReadiness(
                 enabled = { panelState.config.enabled },
                 loadedCount = { panelState.currentDanmakuCount },
-                loadFailure = { panelState.loadFailure },
+                loadFailure = { panelState.loadFailure?.message },
             )
             val failure = runPlayerDiagnosticScenario(
                 scenario = diagnosticScenario,
@@ -768,6 +806,13 @@ fun PlayerRoute(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
+            val displayLanguage = LocalAppDisplayLanguage.current
+            val errorMessage = when (val currentError = error) {
+                is PlayerRouteError.Domain -> presentDomainError(currentError.error, displayLanguage)
+                is PlayerRouteError.Player -> presentPlayerError(currentError.error, displayLanguage)
+                is PlayerRouteError.Text -> currentError.text.asString()
+                null -> null
+            }
             PlayerPageLockFrame(
                 lockState = lockState,
                 onUnlock = { lockController.requestUnlock() },
@@ -775,7 +820,7 @@ fun PlayerRoute(
             ) {
                 PlayerPageBody(
                     locked = lockState.isLocked,
-                    error = error?.asString(),
+                    error = errorMessage,
                     // 「重试」在无播放器实例时重新创建实例，已有实例时重新走 prepare + load；退出另给显式入口——
                     // 桌面全屏时错误页没有其他返回路径，不能因为重试不再退出就把用户困在错误页。
                     onRetry = { retryPlayback() },
@@ -867,39 +912,23 @@ fun PlayerRoute(
                         },
                     )
                 }
-                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败 / 播放上报失败）：叠在播放器之上的一小块可关闭提示，
+                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败 / 弹幕设置写入失败 / 播放上报失败）：叠在播放器之上的统一可关闭提示横幅，
                 // **不替换**播放器内容（失败时用户仍能继续看视频），也不依赖宿主注入的全局通知器。
                 // 锁定态下不呈现任何提示——锁态承诺「全页只剩视频与解除按钮」，提示属于常规 UI。
-                if (!lockState.isLocked) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        lockNotice?.let { notice ->
-                            PlayerOverlayNotice(
-                                text = notice.asString(),
-                                onDismiss = { lockController.dismissNotice() },
-                            )
-                        }
-                        screenshotNotice?.let { notice ->
-                            PlayerOverlayNotice(
-                                text = notice.asString(),
-                                onDismiss = { screenshotController.dismissNotice() },
-                            )
-                        }
-                        if (error == null) {
-                            reportingNotice?.let { notice ->
-                                PlayerOverlayNotice(
-                                    text = notice.asString(),
-                                    onDismiss = { reportingNotice = null },
-                                )
-                            }
-                        }
-                    }
-                }
+                PlayerFeedbackBannerStack(
+                    locked = lockState.isLocked,
+                    lockNotice = lockNotice,
+                    onDismissLockNotice = { lockController.dismissNotice() },
+                    screenshotNotice = screenshotNotice,
+                    onDismissScreenshotNotice = { screenshotController.dismissNotice() },
+                    danmakuFeedbackNotice = danmakuFeedbackNotice,
+                    onDismissDanmakuFeedback = onDismissDanmakuFeedback,
+                    reportingNotice = if (error == null) reportingNotice else null,
+                    onDismissReportingNotice = { reportingNotice = null },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 16.dp),
+                )
             }
         }
     }
@@ -972,48 +1001,65 @@ internal fun PlayerPageBody(
 }
 
 /**
- * 播放页顶中部的可关闭局部提示条（用于截图、锁定/解锁恢复、播放上报失败等非致命反馈）。
- * 不自动消失（失败原因需要用户自己决定什么时候看够）。
- *
- * 文案限制在最宽 [PlayerScreenshotNoticeMaxWidth]，[Text] 用 `weight(1f, fill = false)` 收缩换行，
- * 使较长的错误不会把关闭按钮挤出提示条之外（关闭按钮所在列始终保有自己的布局空间）。
+ * 播放器顶部局部反馈横幅栈：统一渲染锁屏提示、截图提示、弹幕设置写入失败提示与播放上报失败提示，并在锁态下完全抑制组合。
  */
 @Composable
-private fun PlayerOverlayNotice(
-    text: String,
-    onDismiss: () -> Unit,
+internal fun PlayerFeedbackBannerStack(
+    locked: Boolean,
+    lockNotice: PlayerFeedbackNotice?,
+    onDismissLockNotice: () -> Unit,
+    screenshotNotice: PlayerFeedbackNotice?,
+    onDismissScreenshotNotice: () -> Unit,
+    danmakuFeedbackNotice: String?,
+    onDismissDanmakuFeedback: () -> Unit,
+    reportingNotice: UiText? = null,
+    onDismissReportingNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.widthIn(max = PlayerScreenshotNoticeMaxWidth),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 3.dp,
+    if (locked) return
+    if (
+        lockNotice == null &&
+        screenshotNotice == null &&
+        danmakuFeedbackNotice == null &&
+        reportingNotice == null
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                // fill=false：允许在极窄宽度下收缩到内容以下换行，同时为右侧关闭按钮保留布局空间。
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .statusLiveRegion(StatusLiveRegionRole.Status),
+        return
+    }
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        lockNotice?.let { notice ->
+            PlayerFeedbackBanner(
+                text = notice.text.asString(),
+                severity = notice.severity,
+                onDismiss = onDismissLockNotice,
             )
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = appStringResource(AppStrings.player_notice_dismiss),
-                )
-            }
+        }
+        screenshotNotice?.let { notice ->
+            PlayerFeedbackBanner(
+                text = notice.text.asString(),
+                severity = notice.severity,
+                onDismiss = onDismissScreenshotNotice,
+            )
+        }
+        danmakuFeedbackNotice?.let { noticeText ->
+            PlayerFeedbackBanner(
+                text = noticeText,
+                severity = AppSnackbarSeverity.Error,
+                onDismiss = onDismissDanmakuFeedback,
+            )
+        }
+        reportingNotice?.let { notice ->
+            PlayerFeedbackBanner(
+                text = notice.asString(),
+                severity = AppSnackbarSeverity.Warning,
+                onDismiss = onDismissReportingNotice,
+            )
         }
     }
 }
-
-private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
 @Composable
 internal fun playerLoadingMessage(): String = appStringResource(AppStrings.player_loading)
@@ -1139,12 +1185,112 @@ internal suspend fun pausePlayerForExit(
 }
 
 /**
+ * 播放页路由的受监督子作用域：以 `SupervisorJob` 隔离截图、页锁、画质设置写入与播放事件上报等子系统的
+ * 未捕获异常，避免单个子协程异常取消整个播放页路由；同时实现 [RememberObserver]，在退出组合或组合被放弃时
+ * 主动取消子作用域与全部在途协程（与 [PlayerDanmakuScope] 和 `OwnedAppScope` 生命周期契约一致）。
+ */
+internal class PlayerRouteScope(
+    parent: CoroutineScope,
+    private val logger: AppLogger? = null,
+) : CoroutineScope, RememberObserver {
+    private val job = SupervisorJob(parent.coroutineContext[Job])
+    private val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+        if (failure !is CancellationException) {
+            logSanitizedPlayerRouteUnhandledException(logger, failure)
+        }
+    }
+
+    override val coroutineContext: CoroutineContext = parent.coroutineContext + job +
+        pageScopeContextElement(PlayerPageScope) + exceptionHandler
+
+    fun close() {
+        job.cancel()
+    }
+
+    override fun onRemembered() = Unit
+    override fun onForgotten() = close()
+    override fun onAbandoned() = close()
+}
+
+internal fun formatSanitizedPlayerThrowableDetail(error: Throwable): String {
+    val errorType = error::class.simpleName ?: "Throwable"
+    val causeType = error.firstDistinctCauseSimpleName()
+    return if (causeType != null) {
+        "exception_type=$errorType, cause_type=$causeType"
+    } else {
+        "exception_type=$errorType"
+    }
+}
+
+private fun Throwable.firstDistinctCauseSimpleName(): String? {
+    val seen = mutableSetOf(this)
+    var current = cause
+    while (current != null && seen.add(current)) {
+        if (current::class != this::class) return current::class.simpleName ?: "Throwable"
+        current = current.cause
+    }
+    return null
+}
+
+internal fun logSanitizedPlayerRouteUnhandledException(
+    logger: AppLogger?,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val detail = formatSanitizedPlayerThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Error,
+        tag = PlayerRouteLogTag,
+        message = "播放器路由协程未捕获异常 ($detail)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
+internal fun logSanitizedPlaybackQueueWorkerFailure(
+    logger: AppLogger?,
+    event: PlayerEvent,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val eventType = event::class.simpleName ?: "PlayerEvent"
+    val detail = formatSanitizedPlayerThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Error,
+        tag = PlayerRouteLogTag,
+        message = "播放事件上报协程异常: event=$eventType ($detail)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
+internal fun logSanitizedExitCleanupException(
+    logger: AppLogger?,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val detail = formatSanitizedPlayerThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Warning,
+        tag = PlayerRouteLogTag,
+        message = "播放器会话关闭异常 ($detail)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
+internal val DefaultStandaloneExitCleanupTimeout: Duration = 15.seconds
+
+/**
  * 播放页退出收尾：
  * 1. 先非阻塞调用 `closingQueue?.cancelPending()`，确保在途慢网络上报不阻塞原生释放；
  * 2. 仅在 `NonCancellable` 中执行本地原生 `activePlayer.release()` 并捕获直接抛出的异常，
  *    避免原生释放抛错跳过后续本地收尾与诊断通知；
- * 3. 在独立可取消协程（绝不包进 `NonCancellable`）中执行 `closingQueue.close(sessionSnapshot)`，
- *    保证远端 HTTP 上报仍可取消，同时在退出取消外层 `LaunchedEffect` 时仍能完成旧会话收尾；
+ * 3. 在受监督的可取消协程（绝不包进 `NonCancellable`）中执行 `closingQueue.close(sessionSnapshot)`：
+ *    当提供宿主 [exitCleanupScope] 时，以 `SupervisorJob(exitCleanupScope.coroutineContext[Job])` 挂载其下，
+ *    既能在退出取消外层 `LaunchedEffect` 后完成旧会话收尾，又能在宿主关闭时统一取消卡死请求；
+ *    当 [exitCleanupScope] 为 null（独立预览/测试）时，回退到带显式超时上限 [standaloneCloseTimeout] 的
+ *    受监督子作用域，避免关闭任务永久泄漏；
  * 4. 无论 `release()` 返回失败还是直接抛错，均保证执行 `diagnosticScenario?.playerReleased()`。
  *
  * 返回后台可取消的关闭 `Job`（若有 `closingQueue`），供测试可控取消与等待。
@@ -1154,6 +1300,9 @@ internal suspend fun cleanupPlayerRouteOnExit(
     closingQueue: PlayerPlaybackEventQueue?,
     appLogger: AppLogger?,
     diagnosticScenario: PlayerDiagnosticScenario?,
+    exitCleanupScope: CoroutineScope? = null,
+    standaloneCloseTimeout: Duration = DefaultStandaloneExitCleanupTimeout,
+    standaloneTimeoutContext: CoroutineContext = Dispatchers.Default,
 ): Job? {
     // 1. 非阻塞取消在途上报，并读取释前会话快照作为兜底。
     closingQueue?.cancelPending()
@@ -1182,10 +1331,19 @@ internal suspend fun cleanupPlayerRouteOnExit(
         }
     }
 
-    // 3. 在可取消的独立协程中执行 closingQueue.close()：绝不把可能含远端 HTTP 的关闭放进 NonCancellable。
+    // 3. 在受监督的可取消协程中执行 closingQueue.close()：绝不把可能含远端 HTTP 的关闭放进 NonCancellable。
     val closeJob = if (closingQueue != null) {
-        val closeScope = CoroutineScope(SupervisorJob() + currentCoroutineContext().minusKey(Job))
-        closeScope.launch {
+        val closeScopeJob = SupervisorJob(exitCleanupScope?.coroutineContext?.get(Job))
+        val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+            if (failure !is CancellationException) {
+                logSanitizedExitCleanupException(appLogger, failure)
+            }
+        }
+        val baseContext = exitCleanupScope?.coroutineContext ?: currentCoroutineContext().minusKey(Job)
+        val closeScope = CoroutineScope(
+            baseContext + closeScopeJob + pageScopeContextElement(PlayerPageScope) + exceptionHandler,
+        )
+        val job = closeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 when (val closeResult = closingQueue.close(sessionSnapshot = outgoingSnapshot)) {
                     is DomainResult.Failure -> appLogger?.log(
@@ -1198,15 +1356,25 @@ internal suspend fun cleanupPlayerRouteOnExit(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                appLogger?.log(
-                    LogLevel.Warning,
-                    PlayerRouteLogTag,
-                    "播放器会话关闭异常: ${error.message ?: error::class.simpleName}",
-                )
-            } finally {
-                closeScope.cancel()
+                logSanitizedExitCleanupException(appLogger, error)
             }
         }
+        val timeoutWatcher = if (exitCleanupScope == null) {
+            closeScope.launch(standaloneTimeoutContext) {
+                delay(standaloneCloseTimeout)
+                job.cancel(
+                    CancellationException("Standalone player exit cleanup timed out after $standaloneCloseTimeout"),
+                )
+            }
+        } else {
+            null
+        }
+        job.invokeOnCompletion {
+            timeoutWatcher?.cancel()
+            closeScopeJob.cancel()
+        }
+        job.start()
+        job
     } else {
         null
     }
@@ -1311,7 +1479,7 @@ private fun PlayerInteractionConfig.toOverlayOptions(): PlayerOverlayInteraction
         autoHideTimeout = autoHideTimeout.durationMillis?.milliseconds,
     )
 
-private fun PlayerError.displayMessage(): String {
+private fun PlayerError.rawDiagnosticDescription(): String {
     val cause = when (this) {
         is PlayerError.BackendFailure -> cause
         is PlayerError.MediaLoadFailed -> cause
@@ -1321,5 +1489,5 @@ private fun PlayerError.displayMessage(): String {
         is PlayerError.UnsupportedOperation,
         -> null
     }
-    return if (cause.isNullOrBlank()) message else "$message\n$cause"
+    return if (cause.isNullOrBlank()) message else "$message | cause=$cause"
 }

@@ -195,6 +195,19 @@ class DetailsStateHolder(
         startLoad()
     }
 
+    /**
+     * 重新触发当前播放目标的音轨/字幕轨解析，用于 [DetailsUiState.Content.tracksError] 的重试入口。
+     */
+    fun retryTracks() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val targetRef = current.playbackTargetRef ?: return
+        _state.value = current.copy(
+            trackPreviewState = TrackPreviewState.Loading,
+            tracksError = null,
+        )
+        trackSelectionCoordinator.resolveTracksFor(targetRef)
+    }
+
     fun findSameMediaAcrossServers() = crossServerCoordinator.findSameMediaAcrossServers()
 
     fun retryCrossServerPartition(server: ServerProfile) =
@@ -417,7 +430,7 @@ class DetailsStateHolder(
         val failure = detailResource.lastFailure
         if (failure != null) {
             val fallback = preserveOnError ?: previous
-            _state.value = fallback?.copy(isRefreshing = false) ?: DetailsUiState.Error(failure.message)
+            _state.value = fallback?.copy(isRefreshing = false) ?: DetailsUiState.Error(failure)
         } else if (preserveOnError == null && previous == null) {
             _state.value = DetailsUiState.Loading
         }

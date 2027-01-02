@@ -26,6 +26,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -423,6 +424,95 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun selectPaletteWritesAtomicallyAndLeavesStorageAndFlowsUnchangedOnBatchFailure() = runTest {
+        val backing = MemorySettingsStore()
+        backing.writeString(SettingsRepository.KeySelectedPalette, ThemePalette.Blue.name)
+        backing.writeBoolean(SettingsRepository.KeyDynamicColorEnabled, true)
+
+        var batchCalls = 0
+        var singleWrites = 0
+        var failNextBatch = true
+        val atomicStore = object : SettingsStore {
+            override suspend fun readString(key: String): String? = backing.readString(key)
+            override suspend fun writeString(key: String, value: String?) {
+                singleWrites++
+                backing.writeString(key, value)
+            }
+            override suspend fun readBoolean(key: String): Boolean? = backing.readBoolean(key)
+            override suspend fun writeBoolean(key: String, value: Boolean?) {
+                singleWrites++
+                backing.writeBoolean(key, value)
+            }
+            override suspend fun writeBatch(entries: List<SettingsStoreEntry>) {
+                batchCalls++
+                if (failNextBatch) {
+                    throw IllegalStateException("batch commit failed")
+                }
+                backing.writeBatch(entries)
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = RealSettingsRepository(atomicStore, scope)
+            repository.awaitLoaded()
+
+            assertFailsWith<IllegalStateException> {
+                repository.selectPalette(ThemePalette.Green)
+            }
+
+            assertEquals(1, batchCalls)
+            assertEquals(0, singleWrites, "selectPalette must commit both keys via writeBatch")
+            assertEquals(ThemePalette.Blue, repository.selectedPalette.value)
+            assertEquals(true, repository.dynamicColorEnabled.value)
+            assertEquals(ThemePalette.Blue.name, backing.readString(SettingsRepository.KeySelectedPalette))
+            assertEquals(true, backing.readBoolean(SettingsRepository.KeyDynamicColorEnabled))
+
+            failNextBatch = false
+            repository.selectPalette(ThemePalette.Green)
+            assertEquals(2, batchCalls)
+            assertEquals(0, singleWrites)
+            assertEquals(ThemePalette.Green, repository.selectedPalette.value)
+            assertEquals(false, repository.dynamicColorEnabled.value)
+            assertEquals(ThemePalette.Green.name, backing.readString(SettingsRepository.KeySelectedPalette))
+            assertEquals(false, backing.readBoolean(SettingsRepository.KeyDynamicColorEnabled))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun revertFrostedPreviewsRestoresLastPersistedValues() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString(SettingsRepository.KeyFrostedContentScrimAlpha, "0.4")
+        store.writeString(SettingsRepository.KeyFrostedSidebarScrimAlpha, "0.6")
+        store.writeString(SettingsRepository.KeyFrostedBackdropBlurDp, "32.0")
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = RealSettingsRepository(store, scope)
+            repository.awaitLoaded()
+
+            repository.previewFrostedContentScrimAlpha(0.8f)
+            repository.previewFrostedSidebarScrimAlpha(0.9f)
+            repository.previewFrostedBackdropBlurDp(80f)
+            assertEquals(0.8f, repository.frostedContentScrimAlpha.value)
+            assertEquals(0.9f, repository.frostedSidebarScrimAlpha.value)
+            assertEquals(80f, repository.frostedBackdropBlurDp.value)
+
+            repository.revertFrostedContentScrimAlphaPreview()
+            repository.revertFrostedSidebarScrimAlphaPreview()
+            repository.revertFrostedBackdropBlurDpPreview()
+
+            assertEquals(0.4f, repository.frostedContentScrimAlpha.value)
+            assertEquals(0.6f, repository.frostedSidebarScrimAlpha.value)
+            assertEquals(32f, repository.frostedBackdropBlurDp.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
@@ -435,6 +525,21 @@ class SettingsRepositoryTest {
         override suspend fun readBoolean(key: String): Boolean? = booleans[key]
         override suspend fun writeBoolean(key: String, value: Boolean?) {
             if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+
+        override suspend fun writeBatch(entries: List<SettingsStoreEntry>) {
+            entries.forEach { entry ->
+                when (entry) {
+                    is SettingsStoreEntry.StringEntry -> {
+                        val value = entry.value
+                        if (value == null) strings.remove(entry.key) else strings[entry.key] = value
+                    }
+                    is SettingsStoreEntry.BooleanEntry -> {
+                        val value = entry.value
+                        if (value == null) booleans.remove(entry.key) else booleans[entry.key] = value
+                    }
+                }
+            }
         }
     }
 }

@@ -3,16 +3,33 @@ package me.paxton.yanamix.data.sync
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.stateIn
 import me.paxton.yanamix.data.cache.SelectQueueRows
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.ownedChildScope
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.network.NetworkState
 
 /**
@@ -32,6 +49,7 @@ import me.paxton.yanamix.platform.api.network.NetworkState
  * 构造收两个 `StateFlow` 而不是收同步器 / 监视器对象：本类只需要这两个可观察量，
  * 且这样测试可以直接用 `MutableStateFlow` 驱动判据表，无需构造同步器。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SyncQueueObserver(
     cache: YanamixCache,
     blockedServers: StateFlow<Set<String>>,
@@ -42,30 +60,85 @@ class SyncQueueObserver(
      * 测试传 `EmptyCoroutineContext` 以停留在调用方调度器上。
      */
     context: CoroutineContext,
+    private val logger: AppLogger? = null,
 ) {
     private val scope = scope.ownedChildScope()
+    private val refreshTriggers = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     fun close() = scope.cancel()
+
+    /** 手动触发一次重新订阅与读取（用于存储读失败后的恢复）。 */
+    fun refresh() {
+        refreshTriggers.tryEmit(Unit)
+    }
+
+    /**
+     * 类型化观察状态流（ADR-0072 决策 C）：显式区分「尚未读到（Loading）」「已读到（Ready，可为空）」
+     * 与「本地存储读失败（Error）」。瞬态 SQLite 读错误自动有限重试，耗尽后落入 [SyncQueueObservation.Error]
+     * 而不终止共享流；调用 [refresh] 可重新尝试读取。
+     */
+    val observation: StateFlow<SyncQueueObservation> = run {
+        var generation = 0L
+        refreshTriggers
+            .onStart { emit(Unit) }
+            .flatMapLatest {
+                val isManualRefresh = generation++ > 0L
+                combine(
+                    cache.pendingOperationQueries.selectQueueRows().asFlow().mapToList(context),
+                    blockedServers,
+                    networkState,
+                ) { rows, blocked, network ->
+                    SyncQueueObservation.Ready(
+                        snapshotOf(rows = rows, blockedServerIds = blocked, isOnline = network.isOnline),
+                    ) as SyncQueueObservation
+                }
+                    .retryWhen { cause, attempt ->
+                        if (cause is CancellationException) throw cause
+                        if (attempt < RETRY_DELAYS_MS.size) {
+                            logReadFailure(cause = cause, attempt = attempt + 1L, terminal = false)
+                            delay(RETRY_DELAYS_MS[attempt.toInt()])
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .catch { cause ->
+                        if (cause is CancellationException) throw cause
+                        logReadFailure(cause = cause, attempt = RETRY_DELAYS_MS.size + 1L, terminal = true)
+                        emit(
+                            SyncQueueObservation.Error(
+                                DomainError.StorageFailure(
+                                    message = "Failed to observe sync queue.",
+                                    cause = cause::class.simpleName ?: "Throwable",
+                                    code = DomainErrorCode.SyncQueueReadFailed,
+                                ),
+                            ),
+                        )
+                    }
+                    .onStart {
+                        if (isManualRefresh) {
+                            emit(SyncQueueObservation.Loading)
+                        }
+                    }
+            }
+            .stateIn(this.scope, SharingStarted.Eagerly, SyncQueueObservation.Loading)
+    }
 
     /**
      * 队列快照流。`replay = 1` 使新订阅者立即拿到最近一次快照；**首次发射之前没有任何值**，
      * 从而让消费方能区分「还没读到」与「读到且队列为空」（ADR-0072 决策 C / stage plan .3 空态）。
      * 若改用带初值的 `stateIn`，初值只能伪造一个「空队列」快照，两个状态就再也分不开了。
      */
-    val state: SharedFlow<SyncQueueSnapshot> = combine(
-        cache.pendingOperationQueries.selectQueueRows().asFlow().mapToList(context),
-        blockedServers,
-        networkState,
-    ) { rows, blocked, network ->
-        snapshotOf(rows = rows, blockedServerIds = blocked, isOnline = network.isOnline)
-    }.shareIn(this.scope, SharingStarted.Eagerly, replay = 1)
+    val state: SharedFlow<SyncQueueSnapshot> = observation
+        .mapNotNull { (it as? SyncQueueObservation.Ready)?.snapshot }
+        .shareIn(this.scope, SharingStarted.Eagerly, replay = 1)
 
     private fun snapshotOf(
         rows: List<SelectQueueRows>,
         blockedServerIds: Set<String>,
         isOnline: Boolean,
     ): SyncQueueSnapshot {
-        val mapped = rows.map { it.toSyncQueueRow() }
+        val mapped = rows.mapNotNull { it.toSyncQueueRowOrNull(logger) }
         val pendingCount = mapped.count { it.state == PendingOperationState.Pending }
         val inFlightCount = mapped.count { it.state == PendingOperationState.InFlight }
         val failedCount = mapped.count { it.state == PendingOperationState.Failed }
@@ -93,27 +166,75 @@ class SyncQueueObserver(
             attentionCount = attention.second,
         )
     }
+
+    private fun logReadFailure(cause: Throwable, attempt: Long, terminal: Boolean) {
+        val errorType = cause::class.simpleName ?: "Throwable"
+        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese ->
+                if (terminal) {
+                    "同步队列读取失败（已耗尽重试）：attempt=$attempt; errorType=$errorType"
+                } else {
+                    "同步队列读取发生瞬态异常，准备重试：attempt=$attempt; errorType=$errorType"
+                }
+            else ->
+                if (terminal) {
+                    "Sync queue observation failed after retries: attempt=$attempt; errorType=$errorType"
+                } else {
+                    "Transient sync queue observation failure, retrying: attempt=$attempt; errorType=$errorType"
+                }
+        }
+        logger?.log(
+            level = if (terminal) LogLevel.Error else LogLevel.Warning,
+            tag = "SyncQueueObserver",
+            message = message,
+            cause = null,
+            context = LogContext(),
+        )
+    }
+
+    private companion object {
+        // Bounded backoff for transient SQLite lock/busy read errors before surfacing a recoverable Error state.
+        val RETRY_DELAYS_MS = longArrayOf(100L, 300L, 900L)
+    }
 }
 
-private fun SelectQueueRows.toSyncQueueRow(): SyncQueueRow = SyncQueueRow(
-    id = id,
-    serverId = server_id,
-    userId = user_id,
-    entityId = entity_id,
-    // kind 与 state 用严格 valueOf，与 PendingOperationRecord.toRecord 同一口径：这两列只由本
-    // store 自己的语句写入字面量，读到未知取值即数据已损坏，沿用既有约定直接暴露而不是造一个默认值。
-    kind = PendingOperationKind.valueOf(op_kind),
-    state = PendingOperationState.valueOf(state),
-    attemptCount = attempt_count,
-    nextAttemptAtEpochMs = next_attempt_at_epoch_ms,
-    lastErrorKind = last_error_kind,
-    createdAtEpochMs = created_at_epoch_ms,
-    title = title,
-    type = type,
-    seriesTitle = series_title,
-    seasonNumber = season_number,
-    episodeNumber = episode_number,
-)
+private fun SelectQueueRows.toSyncQueueRowOrNull(logger: AppLogger?): SyncQueueRow? {
+    val parsedKind = PendingOperationKind.entries.firstOrNull { it.name == op_kind }
+    val parsedState = PendingOperationState.entries.firstOrNull { it.name == state }
+    if (parsedKind == null || parsedState == null) {
+        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese ->
+                "跳过包含未知枚举值的同步队列行：rowId=$id; invalidKind=${parsedKind == null}; invalidState=${parsedState == null}"
+            else ->
+                "Skipping sync queue row with unknown enum value: rowId=$id; invalidKind=${parsedKind == null}; invalidState=${parsedState == null}"
+        }
+        logger?.log(
+            level = LogLevel.Warning,
+            tag = "SyncQueueObserver",
+            message = message,
+            cause = null,
+            context = LogContext(),
+        )
+        return null
+    }
+    return SyncQueueRow(
+        id = id,
+        serverId = server_id,
+        userId = user_id,
+        entityId = entity_id,
+        kind = parsedKind,
+        state = parsedState,
+        attemptCount = attempt_count,
+        nextAttemptAtEpochMs = next_attempt_at_epoch_ms,
+        lastErrorKind = last_error_kind,
+        createdAtEpochMs = created_at_epoch_ms,
+        title = title,
+        type = type,
+        seriesTitle = series_title,
+        seasonNumber = season_number,
+        episodeNumber = episode_number,
+    )
+}
 
 /**
  * 三档取第一档命中：`Blocked > Failed > Backlog > None`。

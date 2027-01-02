@@ -1,18 +1,35 @@
 package me.paxton.yanamix.videoplayer.api.diagnostics
 
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import me.paxton.yanamix.platform.api.diagnostics.LogRedactor
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MpvLogStoreTest {
@@ -166,6 +183,406 @@ class MpvLogStoreTest {
         repeat(1000) { index -> store.write(MpvLogLevels.VERBOSE, "cplayer", "line$index", 1L) }
 
         assertEquals(listOf("line999", "line998"), store.snapshot().entries.map { it.line })
+    }
+
+    @Test
+    fun flushSnapshotToDiskWritesRedactedMpvLogFile() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-snapshot-test").toFile()
+        try {
+            store.beginSession("Episode 1")
+            store.write(
+                MpvLogLevels.INFO,
+                "ffmpeg",
+                "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY&x-mediabrowser-token=MB_TOK_1 from C:\\Users\\Alice\\cache",
+                1L,
+            )
+            store.write(
+                MpvLogLevels.INFO,
+                "ffmpeg",
+                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB at /home/bob/video.mkv",
+                1L,
+            )
+
+            val file = store.flushSnapshotToDisk(tempDir)
+            assertNotNull(file)
+            assertTrue(file.isFile)
+            assertTrue(file.name.startsWith("mpv-log-") && file.name.endsWith(".txt"))
+
+            val content = file.readText(StandardCharsets.UTF_8)
+            assertTrue(content.contains("Episode 1"))
+            assertTrue(content.contains("ffmpeg"))
+            assertFalse(content.contains("MPV_SECRET_KEY"))
+            assertFalse(content.contains("MB_TOK_1"))
+            assertFalse(content.contains("user:pw123"))
+            assertFalse(content.contains("Alice"))
+            assertFalse(content.contains("bob"))
+            assertFalse(content.contains("sampleA"))
+            assertFalse(content.contains("sampleB"))
+            assertTrue(content.contains("C:\\Users\\${LogRedactor.REDACTED}\\cache"))
+            assertTrue(content.contains("/home/${LogRedactor.REDACTED}/video.mkv"))
+            assertTrue(
+                content.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentFlushesWithSameTimestampProduceDistinctIntactSnapshotFiles() = runTest {
+        val tempDir = Files.createTempDirectory("yanamix-mpv-concurrent-snapshot-test").toFile()
+        val fixedTimestamp = 1_700_000_000_000L
+        val concurrency = 8
+        val storeScopes = List(concurrency) { CoroutineScope(UnconfinedTestDispatcher(testScheduler)) }
+        try {
+            val stores = storeScopes.mapIndexed { index, scope ->
+                MpvLogStore(scope = scope).also { store ->
+                    store.beginSession("Session-$index")
+                    store.write(
+                        MpvLogLevels.INFO,
+                        "ffmpeg",
+                        "marker-$index opening rtsp://host/stream?auth=sampleA$index&ticket=sampleB$index",
+                        index.toLong(),
+                    )
+                }
+            }
+
+            val readyLatch = CountDownLatch(concurrency)
+            val startLatch = CountDownLatch(1)
+            val writtenFiles = withContext(Dispatchers.IO) {
+                val tasks = stores.map { store ->
+                    async(Dispatchers.IO) {
+                        readyLatch.countDown()
+                        startLatch.await()
+                        store.flushSnapshotToDisk(
+                            directory = tempDir,
+                            timestampMillis = fixedTimestamp,
+                        )
+                    }
+                }
+                readyLatch.await()
+                startLatch.countDown()
+                tasks.awaitAll()
+            }
+
+            val nonNullFiles = writtenFiles.map { file ->
+                assertNotNull(file)
+                assertTrue(file.isFile)
+                file
+            }
+            assertEquals(concurrency, nonNullFiles.map { it.name }.toSet().size)
+
+            val allContents = nonNullFiles.map { it.readText(StandardCharsets.UTF_8) }
+            repeat(concurrency) { index ->
+                assertTrue(
+                    allContents.any { it.contains("marker-$index") },
+                    "Expected snapshot content for marker-$index to survive concurrent flush",
+                )
+                assertTrue(allContents.none { it.contains("sampleA$index") })
+                assertTrue(allContents.none { it.contains("sampleB$index") })
+            }
+
+            val leftoverTmpFiles = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmpFiles.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmpFiles")
+        } finally {
+            storeScopes.forEach { it.cancel() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun renameFailureFallbackOverwritesReservedFileInPlaceWithoutDeletingPlaceholder() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-rename-fallback-test").toFile()
+        val fixedTimestamp = 1_700_000_001_000L
+        var pinnedStream: FileInputStream? = null
+        var reservedKey: Any? = null
+        var renameAttempted = false
+        try {
+            store.beginSession("FallbackSession")
+            store.write(
+                MpvLogLevels.INFO,
+                "ffmpeg",
+                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB",
+                1L,
+            )
+            val snapshot = store.snapshot()
+
+            val resultFile = writeRedactedSnapshotFile(
+                snapshot = snapshot,
+                directory = tempDir,
+                timestampMillis = fixedTimestamp,
+                renameFile = { _, target ->
+                    renameAttempted = true
+                    assertTrue(target.isFile, "Expected reserved placeholder to exist before rename")
+                    reservedKey = Files.readAttributes(target.toPath(), BasicFileAttributes::class.java).fileKey()
+                    pinnedStream = FileInputStream(target)
+                    false
+                },
+            )
+
+            assertTrue(renameAttempted)
+            assertTrue(resultFile.isFile)
+            val expectedContent = resultFile.readText(StandardCharsets.UTF_8)
+            assertTrue(expectedContent.contains("FallbackSession"))
+            assertFalse(expectedContent.contains("sampleA"))
+            assertFalse(expectedContent.contains("sampleB"))
+            assertTrue(
+                expectedContent.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
+            )
+
+            // If fallback deleted and recreated the target (as File.copyTo(overwrite = true) does),
+            // the stream opened on the original placeholder would read empty (EOF) and the fileKey would differ.
+            val streamContent = checkNotNull(pinnedStream).readBytes().toString(StandardCharsets.UTF_8)
+            assertEquals(expectedContent, streamContent)
+            val finalKey = Files.readAttributes(resultFile.toPath(), BasicFileAttributes::class.java).fileKey()
+            if (reservedKey != null) {
+                assertEquals(reservedKey, finalKey)
+            }
+
+            val leftoverTmpFiles = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmpFiles.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmpFiles")
+        } finally {
+            pinnedStream?.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun renameFailureFallbackCleansUpReservedAndTempFilesOnWriteError() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-rename-fallback-cleanup-test").toFile()
+        val fixedTimestamp = 1_700_000_002_000L
+        try {
+            store.beginSession("CleanupSession")
+            store.write(MpvLogLevels.INFO, "ffmpeg", "line-before-error", 1L)
+            val snapshot = store.snapshot()
+
+            assertFailsWith<IOException> {
+                writeRedactedSnapshotFile(
+                    snapshot = snapshot,
+                    directory = tempDir,
+                    timestampMillis = fixedTimestamp,
+                    renameFile = { source, _ ->
+                        // Force tempFile.inputStream() in the fallback branch to fail with FileNotFoundException.
+                        assertTrue(source.delete())
+                        false
+                    },
+                )
+            }
+
+            val remainingFiles = tempDir.listFiles().orEmpty().toList()
+            assertTrue(
+                remainingFiles.isEmpty(),
+                "Expected failed fallback write to clean up temp and reserved files, found: $remainingFiles",
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentFlushesThroughRenameFailureFallbackWithSameTimestampProduceDistinctIntactFiles() = runTest {
+        val tempDir = Files.createTempDirectory("yanamix-mpv-concurrent-fallback-test").toFile()
+        val fixedTimestamp = 1_700_000_003_000L
+        val concurrency = 8
+        val storeScopes = List(concurrency) { CoroutineScope(UnconfinedTestDispatcher(testScheduler)) }
+        try {
+            val snapshots = storeScopes.mapIndexed { index, scope ->
+                MpvLogStore(scope = scope).let { store ->
+                    store.beginSession("FallbackConcurrent-$index")
+                    store.write(
+                        MpvLogLevels.INFO,
+                        "ffmpeg",
+                        "fallback-marker-$index rtsp://host/stream?auth=sampleA$index&ticket=sampleB$index",
+                        index.toLong(),
+                    )
+                    store.snapshot()
+                }
+            }
+
+            val readyLatch = CountDownLatch(concurrency)
+            val startLatch = CountDownLatch(1)
+            val writtenFiles = withContext(Dispatchers.IO) {
+                val tasks = snapshots.map { snapshot ->
+                    async(Dispatchers.IO) {
+                        readyLatch.countDown()
+                        startLatch.await()
+                        writeRedactedSnapshotFile(
+                            snapshot = snapshot,
+                            directory = tempDir,
+                            timestampMillis = fixedTimestamp,
+                            renameFile = { _, _ -> false },
+                        )
+                    }
+                }
+                readyLatch.await()
+                startLatch.countDown()
+                tasks.awaitAll()
+            }
+
+            assertEquals(concurrency, writtenFiles.map { it.name }.toSet().size)
+            val allContents = writtenFiles.map { file ->
+                assertTrue(file.isFile)
+                file.readText(StandardCharsets.UTF_8)
+            }
+            repeat(concurrency) { index ->
+                assertTrue(
+                    allContents.any { it.contains("fallback-marker-$index") },
+                    "Expected fallback-marker-$index to survive concurrent rename-fallback flush",
+                )
+                assertTrue(allContents.none { it.contains("sampleA$index") })
+                assertTrue(allContents.none { it.contains("sampleB$index") })
+            }
+
+            val leftoverTmpFiles = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmpFiles.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmpFiles")
+        } finally {
+            storeScopes.forEach { it.cancel() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun redactorRunsAsynchronouslyInConsumerAndNotOnWriteThread() = runTest {
+        val stalled = CoroutineScope(StandardTestDispatcher(testScheduler))
+        var redactorCalls = 0
+        val store = MpvLogStore(
+            scope = stalled,
+            maxEntries = 10,
+            redactor = { input ->
+                redactorCalls += 1
+                input.replace("secret-token", "[REDACTED]")
+            },
+        )
+        try {
+            store.beginSession("https://example.test/video?api_key=secret-token")
+            store.write(MpvLogLevels.INFO, "ffmpeg", "Opening https://example.test/stream?api_key=secret-token", 1L)
+            // Consumer has not advanced yet, so write/beginSession must NOT have invoked redactor synchronously.
+            assertEquals(0, redactorCalls)
+
+            testScheduler.advanceUntilIdle()
+            assertEquals(2, redactorCalls)
+            val snapshot = store.snapshot()
+            assertEquals("https://example.test/video?api_key=[REDACTED]", snapshot.sessions.single().label)
+            assertEquals("Opening https://example.test/stream?api_key=[REDACTED]", snapshot.entries.single().line)
+        } finally {
+            stalled.cancel()
+        }
+    }
+
+    @Test
+    fun snapshotFlushesPruneOldMpvLogsByCountAndBytesWithoutTouchingAppLogs() = runTest {
+        val tempDir = Files.createTempDirectory("yanamix-mpv-retention-test").toFile()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        try {
+            val existingAppLog = File(tempDir, "app-log-20260101-000001.txt").apply {
+                writeText("app-log-must-stay\n", StandardCharsets.UTF_8)
+                setLastModified(500L)
+            }
+            val oldMpvFiles = (1..4).map { idx ->
+                File(tempDir, "mpv-log-20260101-00000$idx.txt").apply {
+                    writeText("m".repeat(120), StandardCharsets.UTF_8)
+                    setLastModified(idx * 10_000L)
+                }
+            }
+
+            val store = MpvLogStore(
+                scope = scope,
+                initialLogsDirectory = tempDir,
+                maxRetentionFiles = 3,
+                maxRetentionBytes = 300L,
+                ioDispatcher = dispatcher,
+                onFailure = { message, error -> failures += message to error },
+            )
+            store.beginSession("Latest")
+            store.write(MpvLogLevels.INFO, "cplayer", "latest-line", 1L)
+
+            val newest = store.flushSnapshotToDisk(
+                directory = tempDir,
+                timestampMillis = 1_700_000_000_000L,
+            )
+            assertNotNull(newest)
+            assertTrue(newest.exists(), "Newly flushed mpv snapshot must be protected")
+            assertFalse(oldMpvFiles[0].exists(), "Oldest mpv snapshot #1 should be pruned")
+            assertFalse(oldMpvFiles[1].exists(), "Oldest mpv snapshot #2 should be pruned")
+            assertFalse(oldMpvFiles[2].exists(), "Oldest mpv snapshot #3 should be pruned to meet byte cap")
+
+            val remainingMpv = tempDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith("mpv-log-") && it.name.endsWith(".txt") }
+            assertTrue(remainingMpv.size <= 3, "Expected <= 3 mpv logs, got ${remainingMpv.map { it.name }}")
+            assertTrue(
+                remainingMpv.sumOf { it.length() } <= 300L,
+                "Expected <= 300 bytes of mpv logs, got ${remainingMpv.sumOf { it.length() }}",
+            )
+            assertTrue(existingAppLog.exists(), "MpvLogStore retention must not delete app-log-*.txt")
+            assertTrue(failures.isEmpty(), "Expected no failures, got $failures")
+        } finally {
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sessionAutoFlushFailureInvokesFailureCallbackInsteadOfSwallowing() = runTest {
+        val tempRoot = Files.createTempDirectory("yanamix-mpv-failure-test").toFile()
+        val blockedDir = File(tempRoot, "not-a-directory").apply {
+            writeText("blocking file", StandardCharsets.UTF_8)
+        }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        try {
+            val store = MpvLogStore(
+                scope = scope,
+                initialLogsDirectory = blockedDir,
+                ioDispatcher = dispatcher,
+                onFailure = { message, error -> failures += message to error },
+            )
+            store.beginSession("First")
+            store.write(MpvLogLevels.INFO, "cplayer", "entry-1", 1L)
+            testScheduler.advanceUntilIdle()
+
+            store.beginSession("Second")
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, failures.size, "Expected auto-flush failure to be reported once, got $failures")
+            assertTrue(failures.single().first.contains("Failed to flush mpv log snapshot"))
+            assertTrue(failures.single().second is IllegalStateException)
+        } finally {
+            scope.cancel()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellationExceptionPropagatesFromSnapshotFlushWithoutReportingFailure() = storeTest { store ->
+        val tempDir = Files.createTempDirectory("yanamix-mpv-cancel-test").toFile()
+        val failures = CopyOnWriteArrayList<Pair<String, Throwable>>()
+        val cancelScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val monitoredStore = MpvLogStore(
+                scope = cancelScope,
+                initialLogsDirectory = tempDir,
+                onFailure = { message, error -> failures += message to error },
+            )
+            monitoredStore.beginSession("CancelSession")
+            monitoredStore.write(MpvLogLevels.INFO, "cplayer", "line", 1L)
+            val snapshot = monitoredStore.snapshot()
+
+            assertFailsWith<CancellationException> {
+                monitoredStore.flushSnapshotOrReport(
+                    snapshot = snapshot,
+                    directory = tempDir,
+                    timestampMillis = 1_700_000_000_000L,
+                    writer = { _, _, _ -> throw CancellationException("cancelled flush") },
+                )
+            }
+            assertTrue(failures.isEmpty(), "CancellationException must not be reported as a failure: $failures")
+        } finally {
+            cancelScope.cancel()
+            tempDir.deleteRecursively()
+        }
     }
 
     /**

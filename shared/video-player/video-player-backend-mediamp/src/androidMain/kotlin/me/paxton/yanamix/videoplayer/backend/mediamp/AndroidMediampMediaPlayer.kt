@@ -3,7 +3,6 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import android.content.Context
-import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
@@ -52,6 +51,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.exoplayer.ExoPlayerMediampPlayer
@@ -73,6 +74,8 @@ internal class AndroidMediampMediaPlayer(
     context: Context,
     override val capabilities: PlayerCapabilities,
     onEventOverload: ((SubscriberOverloadSignal) -> Unit)? = null,
+    private val diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ) : MediaPlayer, PlayerSessionSnapshotSupport {
     private val epoch = AndroidMediampMediaPlayerEpoch()
     override val currentSessionEpoch: Long?
@@ -88,6 +91,8 @@ internal class AndroidMediampMediaPlayer(
         eventHub = eventHub,
         currentSessionEpoch = { epoch.current },
         isReleased = { epoch.released },
+        diagnosticLogger = diagnosticLogger,
+        onBackgroundFailure = onBackgroundFailure,
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
     internal val delegate: ExoPlayerMediampPlayer = ExoPlayerMediampPlayer(
@@ -727,15 +732,6 @@ internal fun shouldEmitPositionBeforeStateTransition(
     next: PlayerState,
 ): Boolean = next == PlayerState.Paused && current != PlayerState.Paused
 
-private fun logAndroidMediampBackgroundError(message: String, cause: Throwable) {
-    try {
-        Log.e(ANDROID_MEDIAMP_LOG_TAG, message, cause)
-    } catch (_: RuntimeException) {
-        // Host JVM unit tests without Robolectric stub android.util.Log with RuntimeException.
-        System.err.println("[Yanamix mediamp][error] $message")
-    }
-}
-
 /**
  * Pure coroutine exception handler factory for [AndroidMediampMediaPlayer.scope].
  * Logs uncaught non-cancellation exceptions and publishes [PlayerEvent.ErrorOccurred] non-blockingly
@@ -745,11 +741,24 @@ internal fun createAndroidMediampExceptionHandler(
     eventHub: MediampEventHub,
     currentSessionEpoch: () -> Long?,
     isReleased: () -> Boolean,
-    logError: (message: String, cause: Throwable) -> Unit = ::logAndroidMediampBackgroundError,
+    diagnosticLogger: PlayerDiagnosticLogger = PlayerDiagnosticLogger.Noop,
+    logError: (message: String, cause: Throwable) -> Unit = { message, cause ->
+        diagnosticLogger.log(PlayerDiagnosticLogLevel.Error, ANDROID_MEDIAMP_LOG_TAG, message, cause)
+    },
+    onBackgroundFailure: ((message: String, cause: Throwable) -> Unit)? = null,
 ): CoroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
     if (throwable is CancellationException) return@CoroutineExceptionHandler
     val causeSummary = throwable.message ?: throwable::class.qualifiedName
-    logError("Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary", throwable)
+    val message = "Uncaught exception in AndroidMediampMediaPlayer background scope: $causeSummary"
+    if (onBackgroundFailure != null) {
+        try {
+            onBackgroundFailure(message, throwable)
+        } catch (_: Throwable) {
+            logError(message, throwable)
+        }
+    } else {
+        logError(message, throwable)
+    }
     if (isReleased()) return@CoroutineExceptionHandler
     val failure = PlayerError.BackendFailure(
         message = "Android MediaMP background coroutine failed.",

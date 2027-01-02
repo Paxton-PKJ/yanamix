@@ -24,6 +24,7 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
+import me.paxton.yanamix.ui.strings.UiText
 
 internal data class LibraryObservedRead<T>(
     val value: T?,
@@ -32,6 +33,7 @@ internal data class LibraryObservedRead<T>(
 
 internal sealed interface LibraryLoadBranchResult {
     data class Failure(val error: DomainError) : LibraryLoadBranchResult
+    data class SessionReadFailed(val messageText: UiText) : LibraryLoadBranchResult
     data class Loaded(
         val orderedLibraries: List<LibrarySummary>,
         val preference: LibraryCategoryPreference,
@@ -174,8 +176,8 @@ internal class LibraryCacheSubscriptionCoordinator(
         when (val check = sessionGuard.checkSession(requestSession)) {
             LibrarySessionCheckResult.Valid -> Unit
             LibrarySessionCheckResult.Superseded -> return LibraryLoadBranchResult.Superseded
-            is LibrarySessionCheckResult.Failed -> return LibraryLoadBranchResult.Failure(
-                DomainError.StorageFailure(check.message),
+            is LibrarySessionCheckResult.Failed -> return LibraryLoadBranchResult.SessionReadFailed(
+                check.messageText,
             )
         }
         val libraries = libsResult.value
@@ -190,8 +192,8 @@ internal class LibraryCacheSubscriptionCoordinator(
         when (val check = sessionGuard.checkSession(requestSession)) {
             LibrarySessionCheckResult.Valid -> Unit
             LibrarySessionCheckResult.Superseded -> return LibraryLoadBranchResult.Superseded
-            is LibrarySessionCheckResult.Failed -> return LibraryLoadBranchResult.Failure(
-                DomainError.StorageFailure(check.message),
+            is LibrarySessionCheckResult.Failed -> return LibraryLoadBranchResult.SessionReadFailed(
+                check.messageText,
             )
         }
         val preference = when (preferenceResult) {
@@ -224,8 +226,8 @@ internal class LibraryCacheSubscriptionCoordinator(
         when (val check = sessionGuard.checkSession(requestSession)) {
             LibrarySessionCheckResult.Valid -> Unit
             LibrarySessionCheckResult.Superseded -> return LibraryLoadBranchResult.Superseded
-            is LibrarySessionCheckResult.Failed -> return LibraryLoadBranchResult.Failure(
-                DomainError.StorageFailure(check.message),
+            is LibrarySessionCheckResult.Failed -> return LibraryLoadBranchResult.SessionReadFailed(
+                check.messageText,
             )
         }
         return LibraryLoadBranchResult.Loaded(
@@ -246,7 +248,7 @@ internal class LibraryCacheSubscriptionCoordinator(
         if (!isCurrentGeneration(generation) || reloadGen != watchHistoryReloadGeneration) return
         when (originSession) {
             is LibrarySessionIdentityRead.Failed -> {
-                setWatchHistoryReloadFailure(generation, reloadGen, originSession.message)
+                setWatchHistoryReloadFailure(generation, reloadGen, originSession.messageText)
                 return
             }
             LibrarySessionIdentityRead.LoggedOut -> {
@@ -270,7 +272,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                 return
             }
             is LibrarySessionCheckResult.Failed -> {
-                setWatchHistoryReloadFailure(generation, reloadGen, check.message)
+                setWatchHistoryReloadFailure(generation, reloadGen, check.messageText)
                 return
             }
         }
@@ -296,7 +298,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                     return
                 }
                 is LibrarySessionCheckResult.Failed -> {
-                    setWatchHistoryReloadFailure(generation, reloadGen, check.message)
+                    setWatchHistoryReloadFailure(generation, reloadGen, check.messageText)
                     return
                 }
             }
@@ -313,7 +315,7 @@ internal class LibraryCacheSubscriptionCoordinator(
             if (latestState !is LibraryUiState.Content && latestState !is LibraryUiState.Partial) return
             val failure = LibraryLoadFailure(
                 source = LibraryLoadFailureSource.WatchHistory,
-                message = result.failure?.message ?: "Watch history did not produce a value.",
+                error = result.failure ?: DomainError.ExternalFailure("Watch history did not produce a value."),
             )
             state.value = mergeWatchHistoryFailure(latestState, failure)
         }
@@ -347,13 +349,13 @@ internal class LibraryCacheSubscriptionCoordinator(
         else -> latestState
     }
 
-    private fun setWatchHistoryReloadFailure(generation: Long, reloadGen: Long, message: String) {
+    private fun setWatchHistoryReloadFailure(generation: Long, reloadGen: Long, messageText: me.paxton.yanamix.ui.strings.UiText) {
         if (!isCurrentGeneration(generation) || reloadGen != watchHistoryReloadGeneration) return
         val latestState = state.value
         if (latestState !is LibraryUiState.Content && latestState !is LibraryUiState.Partial) return
         val failure = LibraryLoadFailure(
             source = LibraryLoadFailureSource.WatchHistory,
-            message = message,
+            messageText = messageText,
         )
         state.value = mergeWatchHistoryFailure(latestState, failure)
     }
@@ -395,7 +397,7 @@ internal class LibraryCacheSubscriptionCoordinator(
             }
             is LibrarySessionCheckResult.Failed -> {
                 if (isCurrentGeneration(generation)) {
-                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, check.message))
+                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, messageText = check.messageText))
                 }
                 return
             }
@@ -420,7 +422,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                     return
                 }
                 is LibrarySessionCheckResult.Failed -> {
-                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, check.message))
+                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, messageText = check.messageText))
                     return
                 }
             }
@@ -431,7 +433,7 @@ internal class LibraryCacheSubscriptionCoordinator(
         val failure = resource.lastFailure
         when {
             failure != null -> setReactiveFailure(
-                LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, failure.message),
+                LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, error = failure),
             )
             observedRevalidation && !resource.isRevalidating ->
                 clearReactiveFailure { it.source == LibraryLoadFailureSource.WatchHistory }
@@ -459,13 +461,13 @@ internal class LibraryCacheSubscriptionCoordinator(
             }
             is LibrarySessionCheckResult.Failed -> {
                 if (isCurrentGeneration(generation)) {
-                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, check.message))
+                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, messageText = check.messageText))
                 }
                 return
             }
         }
         resource.lastFailure?.let { failure ->
-            setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, failure.message))
+            setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, error = failure))
         }
         val libraries = resource.value ?: return
         if (resource.lastFailure == null && observedRevalidation && !resource.isRevalidating) {
@@ -480,7 +482,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                 return
             }
             is LibrarySessionCheckResult.Failed -> {
-                setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, check.message))
+                setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, messageText = check.messageText))
                 return
             }
         }
@@ -501,7 +503,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                 return
             }
             is LibrarySessionCheckResult.Failed -> {
-                setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, check.message))
+                setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, messageText = check.messageText))
                 return
             }
         }
@@ -582,7 +584,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                             source = LibraryLoadFailureSource.LibrarySection,
                             libraryName = libraryName,
                             libraryId = libraryId,
-                            message = check.message,
+                            messageText = check.messageText,
                         ),
                     )
                 }
@@ -613,7 +615,7 @@ internal class LibraryCacheSubscriptionCoordinator(
                     source = LibraryLoadFailureSource.LibrarySection,
                     libraryName = currentLibrary.name,
                     libraryId = currentLibrary.id,
-                    message = failure.message,
+                    error = failure,
                 ),
             )
             observedRevalidation && !sectionResource.isRevalidating -> clearReactiveFailure {

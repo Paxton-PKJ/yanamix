@@ -5,13 +5,15 @@ import java.awt.Window
 import java.lang.ref.WeakReference
 import me.paxton.yanamix.danmaku.ui.ComposeDanmakuFrameSource
 import me.paxton.yanamix.danmaku.ui.DanmakuFrameSource
+import me.paxton.yanamix.platform.api.logging.AppLogger
 
 /** One application window owns its frame source, including both close entry points.
  * Native waits are detached by source.close(); resource release stays on the worker.
  */
 internal class DesktopDanmakuFrameSourceOwner(
     private val mode: String = configuredDanmakuFrameSource(),
-    private val createWindowSource: (Window) -> WindowVBlankFrameSource = { WindowVBlankFrameSource(it) },
+    private val createWindowSource: ((Window) -> WindowVBlankFrameSource)? = null,
+    private val logger: AppLogger? = null,
 ) : AutoCloseable {
     private var windowReference: WeakReference<Window>? = null
     private var source: DanmakuFrameSource? = null
@@ -29,7 +31,7 @@ internal class DesktopDanmakuFrameSourceOwner(
         windowReference = WeakReference(window)
         return when (mode) {
             "compose" -> ComposeDanmakuFrameSource
-            "vblank" -> createWindowSource(window)
+            "vblank" -> createWindowSource?.invoke(window) ?: WindowVBlankFrameSource(window, logger = logger)
             else -> error("Invalid danmakuFrameSource: $mode")
         }.also {
             source = it

@@ -94,7 +94,7 @@ class PersonDetailsStateHolder(
         val failure = resource.lastFailure
         if (failure != null) {
             _state.value = (preserveOnError ?: previous)?.copy(isRefreshing = false)
-                ?: PersonDetailsUiState.Error(failure.message)
+                ?: PersonDetailsUiState.Error(failure)
         } else if (preserveOnError == null && previous == null) {
             _state.value = PersonDetailsUiState.Loading
         }

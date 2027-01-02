@@ -30,9 +30,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.danmaku.api.DanmakuDiagnosticLogger
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuSpan
 import me.paxton.yanamix.danmaku.api.TraditionalToSimplified
+import me.paxton.yanamix.danmaku.api.warn
 import me.paxton.yanamix.ui.foundation.theme.PlayerHudScrimColor
 import me.paxton.yanamix.ui.foundation.theme.readableColorOnBackground
 import androidx.compose.ui.graphics.compositeOver
@@ -54,12 +56,13 @@ fun DanmakuHost(
     val fontResolver = LocalFontFamilyResolver.current
     val authorizedWidthResolver = LocalDanmakuWidthPreparationResolver.current
     val textDrawExperiment = LocalDanmakuTextDrawExperiment.current
+    val diagnosticLogger = LocalDanmakuDiagnosticLogger.current
 
     // 临时诊断：默认关闭的原始帧探针（临时实验代码，见 DanmakuFrameTrace）。未设置
     // yanamix.experiment.danmakuTraceDir 时工厂返回 null——不创建探针、不新增协程/文件/时钟读/IO；
     // 显式空白/非法目录在平台工厂期显式报错。每实例一个 trace session，记录当时生效的运动模式名。
     // 生命周期 = 本 composable 组合期：打开播放页创建、退出播放页（卸载）时后台完整导出。
-    val frameTrace = remember(state) { openDanmakuFrameTrace(state.motionMode.name) }
+    val frameTrace = remember(state, diagnosticLogger) { openDanmakuFrameTrace(state.motionMode.name, diagnosticLogger) }
     DisposableEffect(frameTrace) {
         // 临时诊断：把**本** Host 的 trace 作为时间线 sink 挂到共享 state 上（探针关闭时为 null 短路）。
         // 退出组合期时**只摘除并关闭自己的这一个** trace，不触碰其他 composition 挂在同一 state 上的 sink；
@@ -90,11 +93,12 @@ fun DanmakuHost(
     // - state.dataGeneration：**只**在装载新一批弹幕数据（repopulate）时递增，seek（同一份数据换位置）不变。
     //   故切集/重新匹配会释放上一批数据的布局缓存，而拖动进度条不会白丢缓存、也不会要求重测整集（清缓存是懒的：
     //   后续真正访问到的文本才重测）。
-    val renderCache = remember(state, textMeasurer, fontFamily, bold, frameTrace, state.dataGeneration, textDrawExperiment) {
+    val renderCache = remember(state, textMeasurer, fontFamily, bold, frameTrace, state.dataGeneration, textDrawExperiment, diagnosticLogger) {
         DanmakuRenderCache(
             // 仅在探针开启时计数（frameTrace 为 null 时短路为 null 检查）；命中缓存不计数，只记真实 loader 未命中。
             onLayoutMiss = { frameTrace?.onLayoutMiss(); textDrawExperiment?.layoutMissed() },
             onLayoutClear = { frameTrace?.onLayoutClear(); textDrawExperiment?.layoutCleared() },
+            logger = diagnosticLogger,
         )
     }
 
@@ -263,6 +267,7 @@ internal class DanmakuLayoutCache<T>(
 internal class DanmakuRenderCache(
     onLayoutMiss: () -> Unit = {},
     private val onLayoutClear: () -> Unit = {},
+    private val logger: DanmakuDiagnosticLogger = DanmakuDiagnosticLogger.Noop,
 ) {
     private val layoutCache = DanmakuLayoutCache<TextLayoutResult>(
         maxEntries = MAX_ENTRIES,
@@ -312,7 +317,10 @@ internal class DanmakuRenderCache(
 
     private fun logCacheCleared(which: String) {
         // 可观测：正常单集播放几乎不触发；频繁出现说明弹幕文本/字号组合超预期，可上调 MAX_ENTRIES。
-        println("[Yanamix danmaku] render cache '$which' reached $MAX_ENTRIES entries, cleared to bound memory.")
+        logger.warn(
+            tag = "DanmakuHost",
+            message = "Render cache '$which' reached $MAX_ENTRIES entries, cleared to bound memory.",
+        )
     }
 
     private companion object {

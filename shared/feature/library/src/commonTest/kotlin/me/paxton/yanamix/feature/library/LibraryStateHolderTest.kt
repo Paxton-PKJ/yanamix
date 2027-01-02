@@ -126,7 +126,7 @@ class LibraryStateHolderTest {
             assertEquals("new-rail", partial.sections.single().items.single().ref.mediaId.value)
             assertEquals("new-history", partial.watchHistoryItems.single().ref.mediaId.value)
             assertEquals("renamed", partial.sections.single().library.name)
-            assertEquals("later failure", partial.errors.single().message)
+            assertEquals("later failure", partial.errors.single().error?.message)
             holder.forceRefresh()
             owner.advanceUntilIdle()
             assertEquals(mapOf("libraries" to 2, "history" to 2, "browse" to 2), starts)
@@ -1309,7 +1309,7 @@ class LibraryStateHolderTest {
         testScheduler.advanceUntilIdle()
         assertEquals(0, uncaught.size, "Initial load session failure must not escape: $uncaught")
         val initialError = assertIs<LibraryUiState.Error>(holder.state.value)
-        assertFalse("lib-raw-fail" in initialError.message, "Initial error must not leak raw config")
+        assertFalse("lib-raw-fail" in (initialError.error?.message ?: ""), "Initial error must not leak raw config")
 
         // 2. Retry succeeds once storage recovers.
         failMode = null
@@ -1331,7 +1331,7 @@ class LibraryStateHolderTest {
         val afterReactive = assertIs<LibraryUiState.Partial>(holder.state.value)
         assertEquals(listOf(ep1.ref.mediaId), afterReactive.watchHistoryItems.map { it.ref.mediaId })
         assertTrue(afterReactive.errors.isNotEmpty())
-        assertTrue(afterReactive.errors.none { "lib-raw-throw" in it.message })
+        assertTrue(afterReactive.errors.none { "lib-raw-throw" in (it.error?.message ?: "") })
 
         // 4. Manual forceRefresh when session identity throws must end isRefreshing=false, not leak raw config, and stay retryable.
         holder.forceRefresh()
@@ -1340,7 +1340,7 @@ class LibraryStateHolderTest {
         val afterRefresh = assertIs<LibraryUiState.Partial>(holder.state.value)
         assertFalse(afterRefresh.isRefreshing, "forceRefresh must end with isRefreshing=false on session failure")
         assertTrue(afterRefresh.errors.isNotEmpty())
-        assertTrue(afterRefresh.errors.none { "lib-raw-throw" in it.message })
+        assertTrue(afterRefresh.errors.none { "lib-raw-throw" in (it.error?.message ?: "") })
 
         // 5. Retryable once storage recovers.
         failMode = null

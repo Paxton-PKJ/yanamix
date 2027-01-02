@@ -32,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
@@ -168,15 +171,16 @@ fun ServerLoginDialog(
                 ) {
                     statusMessage?.let {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = it,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = when {
+                            AppBanner(
+                                message = it,
+                                severity = when {
                                     operation == ServerManagementOperation.LoggingIn ||
-                                        operation == ServerManagementOperation.TestingConnection -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    message?.type == ServerManagementDialogMessageType.Success -> ColorSuccess
-                                    else -> MaterialTheme.colorScheme.error
+                                        operation == ServerManagementOperation.TestingConnection -> AppBannerSeverity.Info
+                                    message?.type == ServerManagementDialogMessageType.Success -> AppBannerSeverity.Success
+                                    else -> AppBannerSeverity.Error
                                 },
+                                density = AppBannerDensity.Compact,
+                                announceLiveRegion = false,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(modifier = Modifier.height(8.dp))

@@ -148,11 +148,11 @@ class CachingMediaRepository internal constructor(
     )
 
     // Separate typed registries are part of reader identity; no cross-reader payload cast/replay.
-    private val libraryReads = SharedCacheReadSource<CacheReadIdentity, List<LibrarySummary>>()
-    private val browseReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>()
-    private val watchHistoryReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>()
-    private val favoriteReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>()
-    private val favoritePeopleReads = SharedCacheReadSource<CacheReadIdentity, List<PersonSearchItem>>()
+    private val libraryReads = SharedCacheReadSource<CacheReadIdentity, List<LibrarySummary>>(refreshScope)
+    private val browseReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>(refreshScope)
+    private val watchHistoryReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>(refreshScope)
+    private val favoriteReads = SharedCacheReadSource<CacheReadIdentity, List<MediaItem>>(refreshScope)
+    private val favoritePeopleReads = SharedCacheReadSource<CacheReadIdentity, List<PersonSearchItem>>(refreshScope)
 
     init {
         pendingOperationStore?.detailSummaryMaterializer = ::materializeSummaryFromCachedDetail
@@ -363,8 +363,12 @@ class CachingMediaRepository internal constructor(
             observeCached = { scope -> cacheSnapshots.observeCachedDetail(scope, ref) },
             readCached = { scope -> cacheSnapshots.readCachedDetail(scope, ref) },
             refresh = { session, scope -> refreshDetail(session, scope, ref) },
-            applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
-            observeEffectiveUserStates = { scope, detail -> cacheSnapshots.observeEffectiveUserStates(scope, detail) },
+            applyEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.applyEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
+            observeEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.observeEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
         )
 
     override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> =
@@ -442,8 +446,12 @@ class CachingMediaRepository internal constructor(
             observeCached = { scope -> cacheSnapshots.observeCachedPersonDetail(scope, ref) },
             readCached = { scope -> cacheSnapshots.readCachedPersonDetail(scope, ref) },
             refresh = { session, scope -> refreshPersonDetail(session, scope, ref) },
-            applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
-            observeEffectiveUserStates = { scope, detail -> cacheSnapshots.observeEffectiveUserStates(scope, detail) },
+            applyEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.applyEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
+            observeEffectiveUserStates = { scope, detail, minConfirmedCachedAtEpochMs ->
+                cacheSnapshots.observeEffectiveUserStates(scope, detail, minConfirmedCachedAtEpochMs)
+            },
         )
 
     override suspend fun cachedPersonDetail(ref: PersonRef): DomainResult<PersonDetail> =

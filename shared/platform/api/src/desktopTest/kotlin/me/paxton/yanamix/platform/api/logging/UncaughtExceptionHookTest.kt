@@ -1,0 +1,104 @@
+package me.paxton.yanamix.platform.api.logging
+
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class UncaughtExceptionHookTest {
+
+    @Test
+    fun hookRecordsCrashFlushesLogsAndChainsToPreviousHandler() {
+        val dir = createTempDirectory("uncaught-hook-chain-").toFile()
+        val resources = PlatformLogResources(dir, SilentLogger)
+        try {
+            val recorded = CopyOnWriteArrayList<Pair<Throwable, Map<String, String>>>()
+            val reporter = object : CrashReporter {
+                override fun record(error: Throwable, context: Map<String, String>) {
+                    recorded += error to context
+                }
+            }
+            val previousCalls = CopyOnWriteArrayList<Pair<Thread, Throwable>>()
+            val previousHandler = Thread.UncaughtExceptionHandler { thread, throwable ->
+                previousCalls += thread to throwable
+            }
+
+            var currentDefault: Thread.UncaughtExceptionHandler? = previousHandler
+            val handle = installUncaughtExceptionHandler(
+                crashReporter = reporter,
+                platformId = "desktop",
+                platformLogResources = resources,
+                getDefaultHandler = { currentDefault },
+                setDefaultHandler = { currentDefault = it },
+            )
+
+            resources.logger.log(LogLevel.Info, "hook-test", "queued-before-crash")
+            val boom = IllegalStateException("fatal-uncaught")
+            val currentThread = Thread.currentThread()
+            currentDefault!!.uncaughtException(currentThread, boom)
+
+            assertEquals(1, recorded.size)
+            assertSame(boom, recorded.single().first)
+            assertEquals("uncaught_exception", recorded.single().second["source"])
+            assertEquals("desktop", recorded.single().second["platform"])
+            assertEquals(currentThread.name, recorded.single().second["thread"])
+
+            assertEquals(1, previousCalls.size)
+            assertSame(currentThread, previousCalls.single().first)
+            assertSame(boom, previousCalls.single().second)
+
+            handle.restore(
+                getDefaultHandler = { currentDefault },
+                setDefaultHandler = { currentDefault = it },
+            )
+            assertSame(previousHandler, currentDefault)
+        } finally {
+            resources.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun hookGuardsAgainstRecursiveCrashes() {
+        val recordCount = AtomicInteger(0)
+        val previousCount = AtomicInteger(0)
+        lateinit var handler: CrashUncaughtExceptionHandler
+
+        val recursiveReporter = object : CrashReporter {
+            override fun record(error: Throwable, context: Map<String, String>) {
+                recordCount.incrementAndGet()
+                // Simulate a recursive crash triggered while recording the first crash.
+                handler.uncaughtException(Thread.currentThread(), RuntimeException("recursive-record-crash"))
+            }
+        }
+        val recursivePrevious = Thread.UncaughtExceptionHandler { thread, throwable ->
+            previousCount.incrementAndGet()
+            // Simulate a previous handler chaining back into our handler.
+            handler.uncaughtException(thread, throwable)
+        }
+
+        handler = CrashUncaughtExceptionHandler(
+            crashReporter = recursiveReporter,
+            platformId = "android-mobile",
+            previousHandler = recursivePrevious,
+        )
+
+        handler.uncaughtException(Thread.currentThread(), IllegalStateException("initial-crash"))
+
+        assertEquals(1, recordCount.get(), "Recursive invocation during record must be suppressed")
+        assertEquals(1, previousCount.get(), "Recursive invocation through previousHandler must be suppressed")
+
+        // After the first crash completes, the handler must still work for subsequent crashes.
+        handler.uncaughtException(Thread.currentThread(), IllegalStateException("second-crash"))
+        assertEquals(2, recordCount.get())
+        assertEquals(2, previousCount.get())
+        assertTrue(recordCount.get() == 2)
+    }
+
+    private object SilentLogger : AppLogger {
+        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+    }
+}

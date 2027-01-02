@@ -8,6 +8,12 @@ import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogRedactor
+import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
@@ -18,6 +24,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
 import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
 import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogLevel
+import me.paxton.yanamix.videoplayer.api.diagnostics.PlayerDiagnosticLogger
 import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -105,17 +113,53 @@ class SettingsDrivenMediaPlayerFactory(
 internal fun settingsDrivenMediaPlayerModule(
     diskCacheDir: String,
     logSink: MpvLogSink,
-    mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink, PlayerVolumeState?) -> MediaPlayerFactory =
-        { cache, engine, flow, sink, volume -> mediampMediaPlayerFactory(cache, engine, flow, sink, volume) },
+    mediampFactoryFor: ((PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink, PlayerVolumeState?) -> MediaPlayerFactory)? = null,
 ): Module = module {
     single {
+        val diagnosticLogger = getOrNull<PlayerDiagnosticLogger>()
+            ?: getOrNull<AppLogger>()?.let(::appLoggerToPlayerDiagnosticLogger)
+            ?: PlayerDiagnosticLogger.Noop
+        val backgroundFailureHandler: (String, Throwable) -> Unit = { message, cause ->
+            reportUncaughtCoroutineFailure(
+                logger = getOrNull<AppLogger>(),
+                crashReporter = getOrNull<CrashReporter>(),
+                tag = "DesktopMediampMediaPlayer",
+                source = "desktop_mediamp_background",
+                message = message,
+                cause = cause,
+                domain = LogDomain.Playback,
+            )
+        }
+        val resolvedFactoryFor = mediampFactoryFor ?: { cache, engine, flow, sink, volume ->
+            mediampMediaPlayerFactory(
+                cacheSettings = cache,
+                engineSettings = engine,
+                engineSettingsFlow = flow,
+                logSink = sink,
+                initialVolumeState = volume,
+                diagnosticLogger = diagnosticLogger,
+                onBackgroundFailure = backgroundFailureHandler,
+                logRedactor = LogRedactor::redact,
+            )
+        }
         SettingsDrivenMediaPlayerFactory(
             cacheRepository = get<PlayerCacheSettingsRepository>(),
             engineSettingsRepository = get<PlayerEngineSettingsRepository>(),
             diskCacheDir = diskCacheDir,
-            mediampFactoryFor = mediampFactoryFor,
+            mediampFactoryFor = resolvedFactoryFor,
             logSink = logSink,
             interactionSettingsRepository = getOrNull<PlayerInteractionSettingsRepository>(),
         )
     } bind MediaPlayerFactory::class
 }
+
+internal fun appLoggerToPlayerDiagnosticLogger(appLogger: AppLogger): PlayerDiagnosticLogger =
+    PlayerDiagnosticLogger { level, tag, message, cause ->
+        val mappedLevel = when (level) {
+            PlayerDiagnosticLogLevel.Debug -> LogLevel.Debug
+            PlayerDiagnosticLogLevel.Info -> LogLevel.Info
+            PlayerDiagnosticLogLevel.Warning -> LogLevel.Warning
+            PlayerDiagnosticLogLevel.Error -> LogLevel.Error
+        }
+        appLogger.log(mappedLevel, tag, message, cause)
+    }

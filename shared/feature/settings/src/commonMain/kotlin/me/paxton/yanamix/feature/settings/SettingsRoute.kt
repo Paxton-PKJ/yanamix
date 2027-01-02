@@ -34,5 +34,8 @@ fun SettingsRoute(
         onNavigateToAbout = onNavigateToAbout,
         onNavigateToLogViewer = onNavigateToLogViewer,
         onClearCache = holder::clearCache,
+        onRetryMeasureCache = holder::retryMeasureCache,
+        onDismissCacheMeasureError = holder::dismissCacheMeasureError,
+        onDismissCacheClearError = holder::dismissCacheClearError,
     )
 }

@@ -26,6 +26,7 @@ import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.data.sync.PendingOperationRecord
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.ui.strings.AppStrings
 
 sealed interface DetailsUiState {
@@ -57,13 +58,15 @@ sealed interface DetailsUiState {
         /** Persisted user intent, kept separate from resolver-effective language/default selection. */
         val persistedTrackSelection: UserTrackSelection? = null,
         val trackPreviewState: TrackPreviewState = TrackPreviewState.Idle,
-        val tracksError: String? = null,
+        val tracksError: DomainError? = null,
         /** Durable Failed queue rows for this detail and its loaded seasons/episodes. */
         val failedOperations: List<PendingOperationRecord> = emptyList(),
-        val favoriteError: String? = null,
-        val watchedError: String? = null,
+        /** Sanitized storage error from reading or acting on failed operations for this detail. */
+        val failedOperationsError: DomainError? = null,
+        val favoriteError: DomainError? = null,
+        val watchedError: DomainError? = null,
         /** Season watched 写入成功、但随后详情真值重读失败。与写入失败共用一个 UI 错误区域。 */
-        val seasonWatchedRefreshError: String? = null,
+        val seasonWatchedRefreshError: DomainError? = null,
         /** 非空时表示一个 Season watched 写入 + 服务端真值重读正在进行。 */
         val seasonWatchedInFlightId: MediaId? = null,
         /**
@@ -227,7 +230,7 @@ sealed interface DetailsUiState {
             }
     }
 
-    data class Error(val message: String) : DetailsUiState
+    data class Error(val error: DomainError) : DetailsUiState
 }
 
 data class PlaybackButtonState(
@@ -292,7 +295,7 @@ sealed interface CrossServerMatchState {
             get() = partitioned.partitions.stableOrderByCrossServerCardState(episodeEvaluation)
     }
 
-    data class Error(val message: String) : CrossServerMatchState
+    data class Error(val error: DomainError) : CrossServerMatchState
 }
 
 internal enum class CrossServerCardState {
@@ -372,7 +375,7 @@ sealed interface CrossServerEpisodeEvaluationState {
         val sourceEpisodeRef: MediaRef,
         val seasonNumber: Int?,
         val episodeNumber: Int?,
-        val message: String,
+        val error: DomainError,
     ) : CrossServerEpisodeEvaluationState
 }
 

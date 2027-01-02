@@ -347,7 +347,7 @@ internal class PlayerDanmakuLoader(
             } catch (error: Throwable) {
                 if (isCurrent(token)) {
                     val detail = formatSanitizedDanmakuThrowableDetail(error)
-                    panelState.recordLoadFailure("danmaku binding read failed ($detail)")
+                    panelState.recordLoadFailure(DomainError.StorageFailure("danmaku binding read failed ($detail)"))
                     reportDanmakuSettingsReadFailure(
                         logger = logger,
                         onFailure = onSettingsReadFailure,
@@ -392,7 +392,12 @@ internal class PlayerDanmakuLoader(
                 } catch (error: Throwable) {
                     if (isCurrent(token)) {
                         val detail = formatSanitizedDanmakuThrowableDetail(error)
-                        panelState.recordLoadFailure("danmaku bound fetch failed ($detail)")
+                        panelState.recordLoadFailure(
+                            DomainError.ExternalFailure(
+                                message = "danmaku bound fetch failed ($detail)",
+                                code = DomainErrorCode.DanmakuProviderRequestFailure,
+                            ),
+                        )
                         logger?.log(
                             LogLevel.Warning,
                             TAG,
@@ -407,7 +412,7 @@ internal class PlayerDanmakuLoader(
         }
         val query = buildSearchQuery(media)
         if (query == null) {
-            panelState.recordLoadFailure("no danmaku search query for this media")
+            panelState.recordLoadFailure(DomainError.Validation("no danmaku search query for this media"))
             logger?.log(
                 LogLevel.Warning,
                 TAG,
@@ -432,7 +437,7 @@ internal class PlayerDanmakuLoader(
                     )
                     is DomainResult.Failure -> {
                         if (!isCurrent(token)) return@withNewTrace
-                        panelState.recordLoadFailure(result.error.message)
+                        panelState.recordLoadFailure(result.error)
                         logger?.log(
                             LogLevel.Warning,
                             TAG,
@@ -447,7 +452,12 @@ internal class PlayerDanmakuLoader(
         } catch (error: Throwable) {
             if (isCurrent(token)) {
                 val detail = formatSanitizedDanmakuThrowableDetail(error)
-                panelState.recordLoadFailure("danmaku resolve failed ($detail)")
+                panelState.recordLoadFailure(
+                    DomainError.ExternalFailure(
+                        message = "danmaku resolve failed ($detail)",
+                        code = DomainErrorCode.DanmakuProviderRequestFailure,
+                    ),
+                )
                 logger?.log(
                     LogLevel.Warning,
                     TAG,

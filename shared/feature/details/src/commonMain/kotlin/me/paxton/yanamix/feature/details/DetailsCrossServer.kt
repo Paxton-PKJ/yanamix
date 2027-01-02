@@ -58,6 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,6 +76,8 @@ import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -136,20 +140,16 @@ internal fun CrossServerSection(
         }
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
-            // 深 / 浅成对错误色不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
-            val errorColor = pageForegroundPairColor(
-                whenForegroundLight = Color(0xFFFFB4AB),
-                whenForegroundDark = Color(0xFFB3261E),
+            AppBanner(
+                message = appStringResource(
+                    AppStrings.details_cross_server_error,
+                    presentDomainError(state.error, LocalAppDisplayLanguage.current),
+                ),
+                severity = AppBannerSeverity.Error,
+                actionLabel = strings.retry,
+                onAction = onFindSameMedia,
+                modifier = titleModifier.fillMaxWidth(),
             )
-            Column(modifier = titleModifier) {
-                Text(
-                    text = appStringResource(AppStrings.details_cross_server_error, state.message),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = errorColor,
-                )
-                Spacer(Modifier.height(spacingS))
-                CrossServerLookupButton(label = strings.retry, onClick = onFindSameMedia)
-            }
         }
         is CrossServerMatchState.Ready -> {
             if (state.singleServerFallback) {
@@ -365,14 +365,20 @@ private fun crossServerStatusMessage(
     CrossServerCardState.Missing -> crossServerMissingEpisodeLabel().asString()
     CrossServerCardState.NotFound -> strings.notFound
     CrossServerCardState.Degraded -> when (val status = partition.status) {
-        is PartitionStatus.Degraded -> appStringResource(AppStrings.details_cross_server_partition_error, status.error.message)
+        is PartitionStatus.Degraded -> appStringResource(
+            AppStrings.details_cross_server_partition_error,
+            presentDomainError(status.error, LocalAppDisplayLanguage.current),
+        )
         // 重试进行中：live status 已回到 Loading，旧的 Degraded 帧回退到加载文案，不崩溃。
         PartitionStatus.Loading -> partition.crossServerTransitionMessage(strings)
         PartitionStatus.Success -> when (evaluationState) {
             is CrossServerEpisodeEvaluationState.Failed ->
-                appStringResource(AppStrings.details_cross_server_partition_error, evaluationState.message)
+                appStringResource(
+                    AppStrings.details_cross_server_partition_error,
+                    presentDomainError(evaluationState.error, LocalAppDisplayLanguage.current),
+                )
             else -> partition.items.firstOrNull()?.let { match ->
-                crossServerCardPresentation(match, evaluationState).status?.asString()
+                crossServerCardPresentation(match, evaluationState, LocalAppDisplayLanguage.current).status?.asString()
             }
                 // items 在动画中被清空（旧帧读到空 items）时回退，不 requireNotNull 崩溃。
                 ?: partition.crossServerTransitionMessage(strings)
@@ -395,6 +401,7 @@ private fun CrossServerMatchCard(
     val presentation = crossServerCardPresentation(
         match = match,
         evaluationState = evaluationState,
+        language = LocalAppDisplayLanguage.current,
     )
     val posterUrl = crossServerPosterUrl(match)
     var posterLoaded by remember(posterUrl) { mutableStateOf(false) }

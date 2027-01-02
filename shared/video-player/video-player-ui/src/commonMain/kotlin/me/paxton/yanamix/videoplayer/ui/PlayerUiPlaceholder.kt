@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
+import me.paxton.yanamix.ui.foundation.i18n.presentPlayerError
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -57,6 +58,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     commandError: PlayerError?,
+    onDismissCommandError: () -> Unit = {},
     hasRenderedFirstFrame: Boolean,
     onSurfaceError: (PlayerError) -> Unit,
     onExit: () -> Unit,
@@ -356,7 +358,8 @@ fun VideoPlayerUi(
             // 调用点：锁态下的 playerState.Error 或换集窗口内旧会话迟到的 Error 都不得卸载视频 surface
             // 或把旧会话错误闪现给正在切集的新会话。未锁定且非换集时保持历史语义——错误页替换播放器。
             playerState == PlayerState.Error && !pageLock.isLocked && !loadingOverride -> ErrorState(
-                message = playerError?.message ?: commandError?.message ?: appStringResource(AppStrings.player_error_generic),
+                message = (playerError ?: commandError)?.let { presentPlayerError(it) }
+                    ?: appStringResource(AppStrings.player_error_generic),
                 onRetry = onRetry,
                 secondaryActionText = appStringResource(AppStrings.player_exit),
                 onSecondaryAction = onExit,
@@ -370,6 +373,7 @@ fun VideoPlayerUi(
                 tracks = tracks,
                 selected = selected,
                 commandError = commandError,
+                onDismissCommandError = { commandError = null },
                 hasRenderedFirstFrame = hasRenderedFirstFrame,
                 onSurfaceError = { error ->
                     playerError = error

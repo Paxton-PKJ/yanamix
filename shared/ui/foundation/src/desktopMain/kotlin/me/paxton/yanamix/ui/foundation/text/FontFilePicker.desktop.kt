@@ -7,6 +7,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import javax.swing.SwingUtilities
 import kotlin.coroutines.resume
@@ -14,31 +15,55 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.domain.error.runSuspendCatching
 
 @Composable
-actual fun rememberFontFilePicker(onPicked: (FontPick?) -> Unit): () -> Unit {
-    val currentOnPicked by rememberUpdatedState(onPicked)
+actual fun rememberFontFilePicker(onResult: (FontPickResult) -> Unit): () -> Unit {
+    val currentOnResult by rememberUpdatedState(onResult)
     val scope = rememberCoroutineScope()
     return {
         scope.launch {
-            val selectedFile = pickFontFileOnEdt()
-            val pick = if (selectedFile != null) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        if (selectedFile.isFile) {
-                            FontPick(selectedFile.name, selectedFile.readBytes())
-                        } else {
-                            null
-                        }
-                    }.getOrNull()
-                }
-            } else {
-                null
-            }
-            currentOnPicked(pick)
+            val result = resolveDesktopFontPick(
+                pickFile = ::pickFontFileOnEdt,
+                readPick = { file ->
+                    withContext(Dispatchers.IO) {
+                        readDesktopFontPick(file)
+                    }
+                },
+            )
+            currentOnResult(result)
         }
     }
 }
+
+internal sealed interface DesktopFileDialogOutcome {
+    data class Selected(val file: File) : DesktopFileDialogOutcome
+    data object Cancelled : DesktopFileDialogOutcome
+    data class Failed(val cause: Throwable) : DesktopFileDialogOutcome
+}
+
+internal suspend fun resolveDesktopFontPick(
+    pickFile: suspend () -> DesktopFileDialogOutcome,
+    readPick: suspend (File) -> FontPickResult = { file -> readDesktopFontPick(file) },
+): FontPickResult = when (val outcome = pickFile()) {
+    DesktopFileDialogOutcome.Cancelled -> FontPickResult.Cancelled
+    is DesktopFileDialogOutcome.Failed -> FontPickResult.Failed(FontPickFailureReason.DialogFailed, outcome.cause)
+    is DesktopFileDialogOutcome.Selected -> readPick(outcome.file)
+}
+
+internal suspend fun readDesktopFontPick(
+    selectedFile: File,
+    isReadableFile: (File) -> Boolean = File::isFile,
+    readBytes: suspend (File) -> ByteArray = File::readBytes,
+): FontPickResult = runSuspendCatching {
+    if (!isReadableFile(selectedFile)) {
+        throw IOException("Selected font path is not a regular file")
+    }
+    FontPick(selectedFile.name, readBytes(selectedFile))
+}.fold(
+    onSuccess = { FontPickResult.Picked(it) },
+    onFailure = { FontPickResult.Failed(FontPickFailureReason.ReadFailed, it) },
+)
 
 /**
  * 在 Swing EDT 上创建、展示并销毁原生 AWT [FileDialog] 与宿主 [Frame]：
@@ -47,10 +72,10 @@ actual fun rememberFontFilePicker(onPicked: (FontPick?) -> Unit): () -> Unit {
  * - Windows 的 Win32 文件对话框会忽略 `setFilenameFilter`，改用通配符 `*.ttf;*.otf` 过滤，
  *   macOS/Linux 保持 `setFilenameFilter`。
  */
-private suspend fun pickFontFileOnEdt(): File? = suspendCancellableCoroutine { continuation ->
+private suspend fun pickFontFileOnEdt(): DesktopFileDialogOutcome = suspendCancellableCoroutine { continuation ->
     SwingUtilities.invokeLater {
         if (!continuation.isActive) return@invokeLater
-        val result = runCatching {
+        val outcome = try {
             val owner = Frame()
             var dialog: FileDialog? = null
             try {
@@ -65,14 +90,20 @@ private suspend fun pickFontFileOnEdt(): File? = suspendCancellableCoroutine { c
                 dialog.isVisible = true
                 val directory = dialog.directory
                 val fileName = dialog.file
-                if (directory != null && fileName != null) File(directory, fileName) else null
+                if (directory != null && fileName != null) {
+                    DesktopFileDialogOutcome.Selected(File(directory, fileName))
+                } else {
+                    DesktopFileDialogOutcome.Cancelled
+                }
             } finally {
                 dialog?.dispose()
                 owner.dispose()
             }
-        }.getOrNull()
+        } catch (error: Throwable) {
+            DesktopFileDialogOutcome.Failed(error)
+        }
         if (continuation.isActive) {
-            continuation.resume(result)
+            continuation.resume(outcome)
         }
     }
 }

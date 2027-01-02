@@ -42,6 +42,9 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.AppBanner
+import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
+import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
@@ -52,6 +55,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
+import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
+import me.paxton.yanamix.ui.foundation.text.FontPickResult
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -81,14 +86,18 @@ fun DanmakuSettingsScreen(
     onDeleteFont: (String) -> Unit,
     onSelectFont: (String?) -> Unit,
     onDismissFontError: () -> Unit,
+    onFontPickResult: (FontPickResult) -> Unit = { result ->
+        if (result is FontPickResult.Picked) {
+            onImportFont(result.pick.fileName, result.pick.bytes)
+        }
+    },
+    onReload: () -> Unit = {},
 ) {
     var showSourceManager by remember { mutableStateOf(false) }
     var showFontManager by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
     var showAddFilterDialog by remember { mutableStateOf(false) }
-    val pickFont = rememberFontFilePicker { pick ->
-        if (pick != null) onImportFont(pick.fileName, pick.bytes)
-    }
+    val pickFont = rememberFontFilePicker(onFontPickResult)
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -99,13 +108,11 @@ fun DanmakuSettingsScreen(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
         (state.loadErrorText?.asString() ?: state.loadError)?.let { errorMessage ->
-            Text(
-                text = errorMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacingM, vertical = spacingS),
+            InlineErrorBanner(
+                message = errorMessage,
+                onRetry = onReload,
+                retryLabel = appStringResource(AppStrings.danmaku_reload),
+                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
             )
         }
 
@@ -418,14 +425,14 @@ private fun DanmakuFontManagerPanel(
             }
             if (fontError != null) {
                 item {
-                    Text(
-                        text = fontError.asString(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                    AppBanner(
+                        message = fontError.asString(),
+                        severity = AppBannerSeverity.Error,
+                        density = AppBannerDensity.Compact,
+                        onDismiss = onDismissFontError,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onDismissFontError() }
-                            .padding(8.dp),
+                            .padding(vertical = 4.dp),
                     )
                 }
             }

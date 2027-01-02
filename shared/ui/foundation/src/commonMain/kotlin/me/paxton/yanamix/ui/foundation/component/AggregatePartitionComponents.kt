@@ -85,21 +85,15 @@ fun <T> ServerPartitionSection(
                 if (partition.items.isNotEmpty()) {
                     content(partition.items)
                 }
-                Row(
+                AppBanner(
+                    message = degradedMessage(status.error),
+                    severity = AppBannerSeverity.Error,
+                    density = AppBannerDensity.Compact,
+                    liveRegionRole = StatusLiveRegionRole.Status,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = spacingL),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = degradedMessage(status.error),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .weight(1f)
-                            .statusLiveRegion(StatusLiveRegionRole.Status),
-                    )
-                }
+                )
             }
             PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
                 content(partition.items)
