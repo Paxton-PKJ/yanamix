@@ -10,6 +10,9 @@ import me.paxton.yanamix.domain.aggregation.progressiveResolution
 import me.paxton.yanamix.domain.aggregation.MatchConfidence
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.AppStrings
 
@@ -51,6 +54,7 @@ internal fun crossServerPosterUrl(match: MediaMatch): String? =
 internal fun crossServerCardPresentation(
     match: MediaMatch,
     evaluationState: CrossServerEpisodeEvaluationState,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): CrossServerCardPresentation {
     val evaluation = evaluationState.evaluationOrNull()
     val candidate = evaluation
@@ -85,7 +89,10 @@ internal fun crossServerCardPresentation(
         isMatchChecking ->
             UiText.Resource(AppStrings.details_cross_server_checking_server)
         evaluationState is CrossServerEpisodeEvaluationState.Failed ->
-            UiText.Resource(AppStrings.details_cross_server_unavailable_detail, evaluationState.message)
+            UiText.Resource(
+                AppStrings.details_cross_server_unavailable_detail,
+                presentDomainError(evaluationState.error, language),
+            )
         availability is CrossServerEpisodeAvailability.Available ->
             UiText.Resource(AppStrings.details_cross_server_available)
         availability is CrossServerEpisodeAvailability.Unavailable -> unavailableLabel(availability.reason)

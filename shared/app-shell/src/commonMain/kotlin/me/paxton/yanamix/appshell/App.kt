@@ -116,6 +116,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
@@ -907,7 +908,10 @@ private fun AppShell(
                     pageTransitions = pageTransitions,
                     sidebarServers = sidebarServers.servers,
                     sidebarServersLoading = sidebarServers.loading,
-                    sidebarServersError = sidebarServers.error,
+                    sidebarServersError = sidebarServers.error?.toDisplayMessage(
+                        strings = strings,
+                        language = LocalAppDisplayLanguage.current,
+                    ),
                     onSidebarServersRetry = sidebarServers::retryRefresh,
                     onSidebarServerSelected = sidebarServerActions::select,
                     onSidebarServerRemoved = sidebarServerActions::remove,

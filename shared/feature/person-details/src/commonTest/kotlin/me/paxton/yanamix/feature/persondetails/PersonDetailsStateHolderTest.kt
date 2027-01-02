@@ -62,7 +62,7 @@ class PersonDetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val error = assertIs<PersonDetailsUiState.Error>(holder.state.value)
-        assertEquals("boom", error.message)
+        assertEquals(DomainError.ExternalFailure("boom"), error.error)
     }
 
     @Test

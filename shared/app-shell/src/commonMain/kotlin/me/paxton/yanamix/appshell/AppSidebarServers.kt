@@ -12,18 +12,35 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
 
+internal sealed interface SidebarServerError {
+    data class General(val error: DomainError) : SidebarServerError
+    data class RemoveFailed(val error: DomainError) : SidebarServerError
+    data class ReorderFailed(val error: DomainError) : SidebarServerError
+}
+
+internal fun SidebarServerError.toDisplayMessage(
+    strings: AppShellStrings,
+    language: AppDisplayLanguage,
+): String = when (this) {
+    is SidebarServerError.General -> error.toDisplayMessage(language)
+    is SidebarServerError.RemoveFailed -> strings.sidebarRemoveFailed(error.toDisplayMessage(language))
+    is SidebarServerError.ReorderFailed -> strings.sidebarReorderFailed(error.toDisplayMessage(language))
+}
+
 internal class AppSidebarServersState(
     val serversState: MutableState<List<YanamixNavigationServerItem>>,
     val loadingState: MutableState<Boolean>,
-    val errorState: MutableState<String?>,
+    val errorState: MutableState<SidebarServerError?>,
     private val revisionState: MutableState<Int>,
     val pendingServerLoginIdState: MutableState<ServerId?>,
     val inlineLoginServerIdState: MutableState<ServerId?>,
@@ -38,7 +55,7 @@ internal class AppSidebarServersState(
     val loading: Boolean
         get() = loadingState.value
 
-    val error: String?
+    val error: SidebarServerError?
         get() = errorState.value
 
     val revision: Int
@@ -91,7 +108,7 @@ internal fun rememberAppSidebarServersState(
     val serversState = remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
     val loadedState = remember { mutableStateOf(false) }
     val loadingState = remember { mutableStateOf(true) }
-    val errorState = remember { mutableStateOf<String?>(null) }
+    val errorState = remember { mutableStateOf<SidebarServerError?>(null) }
     val revisionState = remember { mutableStateOf(0) }
     val pendingServerLoginIdState = remember { mutableStateOf<ServerId?>(null) }
     val inlineLoginServerIdState = remember { mutableStateOf<ServerId?>(null) }
@@ -147,7 +164,7 @@ internal fun ObserveAppSidebarServers(
     sidebarServersState: MutableState<List<YanamixNavigationServerItem>>,
     sidebarServersLoadedState: MutableState<Boolean>,
     sidebarServersLoadingState: MutableState<Boolean>,
-    sidebarServersErrorState: MutableState<String?>,
+    sidebarServersErrorState: MutableState<SidebarServerError?>,
     loggedOutServersState: MutableState<Map<ServerId, String>>,
 ) {
     val activeServer by activeServerState
@@ -179,7 +196,7 @@ internal fun ObserveAppSidebarServers(
             }
             is DomainResult.Failure -> {
                 sidebarServersLoading = false
-                sidebarServersError = result.error.toDisplayMessage()
+                sidebarServersError = SidebarServerError.General(result.error)
             }
         }
     }
@@ -194,7 +211,7 @@ internal class AppSidebarServerActions(
     private val requestServerLogin: (ServerId) -> Unit,
     private val refreshServerManagement: () -> Unit,
     sidebarServersState: MutableState<List<YanamixNavigationServerItem>>,
-    sidebarServersErrorState: MutableState<String?>,
+    sidebarServersErrorState: MutableState<SidebarServerError?>,
     loggedOutServersState: MutableState<Map<ServerId, String>>,
     sidebarSortingExitSignalState: MutableState<Int>,
 ) {
@@ -224,12 +241,12 @@ internal class AppSidebarServerActions(
                                     nav.navigateTo(AppRoute.Library)
                                 }
                                 is DomainResult.Failure -> {
-                                    sidebarServersError = activateResult.error.toDisplayMessage()
+                                    sidebarServersError = SidebarServerError.General(activateResult.error)
                                 }
                             }
                         }
                     }
-                    is DomainResult.Failure -> sidebarServersError = serverResult.error.toDisplayMessage()
+                    is DomainResult.Failure -> sidebarServersError = SidebarServerError.General(serverResult.error)
                 }
             }
         }
@@ -256,7 +273,7 @@ internal class AppSidebarServerActions(
                 },
                 onFailure = { error ->
                     sidebarServers = previous
-                    sidebarServersError = strings.sidebarRemoveFailed(error.toDisplayMessage())
+                    sidebarServersError = SidebarServerError.RemoveFailed(error)
                 },
             ),
         )
@@ -273,7 +290,7 @@ internal class AppSidebarServerActions(
                 onSuccess = {},
                 onFailure = { error ->
                     sidebarServers = previous
-                    sidebarServersError = strings.sidebarReorderFailed(error.toDisplayMessage())
+                    sidebarServersError = SidebarServerError.ReorderFailed(error)
                 },
             ),
         )

@@ -30,14 +30,13 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +48,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
@@ -86,6 +86,21 @@ private fun AppSnackbarSeverity.evictionRank(): Int = when (this) {
 }
 
 /**
+ * Resolves the default [SnackbarDuration] for a snackbar message based on its [severity] and
+ * whether it offers an interactive [actionLabel]. Errors and actionable snackbars default to
+ * [SnackbarDuration.Long] so assistive-technology and TV/D-pad users have sufficient time to read
+ * and act; actionless non-error notices default to [SnackbarDuration.Short].
+ */
+fun defaultSnackbarDuration(
+    severity: AppSnackbarSeverity,
+    actionLabel: String?,
+): SnackbarDuration = if (severity == AppSnackbarSeverity.Error || actionLabel != null) {
+    SnackbarDuration.Long
+} else {
+    SnackbarDuration.Short
+}
+
+/**
  * A transient, already-localized message. Callers own localization; this module only renders it.
  * [dedupeKey] suppresses duplicate messages while the same key is queued or visible.
  */
@@ -93,10 +108,28 @@ data class AppSnackbarMessage(
     val text: String,
     val severity: AppSnackbarSeverity = AppSnackbarSeverity.Info,
     val actionLabel: String? = null,
-    val duration: SnackbarDuration = SnackbarDuration.Short,
+    val duration: SnackbarDuration = defaultSnackbarDuration(severity, actionLabel),
     val dedupeKey: String? = null,
     val onAction: (() -> Unit)? = null,
 )
+
+/**
+ * Material 3 [SnackbarVisuals] implementation carrying [severity] alongside message metadata so
+ * exiting snackbars preserve their icon, colors, and live-region semantics throughout fade-out
+ * and preemption. [withDismissAction] is always `true` because [AppSnackbarHost] always renders
+ * an interactive Close button, enabling automatic accessibility timeout extensions.
+ */
+internal data class AppSnackbarVisuals(
+    override val message: String,
+    override val actionLabel: String?,
+    override val duration: SnackbarDuration,
+    val severity: AppSnackbarSeverity,
+) : SnackbarVisuals {
+    override val withDismissAction: Boolean = true
+}
+
+internal fun appSnackbarSeverityIconTag(severity: AppSnackbarSeverity): String =
+    "app-snackbar-icon-${severity.name.lowercase()}"
 
 /**
  * Window-scoped snackbar queue. Owns bounded FIFO/priority ordering, deduplication, error
@@ -274,32 +307,43 @@ fun AppSnackbarHost(
     manager: AppSnackbarManager,
     modifier: Modifier = Modifier,
 ) {
-    val hostState = remember { SnackbarHostState() }
-    val modalOverlayRegistry = LocalModalOverlayRegistry.current
-    var currentMessage by remember { mutableStateOf<AppSnackbarMessage?>(null) }
+    AppSnackbarHost(
+        manager = manager,
+        hostState = remember { SnackbarHostState() },
+        modifier = modifier,
+    )
+}
 
-    LaunchedEffect(manager) {
+@Composable
+internal fun AppSnackbarHost(
+    manager: AppSnackbarManager,
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+) {
+    val modalOverlayRegistry = LocalModalOverlayRegistry.current
+
+    LaunchedEffect(manager, hostState) {
         while (true) {
             val message = manager.awaitNextMessage()
-            currentMessage = message
             val stillActive = manager.registerDismissHandler(message) {
                 hostState.currentSnackbarData?.dismiss()
             }
             if (!stillActive) {
-                currentMessage = null
                 continue
             }
             try {
                 val result = hostState.showSnackbar(
-                    message = message.text,
-                    actionLabel = message.actionLabel,
-                    duration = message.duration,
+                    AppSnackbarVisuals(
+                        message = message.text,
+                        actionLabel = message.actionLabel,
+                        duration = message.duration,
+                        severity = message.severity,
+                    ),
                 )
                 if (result == SnackbarResult.ActionPerformed) {
                     message.onAction?.invoke()
                 }
             } finally {
-                currentMessage = null
                 manager.onFinished(message)
             }
         }
@@ -328,8 +372,7 @@ fun AppSnackbarHost(
                 }
             },
     ) { data ->
-        val message = currentMessage
-        val severity = message?.severity ?: AppSnackbarSeverity.Info
+        val severity = (data.visuals as? AppSnackbarVisuals)?.severity ?: AppSnackbarSeverity.Info
         val liveRegionRole = if (severity == AppSnackbarSeverity.Error) {
             StatusLiveRegionRole.Alert
         } else {
@@ -355,7 +398,9 @@ fun AppSnackbarHost(
                         imageVector = severity.icon(),
                         contentDescription = null,
                         tint = severity.iconColor(),
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .testTag(appSnackbarSeverityIconTag(severity)),
                     )
                     Text(
                         text = data.visuals.message,

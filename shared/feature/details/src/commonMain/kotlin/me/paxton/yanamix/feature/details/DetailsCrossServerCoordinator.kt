@@ -227,7 +227,7 @@ internal class DetailsCrossServerCoordinator(
                     sourceEpisodeRef = sourceEpisodeRef,
                     seasonNumber = latestChecking.seasonNumber,
                     episodeNumber = latestChecking.episodeNumber,
-                    message = result.error.message,
+                    error = result.error,
                 )
             }
             state.value = latest.copy(
@@ -302,7 +302,7 @@ internal class DetailsCrossServerCoordinator(
                     when (result) {
                         is DomainResult.Failure -> {
                             state.value = (state.value as? DetailsUiState.Content)?.copy(
-                                crossServer = CrossServerMatchState.Error(result.error.message),
+                                crossServer = CrossServerMatchState.Error(result.error),
                             ) ?: return@collect
                         }
                         is DomainResult.Success -> when (val update = result.value) {
@@ -600,7 +600,7 @@ internal class DetailsCrossServerCoordinator(
                                     sourceEpisodeRef = sourceEpisodeRef,
                                     seasonNumber = sourceEpisode?.seasonNumber,
                                     episodeNumber = sourceEpisode?.episodeNumber,
-                                    message = result.error.message,
+                                    error = result.error,
                                 ),
                             ),
                         )

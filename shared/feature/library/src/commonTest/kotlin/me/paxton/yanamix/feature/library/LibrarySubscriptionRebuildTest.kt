@@ -479,7 +479,7 @@ class LibrarySubscriptionRebuildTest {
             )
             val failureA = partial.errors.single { it.libraryId == libA.id }
             assertEquals("电影（已改名）", failureA.libraryName, "失败项应携带当前库名")
-            assertEquals("A 再次失败（新消息）", failureA.message, "失败项应是最新消息")
+            assertEquals("A 再次失败（新消息）", failureA.error?.message, "失败项应是最新消息")
             assertEquals(1, partial.errors.count { it.libraryId == libB.id }, "B 的独立失败不得被 A 的替换波及")
             assertEquals(startsAfterFirstLoad, repo.browseStarts.toMap(), "section 再发射不得重建内层订阅")
 

@@ -1290,6 +1290,7 @@ private fun ServerRecordDto.toProfile(pinnedToSidebar: Boolean = false): ServerP
     customIcon = customIcon?.toDomain(),
     customTags = customTags,
     loggedIn = session != null,
+    loggedInUserId = session?.userId?.let(::UserId),
     pinnedToSidebar = pinnedToSidebar,
     participatesInAggregation = participatesInAggregation,
 )
