@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 
 /**
  * 「交互与界面选项」子页状态持有者：
@@ -13,13 +15,13 @@ import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 class PlayerInteractionSettingsStateHolder(
     private val repository: PlayerInteractionSettingsRepository,
     scope: CoroutineScope,
-    writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val holder = SerializedSettingsStateHolder(
         initialValue = PlayerInteractionConfig(),
         scope = scope,
         writeErrors = writeErrors,
-        tag = "PlayerInteractionSettingsStateHolder",
+        tag = LogTag,
         readOperation = "getConfig",
         load = repository::getConfig,
         persist = repository::updateConfig,
@@ -28,6 +30,22 @@ class PlayerInteractionSettingsStateHolder(
 
     /** 乐观更新内存态并以字段变换原子持久化到仓储。 */
     fun update(transform: (PlayerInteractionConfig) -> PlayerInteractionConfig) {
-        holder.update("setConfig", transform)
+        holder.update("setConfig", transform) { persisted ->
+            val summary = persisted.toString()
+            writeErrors.reportInfo(
+                tag = LogTag,
+                operation = "settings_updated",
+                message = "Updated setting player_interaction_config",
+                domain = LogDomain.Playback,
+                extras = mapOf(
+                    LogContext.EXTRA_SETTING_KEY to "player_interaction_config",
+                    LogContext.EXTRA_SETTING_VALUE to summary,
+                ),
+            )
+        }
+    }
+
+    private companion object {
+        const val LogTag = "PlayerInteractionSettingsStateHolder"
     }
 }

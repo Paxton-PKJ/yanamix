@@ -343,6 +343,7 @@ val dataRealServerModule get() = module {
                 get<RealTrackSelectionRepository>().clearServer(serverId)
             },
             authSessionLifecycle = get<AuthSessionLifecycle>(),
+            logger = getOrNull(),
         )
     } bind ServerRepository::class
     single {
