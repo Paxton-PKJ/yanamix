@@ -57,9 +57,9 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
@@ -110,6 +110,8 @@ fun ServerManagementScreen(
     requestedEditServerId: ServerId? = null,
     onRequestedEditServerHandled: () -> Unit = {},
     onRetry: () -> Unit,
+    onMessageCleared: () -> Unit = {},
+    onTagEditorMessageCleared: () -> Unit = {},
     onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
@@ -165,6 +167,7 @@ fun ServerManagementScreen(
                 operation = state.operation,
                 message = state.message,
                 messageSeverity = state.messageSeverity,
+                onMessageCleared = onMessageCleared,
                 dialogMessage = state.dialogMessage,
                 onDialogMessageCleared = onDialogMessageCleared,
                 onTestConnection = onTestConnection,
@@ -202,6 +205,7 @@ fun ServerManagementScreen(
                     editor = editor,
                     systemTags = serverCardLabels(editorServer, serverCardStatusStrings()),
                     onTagsChanged = { tags -> onServerCustomTagsChanged(editor.serverId, tags) },
+                    onClearMessage = onTagEditorMessageCleared,
                     onDismiss = onCloseTagEditor,
                 )
             }
@@ -236,6 +240,7 @@ private fun ServerListContent(
     operation: ServerManagementOperation,
     message: String?,
     messageSeverity: ServerManagementMessageSeverity,
+    onMessageCleared: () -> Unit,
     dialogMessage: ServerManagementDialogMessage?,
     onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
@@ -260,6 +265,24 @@ private fun ServerListContent(
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
+    val snackbarManager = LocalAppSnackbarManager.current
+    val showPageMessage = !showAddDialog && editTarget == null && deleteConfirmTarget == null
+    LaunchedEffect(snackbarManager, showPageMessage, message, messageSeverity) {
+        if (showPageMessage && message != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = message,
+                    severity = when (messageSeverity) {
+                        ServerManagementMessageSeverity.Info -> AppSnackbarSeverity.Info
+                        ServerManagementMessageSeverity.Success -> AppSnackbarSeverity.Success
+                        ServerManagementMessageSeverity.Error -> AppSnackbarSeverity.Error
+                    },
+                    dedupeKey = "server-management-message:${messageSeverity.name}:$message",
+                ),
+            )
+            onMessageCleared()
+        }
+    }
     val iconStrings = serverManagementIconStrings()
     val sidebarPinStrings = serverSidebarPinStrings()
     // 列表与网格共用一份拖拽草稿：正常结束且顺序变化才提交，取消恢复（见 ReorderableDraft）。
@@ -341,23 +364,6 @@ private fun ServerListContent(
                     onManageAggregation = onOpenAggregationManager,
                     onRefreshAllServers = onRefreshAllServers,
                 )
-            }
-
-            if (!showAddDialog && editTarget == null && deleteConfirmTarget == null) {
-                message?.let {
-                    AppBanner(
-                        message = it,
-                        severity = when (messageSeverity) {
-                            ServerManagementMessageSeverity.Info -> AppBannerSeverity.Info
-                            ServerManagementMessageSeverity.Success -> AppBannerSeverity.Success
-                            ServerManagementMessageSeverity.Error -> AppBannerSeverity.Error
-                        },
-                        density = AppBannerDensity.Compact,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
             }
 
             if (servers.isEmpty()) {

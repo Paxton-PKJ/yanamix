@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,9 +49,9 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
@@ -128,6 +129,21 @@ fun AggregationSettingsScreen(
 
     }
 
+    val snackbarManager = LocalAppSnackbarManager.current
+    val writeErrorText = state.writeError?.let { error -> "${strings.saveFailed}: $error" }
+    LaunchedEffect(snackbarManager, writeErrorText) {
+        if (writeErrorText != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = writeErrorText,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "aggregation-settings-write-error",
+                ),
+            )
+            onDismissError()
+        }
+    }
+
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
     LazyColumn(
@@ -162,21 +178,6 @@ fun AggregationSettingsScreen(
                         contentPadding = pad,
                     )
                 }
-            }
-        }
-
-        state.writeError?.let { error ->
-            item("write-error") {
-                AppBanner(
-                    message = "${strings.saveFailed}: $error",
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    onDismiss = onDismissError,
-                    dismissContentDescription = strings.dismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacingM, vertical = spacingS),
-                )
             }
         }
 

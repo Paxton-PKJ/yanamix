@@ -106,6 +106,20 @@ class ServerManagementStateHolder(
         }
     }
 
+    fun clearMessage() {
+        val current = _state.value
+        if (current is ServerManagementUiState.Content && current.message != null) {
+            _state.value = current.copy(message = null)
+        }
+    }
+
+    fun clearTagEditorMessage() {
+        val current = _state.value
+        if (current is ServerManagementUiState.Content && current.tagEditor?.message != null) {
+            _state.value = current.copy(tagEditor = current.tagEditor.copy(message = null))
+        }
+    }
+
     fun testConnection(serverUrl: String) {
         scope.launch {
             val previous = currentContent()
