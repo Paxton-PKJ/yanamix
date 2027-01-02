@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleBuilder
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleExporter
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleRequest
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportDirectoryException
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportErrorCode
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportResult
 import me.paxton.yanamix.platform.api.file.FileRef
 
@@ -80,14 +82,19 @@ class AndroidMobileDiagnosticBundleExporter internal constructor(
                 )
             } catch (cancellation: CancellationException) {
                 throw cancellation
+            } catch (directoryError: DiagnosticExportDirectoryException) {
+                DiagnosticExportResult.Failed(
+                    code = DiagnosticExportErrorCode.ExportDirectoryUnavailable,
+                    cause = directoryError,
+                )
             } catch (notFound: ActivityNotFoundException) {
                 DiagnosticExportResult.Failed(
-                    message = notFound.message ?: "No share handler available",
+                    code = DiagnosticExportErrorCode.ShareHandlerUnavailable,
                     cause = notFound,
                 )
             } catch (error: Throwable) {
                 DiagnosticExportResult.Failed(
-                    message = error.message ?: error::class.simpleName.orEmpty(),
+                    code = DiagnosticExportErrorCode.ExportFailed,
                     cause = error,
                 )
             }
@@ -125,7 +132,7 @@ private class PlatformAndroidTvDocumentsWriter(
             ?.let { File(it, ANDROID_TV_DOCUMENTS_SUBDIR) }
             ?: File(appContext.filesDir, "exports")
         if (!externalDocsDir.isDirectory && !externalDocsDir.mkdirs() && !externalDocsDir.isDirectory) {
-            throw IllegalStateException("Cannot create TV Documents export directory: ${externalDocsDir.absolutePath}")
+            throw DiagnosticExportDirectoryException("Cannot create TV Documents export directory")
         }
         val targetFile = resolveUniqueZipFile(externalDocsDir, fileName)
         stagedZipFile.copyTo(targetFile, overwrite = true)
@@ -205,9 +212,14 @@ class AndroidTvDiagnosticBundleExporter internal constructor(
                 )
             } catch (cancellation: CancellationException) {
                 throw cancellation
+            } catch (directoryError: DiagnosticExportDirectoryException) {
+                DiagnosticExportResult.Failed(
+                    code = DiagnosticExportErrorCode.ExportDirectoryUnavailable,
+                    cause = directoryError,
+                )
             } catch (error: Throwable) {
                 DiagnosticExportResult.Failed(
-                    message = error.message ?: error::class.simpleName.orEmpty(),
+                    code = DiagnosticExportErrorCode.ExportFailed,
                     cause = error,
                 )
             } finally {
@@ -218,7 +230,7 @@ class AndroidTvDiagnosticBundleExporter internal constructor(
 
 private fun resolveUniqueZipFile(directory: File, baseFileName: String): File {
     if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
-        throw IllegalStateException("Cannot create export directory: ${directory.absolutePath}")
+        throw DiagnosticExportDirectoryException("Cannot create export directory")
     }
     val primary = File(directory, baseFileName)
     if (!primary.exists()) return primary

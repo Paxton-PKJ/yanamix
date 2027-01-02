@@ -7,6 +7,8 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleBuilder
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleExporter
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticBundleRequest
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportDirectoryException
+import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportErrorCode
 import me.paxton.yanamix.platform.api.diagnostics.DiagnosticExportResult
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -47,9 +49,14 @@ class DesktopDiagnosticBundleExporter(
                 )
             } catch (cancellation: CancellationException) {
                 throw cancellation
+            } catch (directoryError: DiagnosticExportDirectoryException) {
+                DiagnosticExportResult.Failed(
+                    code = DiagnosticExportErrorCode.ExportDirectoryUnavailable,
+                    cause = directoryError,
+                )
             } catch (error: Throwable) {
                 DiagnosticExportResult.Failed(
-                    message = error.message ?: error::class.simpleName.orEmpty(),
+                    code = DiagnosticExportErrorCode.ExportFailed,
                     cause = error,
                 )
             }
@@ -63,7 +70,7 @@ class DesktopDiagnosticBundleExporter(
             if (fallbackDir.isDirectory || fallbackDir.mkdirs()) {
                 return fallbackDir
             }
-            throw IllegalStateException("Cannot create desktop export directory: ${primaryDir.absolutePath}")
+            throw DiagnosticExportDirectoryException("Cannot create desktop export directory")
         }
 
         fun resolveUniqueZipFile(directory: File, baseFileName: String): File {

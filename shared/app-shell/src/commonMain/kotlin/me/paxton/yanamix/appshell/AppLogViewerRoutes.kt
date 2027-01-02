@@ -31,8 +31,10 @@ import me.paxton.yanamix.feature.logviewer.MpvLogViewerUiState
 import me.paxton.yanamix.feature.logviewer.formatVisibleAppLogsForClipboard
 import me.paxton.yanamix.feature.logviewer.formatVisibleMpvLogsForClipboard
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
+import org.koin.compose.getKoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
@@ -65,6 +67,8 @@ internal fun LogViewerEntryContent(
 ) {
     val currentRoute by currentRouteState
     var logViewerDetached by logViewerDetachedState
+    val koin = getKoin()
+    val logger = remember(koin) { koin.getOrNull<AppLogger>() }
     // 两个数据源的 Holder 共用同一条目作用域：entryHolder 按路由键唯一，且两者本就同
     // 生命周期（随本页出栈一并释放），没有理由拆成两个条目。
     val holders = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
@@ -77,7 +81,7 @@ internal fun LogViewerEntryContent(
                 // mpvLogStore 为 null（Android / TV，或宿主未接入采集）时为 null，页面
                 // 退化为纯应用日志视图、不显示源切换器——即"不支持 mpv 的端不受影响"。
                 mpv = mpvLogStore?.let { store ->
-                    MpvLogViewerStateHolder(store = store, scope = scope)
+                    MpvLogViewerStateHolder(store = store, scope = scope, logger = logger)
                 },
             )
         } ?: throw IllegalStateException("LogStorage not available")

@@ -3,15 +3,14 @@ package me.paxton.yanamix.feature.details
 import androidx.compose.ui.platform.UriHandler
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.strings.AppStrings
-import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.resolve
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 class DetailsExternalLinksTest {
     @Test
@@ -34,17 +33,18 @@ class DetailsExternalLinksTest {
         )
 
         rejectedUrls.forEach { url ->
-            val error = openExternalUri(handler, url)
-            val resource = assertIs<UiText.Resource>(error)
-            val expected = UiText.Resource(AppStrings.details_external_links_open_failed, url)
+            val en = assertNotNull(openExternalUri(handler, url, AppDisplayLanguage.English))
+            val zh = assertNotNull(openExternalUri(handler, url, AppDisplayLanguage.SimplifiedChinese))
             assertEquals(
-                expected.resolve(AppDisplayLanguage.English),
-                resource.resolve(AppDisplayLanguage.English),
+                presentOperationalError(OperationalErrorCode.ExternalLinkInvalidUrl, AppDisplayLanguage.English),
+                en,
             )
             assertEquals(
-                expected.resolve(AppDisplayLanguage.SimplifiedChinese),
-                resource.resolve(AppDisplayLanguage.SimplifiedChinese),
+                presentOperationalError(OperationalErrorCode.ExternalLinkInvalidUrl, AppDisplayLanguage.SimplifiedChinese),
+                zh,
             )
+            assertFalse(en.contains(url))
+            assertFalse(zh.contains(url))
         }
         assertTrue(opened.isEmpty(), "UriHandler.openUri must not be called for rejected URLs: $opened")
     }
@@ -71,19 +71,24 @@ class DetailsExternalLinksTest {
     }
 
     @Test
-    fun openExternalUriReturnsLocalizedErrorWhenUriHandlerThrows() = runTest {
+    fun openExternalUriReturnsLocalizedErrorWithoutRawExceptionWhenUriHandlerThrows() = runTest {
         val handler = object : UriHandler {
             override fun openUri(uri: String) {
-                throw IllegalStateException("no browser")
+                throw IllegalStateException("no browser installed at /usr/bin/secret")
             }
         }
 
-        val error = assertNotNull(openExternalUri(handler, "https://www.imdb.com/title/tt1234567/"))
-        val resource = assertIs<UiText.Resource>(error)
-        val expected = UiText.Resource(AppStrings.details_external_links_open_failed, "no browser")
+        val en = assertNotNull(openExternalUri(handler, "https://www.imdb.com/title/tt1234567/", AppDisplayLanguage.English))
+        val zh = assertNotNull(openExternalUri(handler, "https://www.imdb.com/title/tt1234567/", AppDisplayLanguage.SimplifiedChinese))
         assertEquals(
-            expected.resolve(AppDisplayLanguage.English),
-            resource.resolve(AppDisplayLanguage.English),
+            presentOperationalError(OperationalErrorCode.ExternalLinkOpenFailed, AppDisplayLanguage.English),
+            en,
         )
+        assertEquals(
+            presentOperationalError(OperationalErrorCode.ExternalLinkOpenFailed, AppDisplayLanguage.SimplifiedChinese),
+            zh,
+        )
+        assertFalse(en.contains("no browser"))
+        assertFalse(zh.contains("no browser"))
     }
 }

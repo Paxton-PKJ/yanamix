@@ -23,8 +23,10 @@ import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
+import org.koin.compose.getKoin
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
@@ -95,7 +97,9 @@ internal fun rememberAppDetachedLogViewerState(
         detachedWindowRenderer,
         onFailure = onFailure,
     )
-    val detachedLogViewerHolder = remember(detachedLogViewerScope) {
+    val koin = getKoin()
+    val logger = remember(koin) { koin.getOrNull<AppLogger>() }
+    val detachedLogViewerHolder = remember(detachedLogViewerScope, logger) {
         if (logStorage == null || detachedWindowRenderer == null) {
             null
         } else {
@@ -103,7 +107,7 @@ internal fun rememberAppDetachedLogViewerState(
                 LogViewerHolders(
                     app = LogViewerStateHolder(logStorage = logStorage, scope = detachedLogViewerScope),
                     mpv = mpvLogStore?.let { store ->
-                        MpvLogViewerStateHolder(store = store, scope = detachedLogViewerScope)
+                        MpvLogViewerStateHolder(store = store, scope = detachedLogViewerScope, logger = logger)
                     },
                 )
             }

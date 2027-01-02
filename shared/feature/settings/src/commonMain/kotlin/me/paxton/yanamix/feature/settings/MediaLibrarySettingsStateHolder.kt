@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.MediaImageQuality
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 // UiState 就近定义在 StateHolder 文件（对齐 AppearanceStateHolder 的就近声明范式）。
 data class MediaLibrarySettingsUiState(
@@ -18,6 +20,7 @@ data class MediaLibrarySettingsUiState(
 class MediaLibrarySettingsStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _state = MutableStateFlow(
         MediaLibrarySettingsUiState(
@@ -36,7 +39,7 @@ class MediaLibrarySettingsStateHolder(
 
     fun setMediaImageQuality(quality: MediaImageQuality) {
         scope.launch {
-            persist { repository.setMediaImageQuality(quality) }
+            persist("setMediaImageQuality") { repository.setMediaImageQuality(quality) }
         }
     }
 
@@ -44,14 +47,21 @@ class MediaLibrarySettingsStateHolder(
         _state.value = _state.value.copy(writeError = null)
     }
 
-    private suspend fun persist(write: suspend () -> Unit) {
+    private suspend fun persist(operation: String, write: suspend () -> Unit) {
         try {
             write()
             _state.value = _state.value.copy(writeError = null)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
-            _state.value = _state.value.copy(writeError = error.message ?: error.toString())
+            writeErrors.logSanitizedWrite(LogTag, operation, error)
+            _state.value = _state.value.copy(
+                writeError = presentOperationalError(OperationalErrorCode.SettingsSaveFailed),
+            )
         }
+    }
+
+    private companion object {
+        const val LogTag = "MediaLibrarySettingsStateHolder"
     }
 }

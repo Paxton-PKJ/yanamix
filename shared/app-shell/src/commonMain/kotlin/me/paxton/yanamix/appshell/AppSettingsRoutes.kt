@@ -140,9 +140,14 @@ internal fun AggregationSettingsEntryContent(
     settingsRepository: SettingsRepository,
     navigationLayout: YanamixNavigationLayout,
     windowContentTopPadding: Dp,
+    settingsWriteErrors: SettingsWriteErrors,
 ) {
     val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
-        AggregationSettingsStateHolder(settingsRepository, scope)
+        AggregationSettingsStateHolder(
+            repository = settingsRepository,
+            scope = scope,
+            writeErrors = settingsWriteErrors,
+        )
     }
     PageBackAction(
         backLabel = AppRoute.AggregationSettings.backLabel(strings) ?: strings.back,
@@ -166,9 +171,14 @@ internal fun MediaLibrarySettingsEntryContent(
     settingsRepository: SettingsRepository,
     navigationLayout: YanamixNavigationLayout,
     windowContentTopPadding: Dp,
+    settingsWriteErrors: SettingsWriteErrors,
 ) {
     val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
-        MediaLibrarySettingsStateHolder(settingsRepository, scope)
+        MediaLibrarySettingsStateHolder(
+            repository = settingsRepository,
+            scope = scope,
+            writeErrors = settingsWriteErrors,
+        )
     }
     PageBackAction(
         backLabel = AppRoute.MediaLibrarySettings.backLabel(strings) ?: strings.back,

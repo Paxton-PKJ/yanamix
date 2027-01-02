@@ -15,6 +15,8 @@ import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 class SettingsStateHolder(
     private val settingsStore: SettingsStore,
@@ -183,7 +185,8 @@ class SettingsStateHolder(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                cacheMeasurementError = error.message ?: error.toString()
+                writeErrors.reportRead(LogTag, "measureCache", error)
+                cacheMeasurementError = presentOperationalError(OperationalErrorCode.CacheMeasureFailed)
             }
             if (generation != measurementGeneration) return@launch
             val latest = _state.value as? SettingsUiState.Content ?: return@launch
@@ -209,7 +212,8 @@ class SettingsStateHolder(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                clearError = error.message ?: error.toString()
+                writeErrors.logSanitizedWrite(LogTag, "clearCache", error)
+                clearError = presentOperationalError(OperationalErrorCode.CacheClearFailed)
             } finally {
                 val latest = _state.value as? SettingsUiState.Content
                 if (latest != null && generation == measurementGeneration) {

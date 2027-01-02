@@ -48,6 +48,8 @@ import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 class ServerManagementStateHolderTest {
     @Test
@@ -317,13 +319,25 @@ class ServerManagementStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun cacheDeleteFailureKeepsServerDeletionSuccessAndShowsContext() = runTest {
+    fun cacheDeleteFailureKeepsServerDeletionSuccessAndShowsLocalizedContext() = runTest {
         val target = server("s1", "第一台")
         val repository = MemoryServerRepository(listOf(target))
         val cacheStore = MemoryServerCardDetailsCacheStore(
-            deleteFailure = IllegalStateException("disk write failed"),
+            deleteFailure = IllegalStateException("disk write failed /secret/cache.db"),
         )
-        val holder = newHolder(repository, cacheStore)
+        val loggedWrites = mutableListOf<Pair<String, Throwable>>()
+        val holder = ServerManagementStateHolder(
+            serverRepo = repository,
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+            onSanitizedWriteFailureLog = { action, error -> loggedWrites += action to error },
+        )
         advanceUntilIdle()
         var deleted: ServerProfile? = null
 
@@ -334,9 +348,12 @@ class ServerManagementStateHolderTest {
         assertTrue(content.servers.isEmpty())
         assertEquals(target, deleted)
         assertEquals(
-            "服务器已删除，但本地服务器卡片缓存删除失败：disk write failed",
+            presentOperationalError(OperationalErrorCode.ServerCardCacheDeleteFailed),
             content.message,
         )
+        assertFalse(content.message.orEmpty().contains("disk write failed"))
+        assertEquals(1, loggedWrites.size)
+        assertEquals("deleteServerCardDetailsCache", loggedWrites.single().first)
     }
 
     @Test
@@ -959,6 +976,7 @@ class ServerManagementStateHolderTest {
         val second = server("second", "第二台")
         var persisted = setOf(first.id)
         var failWrites = false
+        val loggedWrites = mutableListOf<Pair<String, Throwable>>()
         val holder = ServerManagementStateHolder(
             serverRepo = MemoryServerRepository(listOf(first, second)),
             mediaRepo = FakeMediaRepository(),
@@ -972,6 +990,7 @@ class ServerManagementStateHolderTest {
                 if (failWrites) error("settings write failed")
                 persisted = ids
             },
+            onSanitizedWriteFailureLog = { action, error -> loggedWrites += action to error },
         )
         advanceUntilIdle()
 
@@ -988,7 +1007,12 @@ class ServerManagementStateHolderTest {
             setOf(first.id, second.id),
             assertIs<ServerUsernameVisibilityState.Ready>(content.usernameVisibility).serverIds,
         )
-        assertTrue(content.message?.contains("settings write failed") == true)
+        assertEquals(
+            presentOperationalError(OperationalErrorCode.ServerUsernameVisibilitySaveFailed),
+            content.message,
+        )
+        assertFalse(content.message.orEmpty().contains("settings write failed"))
+        assertEquals(listOf("writeUsernameVisibleServerIds"), loggedWrites.map { it.first })
     }
 
     @Test
@@ -998,6 +1022,7 @@ class ServerManagementStateHolderTest {
         val second = server("second-last-played", "第二台")
         var persisted = setOf(first.id)
         var failWrites = false
+        val loggedWrites = mutableListOf<Pair<String, Throwable>>()
         val holder = ServerManagementStateHolder(
             serverRepo = MemoryServerRepository(listOf(first, second)),
             mediaRepo = FakeMediaRepository(),
@@ -1013,6 +1038,7 @@ class ServerManagementStateHolderTest {
                 if (failWrites) error("last-played settings write failed")
                 persisted = ids
             },
+            onSanitizedWriteFailureLog = { action, error -> loggedWrites += action to error },
         )
         advanceUntilIdle()
 
@@ -1033,13 +1059,19 @@ class ServerManagementStateHolderTest {
             setOf(second.id),
             assertIs<ServerUsernameVisibilityState.Ready>(content.usernameVisibility).serverIds,
         )
-        assertTrue(content.message?.contains("last-played settings write failed") == true)
+        assertEquals(
+            presentOperationalError(OperationalErrorCode.ServerLastPlayedVisibilitySaveFailed),
+            content.message,
+        )
+        assertFalse(content.message.orEmpty().contains("last-played settings write failed"))
+        assertEquals(listOf("writeLastPlayedVisibleServerIds"), loggedWrites.map { it.first })
     }
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun corruptUsernameVisibilitySettingIsExposedWithoutHidingServerContent() = runTest {
         val target = server("visible", "可见服务器")
+        val loggedReads = mutableListOf<Pair<String, Throwable>>()
         val holder = ServerManagementStateHolder(
             serverRepo = MemoryServerRepository(listOf(target)),
             mediaRepo = FakeMediaRepository(),
@@ -1050,6 +1082,7 @@ class ServerManagementStateHolderTest {
             writeIconPresentation = {},
             readUsernameVisibleServerIds = { error("corrupted setting") },
             writeUsernameVisibleServerIds = {},
+            onSettingsReadFailure = { action, error -> loggedReads += action to error },
         )
 
         advanceUntilIdle()
@@ -1057,7 +1090,12 @@ class ServerManagementStateHolderTest {
         val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
         assertEquals(listOf(target), content.servers)
         assertIs<ServerUsernameVisibilityState.Failure>(content.usernameVisibility)
-        assertTrue(content.message?.contains("corrupted setting") == true)
+        assertEquals(
+            presentOperationalError(OperationalErrorCode.ServerUsernameVisibilityLoadFailed),
+            content.message,
+        )
+        assertFalse(content.message.orEmpty().contains("corrupted setting"))
+        assertEquals(listOf("readUsernameVisibleServerIds"), loggedReads.map { it.first })
     }
 
     @Test

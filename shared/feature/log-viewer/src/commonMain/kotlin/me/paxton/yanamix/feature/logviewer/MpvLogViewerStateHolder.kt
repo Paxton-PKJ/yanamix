@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogEntry
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevel
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSnapshot
@@ -109,6 +113,7 @@ class MpvLogViewerStateHolder(
     private val store: MpvLogStore,
     scope: CoroutineScope,
     private val workDispatcher: CoroutineContext = Dispatchers.Default,
+    private val logger: AppLogger? = null,
 ) {
     private val _state = MutableStateFlow<MpvLogViewerUiState>(MpvLogViewerUiState.Loading)
     val state: StateFlow<MpvLogViewerUiState> = _state.asStateFlow()
@@ -169,8 +174,13 @@ class MpvLogViewerStateHolder(
             if (generation == readGeneration) _state.value = content
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (generation == readGeneration) _state.value = MpvLogViewerUiState.Error(e.message ?: "Unknown error")
+        } catch (e: Throwable) {
+            logger?.log(LogLevel.Error, LogTag, "Failed to load mpv logs", cause = e)
+            if (generation == readGeneration) {
+                _state.value = MpvLogViewerUiState.Error(
+                    presentOperationalError(OperationalErrorCode.MpvLogViewerReadFailed),
+                )
+            }
         }
     }
 
@@ -202,8 +212,13 @@ class MpvLogViewerStateHolder(
             _state.value = fresh
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (generation == readGeneration) _state.value = MpvLogViewerUiState.Error(e.message ?: "Unknown error")
+        } catch (e: Throwable) {
+            logger?.log(LogLevel.Error, LogTag, "Failed to filter mpv logs", cause = e)
+            if (generation == readGeneration) {
+                _state.value = MpvLogViewerUiState.Error(
+                    presentOperationalError(OperationalErrorCode.MpvLogViewerReadFailed),
+                )
+            }
         }
     }
 
@@ -228,8 +243,11 @@ class MpvLogViewerStateHolder(
             if (generation == readGeneration) _state.value = content
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            _state.value = MpvLogViewerUiState.Error("Failed to clear mpv logs: ${e.message}")
+        } catch (e: Throwable) {
+            logger?.log(LogLevel.Error, LogTag, "Failed to clear mpv logs", cause = e)
+            _state.value = MpvLogViewerUiState.Error(
+                presentOperationalError(OperationalErrorCode.MpvLogViewerClearFailed),
+            )
         }
     }
 
@@ -244,6 +262,10 @@ class MpvLogViewerStateHolder(
         withContext(workDispatcher) {
             buildMpvLogContent(store.snapshot(), filter)
         }
+
+    private companion object {
+        const val LogTag = "MpvLogViewerStateHolder"
+    }
 }
 
 /**

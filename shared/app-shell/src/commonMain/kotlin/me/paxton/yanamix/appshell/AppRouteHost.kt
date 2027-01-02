@@ -361,6 +361,7 @@ internal fun AppRouteHost(
                 settingsRepository = dependencies.settingsRepository,
                 navigationLayout = chrome.navigationLayout,
                 windowContentTopPadding = chrome.windowContentTopPadding,
+                settingsWriteErrors = dependencies.settingsWriteErrors,
             )
         }
         entry<AppRoute.MediaLibrarySettings> {
@@ -371,6 +372,7 @@ internal fun AppRouteHost(
                 settingsRepository = dependencies.settingsRepository,
                 navigationLayout = chrome.navigationLayout,
                 windowContentTopPadding = chrome.windowContentTopPadding,
+                settingsWriteErrors = dependencies.settingsWriteErrors,
             )
         }
         entry<AppRoute.Diagnostics> {

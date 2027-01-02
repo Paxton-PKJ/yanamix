@@ -19,10 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,12 +42,10 @@ import yanamix.shared.feature.details.generated.resources.logo_tmdb
 import yanamix.shared.feature.details.generated.resources.logo_trakt
 import yanamix.shared.feature.details.generated.resources.logo_tvdb
 import me.paxton.yanamix.domain.media.ExternalLink
-import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
-import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
-import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.openSanitizedExternalUri
+import me.paxton.yanamix.ui.foundation.component.rememberExternalLinkOpener
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableNonTextOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -59,8 +53,6 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
-import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
@@ -88,25 +80,13 @@ internal fun ExternalLinksSection(
         return
     }
 
-    val uriHandler = LocalUriHandler.current
-    var linkError by remember { mutableStateOf<UiText?>(null) }
+    val openExternalLink = rememberExternalLinkOpener(uriHandler = LocalUriHandler.current)
 
     Column(modifier = modifier) {
         ExternalLinkButtons(
             links = links,
-            onClick = { url -> linkError = openExternalUri(uriHandler, url) },
+            onClick = openExternalLink,
         )
-        // 打开失败显式展示错误信息，不伪装成功（与 person-details 外部链接一致）。
-        linkError?.let { message ->
-            Spacer(Modifier.height(spacingS))
-            AppBanner(
-                message = message.asString(),
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                onDismiss = { linkError = null },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
@@ -239,18 +219,13 @@ private fun externalLinkLogo(name: String): DrawableResource? {
     }
 }
 
-// 打开外链前强制校验 HTTP(S) 协议；拒绝或打开失败时返回可读错误文案（不吞异常、不伪装成功），成功返回 null。
+// 打开外链前强制校验 HTTP(S) 协议；拒绝或打开失败时返回可读本地化错误文案（不透传原始异常消息），成功返回 null。
 internal fun openExternalUri(
     uriHandler: UriHandler,
     url: String,
-): UiText? {
-    val sanitizedUrl = sanitizeExternalHttpUrl(url)
-        ?: return UiText.Resource(AppStrings.details_external_links_open_failed, url)
-    return try {
-        uriHandler.openUri(sanitizedUrl)
-        null
-    } catch (error: Throwable) {
-        val reason = error.message ?: sanitizedUrl
-        UiText.Resource(AppStrings.details_external_links_open_failed, reason)
-    }
-}
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String? = openSanitizedExternalUri(
+    uriHandler = uriHandler,
+    url = url,
+    language = language,
+)

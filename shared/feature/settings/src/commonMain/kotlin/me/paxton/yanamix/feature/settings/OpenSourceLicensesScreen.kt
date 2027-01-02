@@ -15,22 +15,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.openSanitizedExternalUri
+import me.paxton.yanamix.ui.foundation.component.rememberExternalLinkOpener
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -51,8 +48,7 @@ import me.paxton.yanamix.ui.strings.appStringResource
 @Composable
 fun OpenSourceLicensesScreen() {
     val strings = openSourceLicensesStrings()
-    val uriHandler = LocalUriHandler.current
-    var linkError by remember { mutableStateOf<String?>(null) }
+    val openExternalLink = rememberExternalLinkOpener(uriHandler = LocalUriHandler.current)
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -70,25 +66,12 @@ fun OpenSourceLicensesScreen() {
             modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
         )
 
-        // 打开失败显式展示错误信息，不伪装成功。
-        linkError?.let { message ->
-            AppBanner(
-                message = message,
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                onDismiss = { linkError = null },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacingM, vertical = spacingXS),
-            )
-        }
-
         SettingsGroup {
             OpenSourceLicenses.forEachIndexed { index, entry ->
                 entry { pad ->
                     OpenSourceLicenseRow(
                         entry = entry,
-                        onClick = { linkError = openProjectPage(uriHandler, entry.url, strings) },
+                        onClick = { openExternalLink(entry.url) },
                         contentPadding = pad,
                     )
                 }
@@ -145,16 +128,15 @@ private fun OpenSourceLicenseRow(
     }
 }
 
-private fun openProjectPage(
+internal fun openProjectPage(
     uriHandler: UriHandler,
     url: String,
-    strings: OpenSourceLicensesStrings,
-): String? = try {
-    uriHandler.openUri(url)
-    null
-} catch (error: Throwable) {
-    "${strings.openFailed}${error.message ?: url}"
-}
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String? = openSanitizedExternalUri(
+    uriHandler = uriHandler,
+    url = url,
+    language = language,
+)
 
 internal const val OpenSourceLicensesScrollTestTag = "open-source-licenses-scroll"
 

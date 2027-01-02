@@ -19,6 +19,8 @@ import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 /**
  * 连续刷新之间的最小间隔（毫秒）。日志查看器改为订阅 [LogStorage.changes] 实时追加后，用它把密集写入
@@ -133,8 +135,12 @@ class LogViewerStateHolder(
             if (generation == readGeneration) _state.value = content
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (generation == readGeneration) _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
+        } catch (_: Throwable) {
+            if (generation == readGeneration) {
+                _state.value = LogViewerUiState.Error(
+                    presentOperationalError(OperationalErrorCode.LogViewerReadFailed),
+                )
+            }
         }
     }
 
@@ -283,8 +289,12 @@ class LogViewerStateHolder(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (generation == readGeneration) _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
+        } catch (_: Throwable) {
+            if (generation == readGeneration) {
+                _state.value = LogViewerUiState.Error(
+                    presentOperationalError(OperationalErrorCode.LogViewerReadFailed),
+                )
+            }
         }
     }
 
@@ -315,8 +325,10 @@ class LogViewerStateHolder(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            _state.value = LogViewerUiState.Error("Failed to clear logs: ${e.message}")
+        } catch (_: Throwable) {
+            _state.value = LogViewerUiState.Error(
+                presentOperationalError(OperationalErrorCode.LogViewerClearFailed),
+            )
         }
     }
 }

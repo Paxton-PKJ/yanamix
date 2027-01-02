@@ -53,18 +53,13 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.PersonDetail
-import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
-import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
-import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
+import me.paxton.yanamix.ui.foundation.component.rememberExternalLinkOpener
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -332,8 +327,7 @@ private fun ExternalLinks(
     // 两个 provider ID 都缺失时隐藏整个外部链接区，不显示占位。
     if (tmdbUrl == null && imdbUrl == null) return
 
-    var linkError by remember { mutableStateOf<String?>(null) }
-    val openLinkFailedTemplate = appStringResource(AppStrings.person_details_open_link_failed, "__DETAIL__")
+    val openExternalLink = rememberExternalLinkOpener(uriHandler = uriHandler)
 
     Spacer(Modifier.height(spacingL))
     SectionHeader(title = appStringResource(AppStrings.person_details_external_links), modifier = modifier)
@@ -346,7 +340,7 @@ private fun ExternalLinks(
                 val tmdbDescription = appStringResource(AppStrings.a11y_open_external_link, "TMDB")
                 YanamixButton(
                     text = "TMDB",
-                    onClick = { linkError = openUri(uriHandler, url, openLinkFailedTemplate) },
+                    onClick = { openExternalLink(url) },
                     modifier = Modifier.semantics { contentDescription = tmdbDescription },
                 )
             }
@@ -354,32 +348,21 @@ private fun ExternalLinks(
                 val imdbDescription = appStringResource(AppStrings.a11y_open_external_link, "IMDb")
                 YanamixButton(
                     text = "IMDb",
-                    onClick = { linkError = openUri(uriHandler, url, openLinkFailedTemplate) },
+                    onClick = { openExternalLink(url) },
                     modifier = Modifier.semantics { contentDescription = imdbDescription },
                 )
             }
         }
-        // 打开失败显式展示错误信息，不伪装成功。
-        linkError?.let { message ->
-            Spacer(Modifier.height(spacingS))
-            AppBanner(
-                message = message,
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                onDismiss = { linkError = null },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
-internal fun openUri(uriHandler: UriHandler, url: String, errorTemplate: String): String? {
-    val sanitizedUrl = sanitizeExternalHttpUrl(url)
-        ?: return errorTemplate.replace("__DETAIL__", url)
-    return try {
-        uriHandler.openUri(sanitizedUrl)
-        null
-    } catch (error: Throwable) {
-        errorTemplate.replace("__DETAIL__", error.message ?: sanitizedUrl)
-    }
-}
+internal fun openUri(
+    uriHandler: UriHandler,
+    url: String,
+    language: me.paxton.yanamix.domain.settings.AppDisplayLanguage =
+        me.paxton.yanamix.domain.settings.AppLanguageSettings.lockedDisplayLanguage,
+): String? = me.paxton.yanamix.ui.foundation.component.openSanitizedExternalUri(
+    uriHandler = uriHandler,
+    url = url,
+    language = language,
+)

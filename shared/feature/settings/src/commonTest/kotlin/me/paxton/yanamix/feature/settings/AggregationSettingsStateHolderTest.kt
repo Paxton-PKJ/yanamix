@@ -18,6 +18,11 @@ import me.paxton.yanamix.domain.settings.CrossServerHdrType
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.comparisonOrder
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AggregationSettingsStateHolderTest {
@@ -110,17 +115,33 @@ class AggregationSettingsStateHolderTest {
     }
 
     @Test
-    fun writeFailureKeepsLastPersistedStateAndExposesError() = runTest {
+    fun writeFailureKeepsLastPersistedStateLogsSanitizedEntryAndExposesLocalizedError() = runTest {
         val repository = FakeSettingsRepository()
         val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val holder = AggregationSettingsStateHolder(repository, scope)
-        repository.writeFailure = IllegalStateException("settings write failed")
+        val logged = mutableListOf<Triple<LogLevel, String, String>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logged += Triple(level, tag, message)
+            }
+        }
+        val holder = AggregationSettingsStateHolder(repository, scope, SettingsWriteErrors(logger))
+        repository.writeFailure = IllegalStateException("settings write failed /secret/settings.db")
 
         holder.setAggregationEnabled(true)
         scope.advanceUntilIdle()
 
         assertFalse(holder.state.value.aggregationEnabled)
-        assertNotNull(holder.state.value.writeError)
+        assertEquals(
+            presentOperationalError(OperationalErrorCode.SettingsSaveFailed),
+            holder.state.value.writeError,
+        )
+        assertFalse(holder.state.value.writeError.orEmpty().contains("settings write failed"))
+        assertFalse(holder.state.value.writeError.orEmpty().contains("/secret/settings.db"))
+
+        val (level, tag, message) = logged.single()
+        assertEquals(LogLevel.Error, level)
+        assertEquals("AggregationSettingsStateHolder", tag)
+        assertFalse("/secret/settings.db" in message)
     }
 
     @Test

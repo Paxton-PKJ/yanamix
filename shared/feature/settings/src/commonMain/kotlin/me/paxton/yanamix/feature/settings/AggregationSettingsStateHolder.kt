@@ -17,10 +17,13 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.comparisonOrder
 import me.paxton.yanamix.ui.foundation.component.moved
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 class AggregationSettingsStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _state = MutableStateFlow(
         AggregationSettingsUiState(
@@ -46,7 +49,7 @@ class AggregationSettingsStateHolder(
 
     fun setAggregationEnabled(enabled: Boolean) {
         scope.launch {
-            persist { repository.setAggregationEnabled(enabled) }
+            persist("setAggregationEnabled") { repository.setAggregationEnabled(enabled) }
         }
     }
 
@@ -105,19 +108,28 @@ class AggregationSettingsStateHolder(
         scope.launch {
             preferenceWriteMutex.withLock {
                 val updated = repository.crossServerRecommendationPreferences.value.transform()
-                persist { repository.setCrossServerRecommendationPreferences(updated) }
+                persist("setCrossServerRecommendationPreferences") {
+                    repository.setCrossServerRecommendationPreferences(updated)
+                }
             }
         }
     }
 
-    private suspend fun persist(write: suspend () -> Unit) {
+    private suspend fun persist(operation: String, write: suspend () -> Unit) {
         try {
             write()
             _state.value = _state.value.copy(writeError = null)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
-            _state.value = _state.value.copy(writeError = error.message ?: error.toString())
+            writeErrors.logSanitizedWrite(LogTag, operation, error)
+            _state.value = _state.value.copy(
+                writeError = presentOperationalError(OperationalErrorCode.SettingsSaveFailed),
+            )
         }
+    }
+
+    private companion object {
+        const val LogTag = "AggregationSettingsStateHolder"
     }
 }

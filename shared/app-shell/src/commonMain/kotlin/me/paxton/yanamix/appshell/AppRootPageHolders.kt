@@ -145,6 +145,9 @@ internal fun rememberAppRootPageHolders(
                     },
                 )
             },
+            onSanitizedWriteFailureLog = { operation, error ->
+                settingsWriteErrors.logSanitizedWrite("ServerManagementStateHolder", operation, error)
+            },
         )
     }
     // 同服切换账号时 activeServer?.id 与 loggedIn 均不变；订阅仓储真实会话代际变化（跳过初始发射，

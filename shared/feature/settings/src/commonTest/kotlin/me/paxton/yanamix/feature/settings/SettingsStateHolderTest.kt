@@ -25,15 +25,23 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsStateHolderTest {
     @Test
-    fun clearFailureAlwaysResetsBusyStateAndExposesCause() = runTest {
+    fun clearFailureAlwaysResetsBusyStateAndLogsSanitizedError() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = MemorySettingsStore()
-        val maintenance = FakeCacheMaintenance(clearFailure = IllegalStateException("disk clear failed"))
-        val holder = newHolder(store, maintenance, dispatcher)
+        val logged = mutableListOf<Triple<LogLevel, String, String>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logged += Triple(level, tag, message)
+            }
+        }
+        val maintenance = FakeCacheMaintenance(clearFailure = IllegalStateException("disk clear failed /secret/cache"))
+        val holder = newHolder(store, maintenance, dispatcher, SettingsWriteErrors(logger))
         advanceUntilIdle()
 
         holder.clearCache()
@@ -42,12 +50,18 @@ class SettingsStateHolderTest {
 
         val content = holder.content()
         assertFalse(content.isClearingCache)
-        assertNotNull(content.cacheClearError)
-        assertTrue(content.cacheClearError.contains("disk clear failed"))
+        assertEquals(presentOperationalError(OperationalErrorCode.CacheClearFailed), content.cacheClearError)
+        assertFalse(content.cacheClearError.orEmpty().contains("disk clear failed"))
+        assertFalse(content.cacheClearError.orEmpty().contains("/secret/cache"))
+
+        val (level, tag, message) = logged.single()
+        assertEquals(LogLevel.Error, level)
+        assertEquals("SettingsStateHolder", tag)
+        assertFalse("/secret/cache" in message)
     }
 
     @Test
-    fun sizeFailureAfterSuccessfulClearAlsoResetsBusyAndExposesCause() = runTest {
+    fun sizeFailureAfterSuccessfulClearAlsoResetsBusyAndExposesLocalizedError() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = MemorySettingsStore()
         val maintenance = FakeCacheMaintenance(measurementsBeforeFailure = 1)
@@ -60,7 +74,8 @@ class SettingsStateHolderTest {
         val content = holder.content()
         assertFalse(content.isClearingCache)
         assertEquals(1, maintenance.clearCalls)
-        assertTrue(content.cacheClearError.orEmpty().contains("measure failed"))
+        assertEquals(presentOperationalError(OperationalErrorCode.CacheClearFailed), content.cacheClearError)
+        assertFalse(content.cacheClearError.orEmpty().contains("measure failed"))
     }
 
     @Test
@@ -211,14 +226,22 @@ class SettingsStateHolderTest {
     fun initialMeasurementFailureWritesCacheMeasureErrorNotCacheClearError() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = MemorySettingsStore()
+        val logged = mutableListOf<Triple<LogLevel, String, String>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logged += Triple(level, tag, message)
+            }
+        }
         val maintenance = FakeCacheMaintenance(measurementsBeforeFailure = 0)
-        val holder = newHolder(store, maintenance, dispatcher)
+        val holder = newHolder(store, maintenance, dispatcher, SettingsWriteErrors(logger))
         advanceUntilIdle()
 
         val content = holder.content()
-        assertNotNull(content.cacheMeasureError)
-        assertTrue(content.cacheMeasureError.contains("measure failed"))
+        assertEquals(presentOperationalError(OperationalErrorCode.CacheMeasureFailed), content.cacheMeasureError)
+        assertFalse(content.cacheMeasureError.orEmpty().contains("measure failed"))
         assertEquals(null, content.cacheClearError)
+        assertEquals(1, logged.size)
+        assertEquals(LogLevel.Error, logged.single().first)
     }
 
     @Test
@@ -246,7 +269,11 @@ class SettingsStateHolderTest {
         }
         val holder = newHolder(store, maintenance, dispatcher)
         advanceUntilIdle()
-        assertTrue(holder.content().cacheMeasureError.orEmpty().contains("initial disk error"))
+        assertEquals(
+            presentOperationalError(OperationalErrorCode.CacheMeasureFailed),
+            holder.content().cacheMeasureError,
+        )
+        assertFalse(holder.content().cacheMeasureError.orEmpty().contains("initial disk error"))
 
         // Start a slow retry that will fail, then supersede it with a newer retry that succeeds.
         holder.retryMeasureCache()
@@ -293,12 +320,14 @@ class SettingsStateHolderTest {
         store: MemorySettingsStore,
         maintenance: CacheMaintenance,
         dispatcher: TestDispatcher,
+        writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
     ): SettingsStateHolder = SettingsStateHolder(
         settingsStore = store,
         settingsRepository = FakeSettingsRepository(),
         cacheMaintenance = maintenance,
         scope = TestScope(dispatcher),
         ioDispatcher = dispatcher,
+        writeErrors = writeErrors,
     )
 
     private fun SettingsStateHolder.content(): SettingsUiState.Content = state.value as SettingsUiState.Content

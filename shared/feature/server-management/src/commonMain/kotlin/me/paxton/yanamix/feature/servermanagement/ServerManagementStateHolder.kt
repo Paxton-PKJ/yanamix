@@ -25,7 +25,9 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.i18n.OperationalErrorCode
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
+import me.paxton.yanamix.ui.foundation.i18n.presentOperationalError
 import kotlin.time.Clock
 import kotlin.time.Instant
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -51,6 +53,7 @@ class ServerManagementStateHolder(
     private val notifyCardRefreshFailed: suspend (ServerCardRefreshFailure) -> Unit = {},
     private val onSettingsReadFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
     private val onSettingsWriteFailure: (operation: String, error: Throwable) -> Unit = { _, _ -> },
+    private val onSanitizedWriteFailureLog: (operation: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -314,6 +317,7 @@ class ServerManagementStateHolder(
                 )
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
+                onSanitizedWriteFailureLog("writeUsernameVisibleServerIds", error)
                 val latest = currentContent() ?: return@launch
                 val latestPreference = latest.usernameVisibility as? ServerUsernameVisibilityState.Ready
                     ?: return@launch
@@ -323,7 +327,7 @@ class ServerManagementStateHolder(
                 _state.value = latest.copy(
                     usernameVisibility = ServerUsernameVisibilityState.Ready(rolledBackIds),
                     usernameVisibilityUpdatesInProgress = latest.usernameVisibilityUpdatesInProgress - serverId,
-                    message = usernameVisibilitySaveFailedMessage(error),
+                    message = usernameVisibilitySaveFailedMessage(),
                 )
             }
         }
@@ -367,7 +371,8 @@ class ServerManagementStateHolder(
                         null
                     } catch (error: Throwable) {
                         if (error is CancellationException) throw error
-                        serverCardCacheDeleteFailedMessage(error)
+                        onSanitizedWriteFailureLog("deleteServerCardDetailsCache", error)
+                        serverCardCacheDeleteFailedMessage()
                     }
                     // 直接更新状态而不是走 load()→Loading→Content，
                     // 避免 Loading 闪烁中断 item 消失动画和网格重排动画。
@@ -425,6 +430,7 @@ class ServerManagementStateHolder(
                 )
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
+                onSanitizedWriteFailureLog("writeLastPlayedVisibleServerIds", error)
                 val latest = currentContent() ?: return@launch
                 val latestPreference = latest.lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready
                     ?: return@launch
@@ -434,7 +440,7 @@ class ServerManagementStateHolder(
                 _state.value = latest.copy(
                     lastPlayedVisibility = ServerLastPlayedVisibilityState.Ready(rolledBackIds),
                     lastPlayedVisibilityUpdatesInProgress = latest.lastPlayedVisibilityUpdatesInProgress - serverId,
-                    message = lastPlayedVisibilitySaveFailedMessage(error),
+                    message = lastPlayedVisibilitySaveFailedMessage(),
                 )
             }
         }
@@ -880,14 +886,16 @@ class ServerManagementStateHolder(
         ServerUsernameVisibilityState.Ready(readUsernameVisibleServerIds())
     } catch (error: Throwable) {
         if (error is CancellationException) throw error
-        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage(error))
+        onSettingsReadFailure("readUsernameVisibleServerIds", error)
+        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage())
     }
 
     private suspend fun readLastPlayedVisibilityState(): ServerLastPlayedVisibilityState = try {
         ServerLastPlayedVisibilityState.Ready(readLastPlayedVisibleServerIds())
     } catch (error: Throwable) {
         if (error is CancellationException) throw error
-        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error))
+        onSettingsReadFailure("readLastPlayedVisibleServerIds", error)
+        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage())
     }
 
     /**
@@ -1146,17 +1154,17 @@ private fun logoutFailedMessage(error: DomainError): String = presentDomainError
 private fun serverOrderSaveFailedMessage(error: DomainError): String =
     resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_order_save_failed, error.toDisplayMessage())
 
-private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
-    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_username_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun usernameVisibilityLoadFailedMessage(): String =
+    presentOperationalError(OperationalErrorCode.ServerUsernameVisibilityLoadFailed)
 
-private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
-    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_username_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun usernameVisibilitySaveFailedMessage(): String =
+    presentOperationalError(OperationalErrorCode.ServerUsernameVisibilitySaveFailed)
 
-private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
-    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_last_played_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun lastPlayedVisibilityLoadFailedMessage(): String =
+    presentOperationalError(OperationalErrorCode.ServerLastPlayedVisibilityLoadFailed)
 
-private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
-    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_last_played_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun lastPlayedVisibilitySaveFailedMessage(): String =
+    presentOperationalError(OperationalErrorCode.ServerLastPlayedVisibilitySaveFailed)
 
 private fun serverCustomTagsSaveFailedMessage(error: DomainError): String =
     resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_custom_tags_save_failed, error.toDisplayMessage())
@@ -1167,5 +1175,5 @@ private fun cardRefreshFailedMessage(serverName: String, error: DomainError): St
 private fun sidebarPinSaveFailedMessage(error: DomainError): String =
     resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_sidebar_pin_save_failed, error.toDisplayMessage())
 
-private fun serverCardCacheDeleteFailedMessage(error: Throwable): String =
-    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_cache_delete_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun serverCardCacheDeleteFailedMessage(): String =
+    presentOperationalError(OperationalErrorCode.ServerCardCacheDeleteFailed)
