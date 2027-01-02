@@ -56,12 +56,14 @@ import me.paxton.yanamix.diagnostics.StallTraceContext
 import me.paxton.yanamix.diagnostics.StallTraceKind
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.FileCrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogRedactor
 import me.paxton.yanamix.platform.api.logging.PlatformLogResources
 import me.paxton.yanamix.platform.api.logging.installUncaughtExceptionHandler
 import me.paxton.yanamix.platform.api.logging.reportUncaughtCoroutineFailure
+import me.paxton.yanamix.platform.desktop.DesktopAppPaths
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.player.settingsDrivenMediaPlayerModule
 import me.paxton.yanamix.ui.adaptive.InputMode
@@ -200,7 +202,15 @@ private fun launchDesktopApp(
     desktopLogger: LateBoundAppLogger = LateBoundAppLogger(),
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
-    val crashReporterRef = AtomicReference<CrashReporter?>(null)
+    val earlyCrashReporter = FileCrashReporter(
+        logsDirectory = DesktopAppPaths().logsDirectory,
+        platformId = "desktop",
+    )
+    val crashReporterRef = AtomicReference<CrashReporter?>(earlyCrashReporter)
+    val uncaughtHandlerHandle = installUncaughtExceptionHandler(
+        crashReporter = earlyCrashReporter,
+        platformId = "desktop",
+    )
     val processScope = createDesktopProcessScope(
         logger = desktopLogger,
         crashReporterProvider = { crashReporterRef.get() },
@@ -227,12 +237,10 @@ private fun launchDesktopApp(
     mpvLogStore.configureSnapshotDirectory(logsDirectory)
     container.koin.getOrNull<AppLogger>()?.let(desktopLogger::bind)
     DesktopWindowGeometryStore.bindLogger(desktopLogger)
-    crashReporterRef.set(container.koin.getOrNull<CrashReporter>())
-    val uncaughtHandlerHandle = installUncaughtExceptionHandler(
-        crashReporter = container.koin.get<CrashReporter>(),
-        platformId = "desktop",
-        platformLogResources = container.koin.getOrNull<PlatformLogResources>(),
-    )
+    val diCrashReporter = container.koin.get<CrashReporter>()
+    crashReporterRef.set(diCrashReporter)
+    uncaughtHandlerHandle.bindCrashReporter(diCrashReporter)
+    uncaughtHandlerHandle.bindPlatformLogResources(container.koin.getOrNull<PlatformLogResources>())
     var applicationFailure: Throwable? = null
     try {
     // Return through finally before terminating the JVM so process resources are always closed.
@@ -449,8 +457,10 @@ private fun launchDesktopApp(
                 mpvLogStore.flushSnapshotToDisk(logsDirectory)
             }
         }
-        uncaughtHandlerHandle.restore()
-        crashReporterRef.set(null)
+        if (applicationFailure == null) {
+            uncaughtHandlerHandle.restore()
+            crashReporterRef.set(null)
+        }
         processScope.cancel()
         try {
             container.close()

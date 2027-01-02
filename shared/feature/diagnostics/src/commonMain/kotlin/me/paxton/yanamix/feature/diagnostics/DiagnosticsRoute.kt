@@ -7,11 +7,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.FormContentHost
@@ -23,6 +29,8 @@ import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.resolveAppString
@@ -47,6 +55,8 @@ data class PlatformDiagnosticsUiState(
     val logsDirectory: String = "",
     val logFileCount: Int = 0,
     val logDiskFootprintBytes: Long = 0L,
+    val crashReportCount: Int = 0,
+    val crashReportDiskFootprintBytes: Long = 0L,
 )
 
 val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
@@ -74,6 +84,8 @@ val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
     logsDirectory = "logs",
     logFileCount = 0,
     logDiskFootprintBytes = 0L,
+    crashReportCount = 0,
+    crashReportDiskFootprintBytes = 0L,
 )
 
 @Composable
@@ -91,6 +103,8 @@ fun DiagnosticsRoute(
     platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
     onExportDiagnosticBundle: (() -> Unit)? = null,
     exportInProgress: Boolean = false,
+    onClearCrashReports: (() -> Unit)? = null,
+    clearCrashReportsInProgress: Boolean = false,
 ) {
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -146,7 +160,16 @@ fun DiagnosticsRoute(
                 appStringResource(AppStrings.diagnostics_label_log_disk_footprint),
                 formatDiagnosticBytes(platformDiagnostics.logDiskFootprintBytes),
             )
+            InfoRow(
+                appStringResource(AppStrings.diagnostics_label_crash_report_count),
+                platformDiagnostics.crashReportCount.toString(),
+            )
+            InfoRow(
+                appStringResource(AppStrings.diagnostics_label_crash_report_disk_footprint),
+                formatDiagnosticBytes(platformDiagnostics.crashReportDiskFootprintBytes),
+            )
             if (onExportDiagnosticBundle != null) {
+                var isExportFocused by remember { mutableStateOf(false) }
                 YanamixButton(
                     text = if (exportInProgress) {
                         appStringResource(AppStrings.diagnostics_exporting_bundle)
@@ -154,9 +177,35 @@ fun DiagnosticsRoute(
                         appStringResource(AppStrings.diagnostics_export_bundle_action)
                     },
                     onClick = onExportDiagnosticBundle,
-                    enabled = !exportInProgress,
+                    enabled = !exportInProgress && !clearCrashReportsInProgress,
                     loading = exportInProgress,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .onFocusChanged { isExportFocused = it.isFocused }
+                        .yanamixFocusRing(
+                            focused = isExportFocused,
+                            shape = ButtonDefaults.shape,
+                        ),
+                )
+            }
+            if (onClearCrashReports != null) {
+                var isClearFocused by remember { mutableStateOf(false) }
+                YanamixTonalButton(
+                    text = if (clearCrashReportsInProgress) {
+                        appStringResource(AppStrings.diagnostics_clearing_crash_reports)
+                    } else {
+                        appStringResource(AppStrings.diagnostics_clear_crash_reports_action)
+                    },
+                    onClick = onClearCrashReports,
+                    enabled = !clearCrashReportsInProgress && !exportInProgress && platformDiagnostics.crashReportCount > 0,
+                    loading = clearCrashReportsInProgress,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .onFocusChanged { isClearFocused = it.isFocused }
+                        .yanamixFocusRing(
+                            focused = isClearFocused,
+                            shape = ButtonDefaults.filledTonalShape,
+                        ),
                 )
             }
         }

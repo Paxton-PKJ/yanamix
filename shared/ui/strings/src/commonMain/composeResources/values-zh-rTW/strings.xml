@@ -406,6 +406,10 @@
     <string name="details_watched_error">標記已看失敗：%1$s</string>
     <string name="details_watched_toggle_clear">已看，點擊取消標記</string>
     <string name="details_watched_toggle_mark">標記已看</string>
+    <string name="diagnostics_clear_crash_reports_action">清除當機報告</string>
+    <string name="diagnostics_clear_crash_reports_done">已清除已儲存的當機報告</string>
+    <string name="diagnostics_clear_crash_reports_failed">部分當機報告清除失敗</string>
+    <string name="diagnostics_clearing_crash_reports">正在清除當機報告…</string>
     <string name="diagnostics_export_bundle_action">匯出診斷日誌包</string>
     <string name="diagnostics_export_copy_summary">複製脫敏摘要</string>
     <string name="diagnostics_export_failed">匯出診斷日誌包失敗：%1$s</string>
@@ -415,6 +419,8 @@
     <string name="diagnostics_export_summary_copied">已將脫敏診斷摘要複製到剪貼簿</string>
     <string name="diagnostics_exporting_bundle">正在匯出診斷日誌包…</string>
     <string name="diagnostics_label_adaptive_tier">版面檔位</string>
+    <string name="diagnostics_label_crash_report_count">當機報告數</string>
+    <string name="diagnostics_label_crash_report_disk_footprint">當機報告磁碟佔用</string>
     <string name="diagnostics_label_form_factor">執行形態</string>
     <string name="diagnostics_label_input_mode">輸入模式</string>
     <string name="diagnostics_label_layout_profile">版面策略</string>

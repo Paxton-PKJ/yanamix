@@ -98,6 +98,58 @@ class UncaughtExceptionHookTest {
         assertTrue(recordCount.get() == 2)
     }
 
+    @Test
+    fun hookRecordsPreDiStartupCrashAndFlushesLogsAfterLateBindingPlatformLogResources() {
+        val dir = createTempDirectory("uncaught-hook-late-bind-").toFile()
+        val resources = PlatformLogResources(dir, SilentLogger)
+        try {
+            val earlyReporter = FileCrashReporter(logsDirectory = dir, platformId = "android-tv")
+            val diRecorded = CopyOnWriteArrayList<Throwable>()
+            val diReporter = object : CrashReporter {
+                override fun record(error: Throwable, context: Map<String, String>) {
+                    diRecorded += error
+                }
+            }
+
+            var currentDefault: Thread.UncaughtExceptionHandler? = null
+            val handle = installUncaughtExceptionHandler(
+                crashReporter = earlyReporter,
+                platformId = "android-tv",
+                getDefaultHandler = { currentDefault },
+                setDefaultHandler = { currentDefault = it },
+            )
+
+            // Simulate a fatal crash during pre-DI startup before PlatformLogResources exists.
+            val startupBoom = IllegalStateException("koin-bootstrap-failed")
+            currentDefault!!.uncaughtException(Thread.currentThread(), startupBoom)
+
+            val crashFiles = dir.listFiles()?.filter { it.name.startsWith("crash-") && it.name.endsWith(".txt") }.orEmpty()
+            assertEquals(1, crashFiles.size, "Expected pre-DI startup crash to be written to logsDirectory")
+            val crashContent = crashFiles.single().readText(Charsets.UTF_8)
+            assertTrue("platform: android-tv" in crashContent)
+            assertTrue("koin-bootstrap-failed" in crashContent)
+
+            // Now bind DI-managed CrashReporter and PlatformLogResources after DI completes.
+            handle.bindCrashReporter(diReporter)
+            handle.bindPlatformLogResources(resources)
+
+            resources.logger.log(LogLevel.Error, "late-bind-test", "queued-after-di")
+            val runtimeBoom = RuntimeException("post-di-crash")
+            currentDefault!!.uncaughtException(Thread.currentThread(), runtimeBoom)
+
+            assertEquals(1, diRecorded.size)
+            assertSame(runtimeBoom, diRecorded.single())
+            val appLogFiles = dir.listFiles()?.filter { it.name.startsWith("app-log-") && it.name.endsWith(".txt") }.orEmpty()
+            assertTrue(
+                appLogFiles.any { "queued-after-di" in it.readText(Charsets.UTF_8) },
+                "Expected late-bound PlatformLogResources to flush queued logs on uncaught exception",
+            )
+        } finally {
+            resources.close()
+            dir.deleteRecursively()
+        }
+    }
+
     private object SilentLogger : AppLogger {
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
     }

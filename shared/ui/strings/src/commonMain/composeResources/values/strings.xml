@@ -406,6 +406,10 @@
     <string name="details_watched_error">Failed to update watched: %1$s</string>
     <string name="details_watched_toggle_clear">Watched — tap to clear</string>
     <string name="details_watched_toggle_mark">Mark as watched</string>
+    <string name="diagnostics_clear_crash_reports_action">Clear crash reports</string>
+    <string name="diagnostics_clear_crash_reports_done">Cleared saved crash reports</string>
+    <string name="diagnostics_clear_crash_reports_failed">Failed to clear some crash reports</string>
+    <string name="diagnostics_clearing_crash_reports">Clearing crash reports…</string>
     <string name="diagnostics_export_bundle_action">Export diagnostic bundle</string>
     <string name="diagnostics_export_copy_summary">Copy redacted summary</string>
     <string name="diagnostics_export_failed">Failed to export diagnostic bundle: %1$s</string>
@@ -415,6 +419,8 @@
     <string name="diagnostics_export_summary_copied">Redacted diagnostic summary copied to clipboard</string>
     <string name="diagnostics_exporting_bundle">Exporting diagnostic bundle…</string>
     <string name="diagnostics_label_adaptive_tier">Adaptive tier</string>
+    <string name="diagnostics_label_crash_report_count">Crash reports</string>
+    <string name="diagnostics_label_crash_report_disk_footprint">Crash report disk usage</string>
     <string name="diagnostics_label_form_factor">Form factor</string>
     <string name="diagnostics_label_input_mode">Input mode</string>
     <string name="diagnostics_label_layout_profile">Layout profile</string>

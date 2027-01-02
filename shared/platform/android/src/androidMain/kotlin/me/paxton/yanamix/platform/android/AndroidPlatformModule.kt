@@ -71,7 +71,7 @@ fun androidPlatformModule(context: Context, isTv: Boolean = false): Module {
         single {
             FileCrashReporter(
                 logsDirectory = File(get<AppFileSystem>().directories.logs.value),
-                platformId = "android",
+                platformId = if (isTv) "android-tv" else "android-mobile",
             )
         } bind CrashReporter::class
         single<DiagnosticBundleExporter> {
