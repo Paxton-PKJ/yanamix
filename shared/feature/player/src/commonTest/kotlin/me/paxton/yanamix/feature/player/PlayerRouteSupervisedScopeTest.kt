@@ -352,7 +352,7 @@ class PlayerRouteSupervisedScopeTest {
         assertTrue(playerA.releaseCalled, "Native player release must finish immediately without waiting for network")
         val jobA = requireNotNull(closeJobA)
         assertFalse(jobA.isCompleted, "Close job should be suspended on stopGateA")
-        assertEquals(listOf("stopped:90s"), useCaseA.calls)
+        assertEquals(listOf("progress:90s", "stopped:90s"), useCaseA.calls)
 
         stopGateA.complete(Unit)
         advanceUntilIdle()

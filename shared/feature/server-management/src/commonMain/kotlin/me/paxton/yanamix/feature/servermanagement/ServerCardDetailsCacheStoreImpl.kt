@@ -4,6 +4,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.server.serverCardDetailsCacheKey
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -20,11 +22,11 @@ class ServerCardDetailsCacheStoreImpl(
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val logger: AppLogger? = null,
 ) : ServerCardDetailsCacheStore {
-    override suspend fun read(serverId: ServerId): ServerCardDetailsCache? {
+    override suspend fun read(serverId: ServerId, expectedUserId: UserId): ServerCardDetailsCache? {
         val key = cacheKey(serverId)
         val jsonString = settingsStore.readString(key) ?: return null
-        return try {
-            json.decodeFromString(jsonString)
+        val decoded = try {
+            json.decodeFromString<ServerCardDetailsCache>(jsonString)
         } catch (e: SerializationException) {
             // 仅对反序列化失败记录告警并清理损坏缓存；协程取消与存储 I/O 异常向上传播，避免误删有效缓存。
             logger?.log(
@@ -35,8 +37,9 @@ class ServerCardDetailsCacheStoreImpl(
                 context = LogContext(domain = LogDomain.Server),
             )
             settingsStore.writeString(key, null)
-            null
+            return null
         }
+        return decoded.takeIf { it.userId != null && it.userId == expectedUserId.value }
     }
 
     override suspend fun write(cache: ServerCardDetailsCache) {
@@ -54,7 +57,7 @@ class ServerCardDetailsCacheStoreImpl(
     }
 
     private fun cacheKey(serverId: ServerId): String =
-        "server_card_details_cache_${serverId.value}"
+        serverCardDetailsCacheKey(serverId)
 
     private companion object {
         const val TAG = "ServerCardDetailsCacheStoreImpl"

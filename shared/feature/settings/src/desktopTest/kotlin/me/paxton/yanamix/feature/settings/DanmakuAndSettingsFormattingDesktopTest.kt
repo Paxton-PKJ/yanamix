@@ -1,11 +1,16 @@
 package me.paxton.yanamix.feature.settings
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -23,6 +28,9 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import org.junit.Rule
 import org.junit.Test
 
@@ -95,57 +103,64 @@ class DanmakuAndSettingsFormattingDesktopTest {
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
         val rawError = "磁盘空间 100% 已满 (%s / %d / %1\$s)"
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.size(width = 480.dp, height = 640.dp)) {
-                    SettingsScreen(
-                        state = SettingsUiState.Content(
-                            themeMode = ThemeMode.Auto,
-                            selectedPalette = ThemePalette.Default,
-                            amoledBlack = false,
-                            dynamicColorEnabled = false,
-                            libraryDynamicThemeEnabled = false,
-                            detailDynamicThemeEnabled = false,
-                            diagnosticsAvailable = true,
-                            aggregationEnabled = true,
-                            crossServerRecommendationPreferences = CrossServerRecommendationPreferences(),
-                            appDisplayLanguage = AppDisplayLanguage.SimplifiedChinese,
-                            preferredAudioLanguage = null,
-                            preferredSubtitleLanguage = null,
-                            cacheSize = CacheSizeMeasurement(
-                                clearable = ClearableCacheSizeMeasurement(
-                                    sqlDatabaseBytes = 1024L,
-                                    imageDiskBytes = 1024L,
-                                    playerDiskBytes = 1024L,
-                                    serverCardDetailsBytes = 1024L,
+            val snackbarManager = remember { AppSnackbarManager() }
+            CompositionLocalProvider(LocalAppSnackbarManager provides snackbarManager) {
+                MaterialTheme {
+                    Surface(modifier = Modifier.size(width = 480.dp, height = 640.dp)) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            SettingsScreen(
+                                state = SettingsUiState.Content(
+                                    themeMode = ThemeMode.Auto,
+                                    selectedPalette = ThemePalette.Default,
+                                    amoledBlack = false,
+                                    dynamicColorEnabled = false,
+                                    libraryDynamicThemeEnabled = false,
+                                    detailDynamicThemeEnabled = false,
+                                    diagnosticsAvailable = true,
+                                    aggregationEnabled = true,
+                                    crossServerRecommendationPreferences = CrossServerRecommendationPreferences(),
+                                    appDisplayLanguage = AppDisplayLanguage.SimplifiedChinese,
+                                    preferredAudioLanguage = null,
+                                    preferredSubtitleLanguage = null,
+                                    cacheSize = CacheSizeMeasurement(
+                                        clearable = ClearableCacheSizeMeasurement(
+                                            sqlDatabaseBytes = 1024L,
+                                            imageDiskBytes = 1024L,
+                                            playerDiskBytes = 1024L,
+                                            serverCardDetailsBytes = 1024L,
+                                        ),
+                                        userContent = UserContentSizeMeasurement(
+                                            danmakuFontBytes = 0L,
+                                            iconPackBytes = 0L,
+                                        ),
+                                    ),
+                                    cacheClearError = rawError,
                                 ),
-                                userContent = UserContentSizeMeasurement(
-                                    danmakuFontBytes = 0L,
-                                    iconPackBytes = 0L,
-                                ),
-                            ),
-                            cacheClearError = rawError,
-                        ),
-                        onNavigateToAppearance = {},
-                        onPreferredAudioLanguageSelected = {},
-                        onPreferredSubtitleLanguageSelected = {},
-                        onNavigateToDiagnostics = {},
-                        onNavigateToInteraction = {},
-                        onNavigateToDanmaku = {},
-                        onNavigateToAggregation = {},
-                        onNavigateToPlayerSettings = {},
-                        onNavigateToAbout = {},
-                        onClearCache = {},
-                    )
+                                onNavigateToAppearance = {},
+                                onPreferredAudioLanguageSelected = {},
+                                onPreferredSubtitleLanguageSelected = {},
+                                onNavigateToDiagnostics = {},
+                                onNavigateToInteraction = {},
+                                onNavigateToDanmaku = {},
+                                onNavigateToAggregation = {},
+                                onNavigateToPlayerSettings = {},
+                                onNavigateToAbout = {},
+                                onClearCache = {},
+                            )
+                            AppSnackbarHost(
+                                manager = snackbarManager,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
                 }
             }
         }
+        composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag(
-            settingsHomeEntryRowTestTag(SettingsHomeEntry.Cache),
-            useUnmergedTree = true,
-        ).performScrollTo()
         composeRule.onNodeWithText("缓存清理失败：$rawError").assertIsDisplayed()
     }
 }

@@ -56,9 +56,9 @@ import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -67,7 +67,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.state.ErrorState
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.HeroEdgeScrim
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
@@ -113,7 +115,10 @@ fun PersonDetailsScreen(
             message = appStringResource(AppStrings.person_details_loading),
             visibilityDelay = PageEntryLoadingIndicatorDelay,
         )
-        is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+        is PersonDetailsUiState.Error -> ErrorState(
+            message = presentDomainError(state.error, LocalAppDisplayLanguage.current),
+            onRetry = onRetry,
+        )
         is PersonDetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
@@ -332,8 +337,22 @@ private fun ExternalLinks(
     // 两个 provider ID 都缺失时隐藏整个外部链接区，不显示占位。
     if (tmdbUrl == null && imdbUrl == null) return
 
+    val snackbarManager = LocalAppSnackbarManager.current
     var linkError by remember { mutableStateOf<String?>(null) }
     val openLinkFailedTemplate = appStringResource(AppStrings.person_details_open_link_failed, "__DETAIL__")
+    LaunchedEffect(snackbarManager, linkError) {
+        val message = linkError
+        if (message != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = message,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "person-details-link-error",
+                ),
+            )
+            linkError = null
+        }
+    }
 
     Spacer(Modifier.height(spacingL))
     SectionHeader(title = appStringResource(AppStrings.person_details_external_links), modifier = modifier)
@@ -358,17 +377,6 @@ private fun ExternalLinks(
                     modifier = Modifier.semantics { contentDescription = imdbDescription },
                 )
             }
-        }
-        // 打开失败显式展示错误信息，不伪装成功。
-        linkError?.let { message ->
-            Spacer(Modifier.height(spacingS))
-            AppBanner(
-                message = message,
-                severity = AppBannerSeverity.Error,
-                density = AppBannerDensity.Compact,
-                onDismiss = { linkError = null },
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

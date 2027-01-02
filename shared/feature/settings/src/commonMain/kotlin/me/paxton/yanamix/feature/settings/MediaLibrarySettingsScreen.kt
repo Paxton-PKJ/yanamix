@@ -10,14 +10,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -32,6 +33,20 @@ fun MediaLibrarySettingsScreen(
     onDismissError: () -> Unit,
 ) {
     val strings = mediaLibrarySettingsStrings()
+    val snackbarManager = LocalAppSnackbarManager.current
+    val writeErrorText = state.writeError?.let { error -> "${strings.saveFailed}: $error" }
+    LaunchedEffect(snackbarManager, writeErrorText) {
+        if (writeErrorText != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = writeErrorText,
+                    severity = AppSnackbarSeverity.Error,
+                    dedupeKey = "media-library-settings-write-error",
+                ),
+            )
+            onDismissError()
+        }
+    }
     val listState = rememberLazyListState()
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
@@ -43,21 +58,6 @@ fun MediaLibrarySettingsScreen(
         contentPadding = PaddingValues(bottom = spacingL),
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
-
-        state.writeError?.let { error ->
-            item("write-error") {
-                AppBanner(
-                    message = "${strings.saveFailed}: $error",
-                    severity = AppBannerSeverity.Error,
-                    density = AppBannerDensity.Compact,
-                    onDismiss = onDismissError,
-                    dismissContentDescription = strings.dismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacingM, vertical = spacingS),
-                )
-            }
-        }
 
         item("quality-header") {
             SettingsSectionHeader(title = strings.imageQuality)

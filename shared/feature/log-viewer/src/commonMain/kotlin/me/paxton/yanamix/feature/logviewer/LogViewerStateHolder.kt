@@ -743,6 +743,7 @@ private fun LogEntry.matchesQuery(query: String): Boolean =
     tag.contains(query, ignoreCase = true) ||
         message.contains(query, ignoreCase = true) ||
         (throwableMessage?.contains(query, ignoreCase = true) == true) ||
+        (stackTrace?.contains(query, ignoreCase = true) == true) ||
         (context?.operation?.contains(query, ignoreCase = true) == true) ||
         (context?.domain?.name?.contains(query, ignoreCase = true) == true) ||
         (pageScope?.contains(query, ignoreCase = true) == true) ||
@@ -787,6 +788,17 @@ private fun StringBuilder.appendFormattedEntry(entry: LogEntry, indent: String =
         append(indent)
         append("  Throwable: $throwable\n")
     }
+    entry.stackTrace
+        ?.takeIf { it.isNotBlank() }
+        ?.trimEnd('\r', '\n')
+        ?.let { trace ->
+            trace.lineSequence().forEach { line ->
+                append(indent)
+                append("    ")
+                append(line)
+                append('\n')
+            }
+        }
 }
 
 /**

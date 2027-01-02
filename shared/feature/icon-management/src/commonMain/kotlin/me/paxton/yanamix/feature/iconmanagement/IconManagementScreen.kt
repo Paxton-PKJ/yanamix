@@ -65,9 +65,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -103,6 +103,7 @@ fun IconManagementScreen(
     onQueryChange: (String) -> Unit,
     onPickIcon: (IconPackIcon) -> Unit,
     onVisibleIconsChanged: (IconPack, List<String>) -> Unit,
+    onClearMessage: () -> Unit = {},
 ) {
     val strings = iconManagementStrings()
     when (state) {
@@ -121,6 +122,7 @@ fun IconManagementScreen(
             onQueryChange = onQueryChange,
             onPickIcon = onPickIcon,
             onVisibleIconsChanged = onVisibleIconsChanged,
+            onClearMessage = onClearMessage,
         )
     }
 }
@@ -198,7 +200,26 @@ private fun IconManagementContent(
     onQueryChange: (String) -> Unit,
     onPickIcon: (IconPackIcon) -> Unit,
     onVisibleIconsChanged: (IconPack, List<String>) -> Unit,
+    onClearMessage: () -> Unit,
 ) {
+    val snackbarManager = LocalAppSnackbarManager.current
+    LaunchedEffect(snackbarManager, state.message, state.messageSeverity) {
+        val message = state.message
+        if (message != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = message,
+                    severity = when (state.messageSeverity) {
+                        IconManagementMessageSeverity.Info -> AppSnackbarSeverity.Info
+                        IconManagementMessageSeverity.Success -> AppSnackbarSeverity.Success
+                        IconManagementMessageSeverity.Error -> AppSnackbarSeverity.Error
+                    },
+                    dedupeKey = "icon-management-message:${state.messageSeverity.name}:$message",
+                ),
+            )
+            onClearMessage()
+        }
+    }
     var pendingDeletePack by remember { mutableStateOf<IconPack?>(null) }
     val selectedPack = state.packs.firstOrNull { it.id.value == state.selectedPackId }
         ?: state.packs.firstOrNull()
@@ -231,19 +252,6 @@ private fun IconManagementContent(
                 onReorderPacks = onReorderPacks,
                 updatingPackId = state.updatingPackId,
                 modifier = Modifier.padding(top = 12.dp),
-            )
-        }
-
-        state.message?.let {
-            AppBanner(
-                message = it,
-                severity = when (state.messageSeverity) {
-                    IconManagementMessageSeverity.Info -> AppBannerSeverity.Info
-                    IconManagementMessageSeverity.Success -> AppBannerSeverity.Success
-                    IconManagementMessageSeverity.Error -> AppBannerSeverity.Error
-                },
-                density = AppBannerDensity.Compact,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
         }
 

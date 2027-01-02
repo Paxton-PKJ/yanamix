@@ -20,12 +20,15 @@ import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import org.junit.Rule
 import org.junit.Test
 
@@ -171,7 +174,13 @@ class CrossServerCardLayoutDesktopTest {
             }
         }
 
-        listOf("缺少该集", "此服务器加载失败：offline", "服务器未收录该剧").forEach { message ->
+        val degradedMessage = "此服务器加载失败：${
+            presentDomainError(
+                DomainError.ExternalFailure("offline"),
+                AppDisplayLanguage.SimplifiedChinese,
+            )
+        }"
+        listOf("缺少该集", degradedMessage, "服务器未收录该剧").forEach { message ->
             composeRule.onNodeWithText(message).performScrollTo()
         }
         composeRule.waitForIdle()
@@ -184,7 +193,7 @@ class CrossServerCardLayoutDesktopTest {
             "terminal retry buttons must share the same bottom action row: $retryTops",
         )
         val retryTop = retryTops.min()
-        listOf("缺少该集", "此服务器加载失败：offline", "服务器未收录该剧").forEach { message ->
+        listOf("缺少该集", degradedMessage, "服务器未收录该剧").forEach { message ->
             val messageBounds = composeRule.onAllNodesWithText(message).fetchSemanticsNodes().single().boundsInRoot
             assertTrue(
                 messageBounds.bottom <= retryTop,
@@ -219,7 +228,7 @@ class CrossServerCardLayoutDesktopTest {
                     sourceEpisodeRef = currentRef,
                     seasonNumber = null,
                     episodeNumber = null,
-                    message = "evaluation unavailable",
+                    error = DomainError.NetworkFailure("evaluation unavailable"),
                 ),
             ),
         )
@@ -246,7 +255,11 @@ class CrossServerCardLayoutDesktopTest {
             }
         }
 
-        composeRule.onNodeWithText("此服务器加载失败：evaluation unavailable").performScrollTo()
+        val expectedError = presentDomainError(
+            DomainError.NetworkFailure("evaluation unavailable"),
+            AppDisplayLanguage.SimplifiedChinese,
+        )
+        composeRule.onNodeWithText("此服务器加载失败：$expectedError").performScrollTo()
         composeRule.waitForIdle()
         composeRule.onAllNodesWithContentDescription("重试").assertCountEquals(1)
     }

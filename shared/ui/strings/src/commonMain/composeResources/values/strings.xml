@@ -603,6 +603,7 @@
     <string name="log_viewer_export_bundle">Export diagnostic bundle</string>
     <string name="log_viewer_filter_all">All</string>
     <string name="log_viewer_filter_level_cd">Filter log level</string>
+    <string name="log_viewer_hide_stack_trace">Hide stack trace</string>
     <string name="log_viewer_hops_count">%1$d hops</string>
     <string name="log_viewer_image_source_summary">cache %1$d · net %2$d</string>
     <string name="log_viewer_layer_business">Business</string>
@@ -635,6 +636,7 @@
     <string name="log_viewer_request_danmaku_search">Search anime</string>
     <string name="log_viewer_resume_refresh">Resume auto-refresh</string>
     <string name="log_viewer_search_placeholder">Search logs, operations, or tags</string>
+    <string name="log_viewer_show_stack_trace">Show stack trace</string>
     <string name="log_viewer_source_app">App</string>
     <string name="log_viewer_source_mpv">mpv</string>
     <string name="log_viewer_title">Log viewer</string>
