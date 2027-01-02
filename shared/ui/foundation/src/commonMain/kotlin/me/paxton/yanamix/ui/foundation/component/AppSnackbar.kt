@@ -36,9 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,6 +129,18 @@ internal data class AppSnackbarVisuals(
     val secondaryActionLabel: String? = null,
 ) : SnackbarVisuals {
     override val withDismissAction: Boolean = true
+
+    @Volatile
+    private var secondaryActionTriggered: Boolean = false
+
+    internal val isSecondaryActionTriggered: Boolean
+        get() = secondaryActionTriggered
+
+    internal fun triggerSecondaryAction(): Boolean {
+        if (secondaryActionTriggered) return false
+        secondaryActionTriggered = true
+        return true
+    }
 }
 
 internal fun appSnackbarSeverityIconTag(severity: AppSnackbarSeverity): String =
@@ -326,35 +336,31 @@ internal fun AppSnackbarHost(
     modifier: Modifier = Modifier,
 ) {
     val modalOverlayRegistry = LocalModalOverlayRegistry.current
-    var secondaryActionPerformed by remember { mutableStateOf(false) }
 
     LaunchedEffect(manager, hostState) {
         while (true) {
             val message = manager.awaitNextMessage()
-            secondaryActionPerformed = false
             val stillActive = manager.registerDismissHandler(message) {
                 hostState.currentSnackbarData?.dismiss()
             }
             if (!stillActive) {
                 continue
             }
+            val visuals = AppSnackbarVisuals(
+                message = message.text,
+                actionLabel = message.actionLabel,
+                duration = message.duration,
+                severity = message.severity,
+                secondaryActionLabel = message.secondaryActionLabel,
+            )
             try {
-                val result = hostState.showSnackbar(
-                    AppSnackbarVisuals(
-                        message = message.text,
-                        actionLabel = message.actionLabel,
-                        duration = message.duration,
-                        severity = message.severity,
-                        secondaryActionLabel = message.secondaryActionLabel,
-                    ),
-                )
+                val result = hostState.showSnackbar(visuals)
                 if (result == SnackbarResult.ActionPerformed) {
                     message.onAction?.invoke()
-                } else if (secondaryActionPerformed) {
+                } else if (visuals.isSecondaryActionTriggered) {
                     message.onSecondaryAction?.invoke()
                 }
             } finally {
-                secondaryActionPerformed = false
                 manager.onFinished(message)
             }
         }
@@ -446,8 +452,7 @@ internal fun AppSnackbarHost(
                         val secondaryFocused by secondaryInteractionSource.collectIsFocusedAsState()
                         TextButton(
                             onClick = {
-                                if (hostState.currentSnackbarData === data && !secondaryActionPerformed) {
-                                    secondaryActionPerformed = true
+                                if (hostState.currentSnackbarData === data && visuals.triggerSecondaryAction()) {
                                     data.dismiss()
                                 }
                             },
