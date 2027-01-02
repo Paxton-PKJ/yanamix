@@ -26,7 +26,6 @@ import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
-import org.koin.compose.getKoin
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
@@ -66,6 +65,7 @@ internal fun rememberAppDetachedLogViewerState(
     mpvLogStore: MpvLogStore?,
     detachedWindowRenderer: DetachedWindowRenderer?,
     onFailure: (String, Throwable) -> Unit,
+    appLogger: AppLogger? = null,
 ): AppDetachedLogViewerState {
     // 日志查看器「弹出为独立窗口」状态（ADR-0049）。仅在平台提供 detachedWindowRenderer 时可进入。
     //
@@ -97,9 +97,7 @@ internal fun rememberAppDetachedLogViewerState(
         detachedWindowRenderer,
         onFailure = onFailure,
     )
-    val koin = getKoin()
-    val logger = remember(koin) { koin.getOrNull<AppLogger>() }
-    val detachedLogViewerHolder = remember(detachedLogViewerScope, logger) {
+    val detachedLogViewerHolder = remember(detachedLogViewerScope, appLogger) {
         if (logStorage == null || detachedWindowRenderer == null) {
             null
         } else {
@@ -107,7 +105,7 @@ internal fun rememberAppDetachedLogViewerState(
                 LogViewerHolders(
                     app = LogViewerStateHolder(logStorage = logStorage, scope = detachedLogViewerScope),
                     mpv = mpvLogStore?.let { store ->
-                        MpvLogViewerStateHolder(store = store, scope = detachedLogViewerScope, logger = logger)
+                        MpvLogViewerStateHolder(store = store, scope = detachedLogViewerScope, logger = appLogger)
                     },
                 )
             }

@@ -52,6 +52,7 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -149,6 +150,7 @@ internal class AppRouteHostDependencies(
     val dataDiagnosticsConfig: DataDiagnosticsConfig,
     val logStorage: LogStorage?,
     val mpvLogStore: MpvLogStore?,
+    val appLogger: AppLogger? = null,
     val snackbarManager: AppSnackbarManager,
     val detachedWindowRenderer: DetachedWindowRenderer?,
 )
@@ -503,6 +505,7 @@ internal fun AppRouteHost(
                 snackbarManager = dependencies.snackbarManager,
                 currentRouteState = state.currentRouteState,
                 detachedWindowRenderer = dependencies.detachedWindowRenderer,
+                appLogger = dependencies.appLogger,
             )
         }
     }
