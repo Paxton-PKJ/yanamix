@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import org.koin.dsl.bind
@@ -40,8 +41,12 @@ class RealPlayerEngineSettingsRepository(
     }
 
     private suspend fun writeSettings(settings: PlayerEngineSettings) {
-        settingsStore.writeString(KEY_ENHANCEMENT, settings.videoEnhancementMode.name)
-        settingsStore.writeString(KEY_MPV_OPTIONS, settings.mpvOptionsText)
+        settingsStore.writeBatch(
+            listOf(
+                SettingsStoreEntry.StringEntry(KEY_ENHANCEMENT, settings.videoEnhancementMode.name),
+                SettingsStoreEntry.StringEntry(KEY_MPV_OPTIONS, settings.mpvOptionsText),
+            ),
+        )
         settingsWrites.value += 1L
     }
 

@@ -1,10 +1,12 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
@@ -147,23 +149,29 @@ class AppearanceStateHolder(
     // 滑块拖动与输入中只预览（更新 flow、不写盘），交互结束时 [commitFrostedPreviews] 把改过的项各写一次。
     // 拖动每帧都会回调，逐帧持久化会让桌面端反复整文件重写 settings.properties。
     private val pendingFrosted = mutableSetOf<FrostedSetting>()
+    private var contentScrimPreviewGeneration = 0L
+    private var sidebarScrimPreviewGeneration = 0L
+    private var blurPreviewGeneration = 0L
 
     fun previewFrostedContentScrimAlpha(alpha: Float) {
+        contentScrimPreviewGeneration++
         repository.previewFrostedContentScrimAlpha(alpha)
         pendingFrosted += FrostedSetting.ContentScrim
     }
 
     fun previewFrostedSidebarScrimAlpha(alpha: Float) {
+        sidebarScrimPreviewGeneration++
         repository.previewFrostedSidebarScrimAlpha(alpha)
         pendingFrosted += FrostedSetting.SidebarScrim
     }
 
     fun previewFrostedBackdropBlurDp(dp: Float) {
+        blurPreviewGeneration++
         repository.previewFrostedBackdropBlurDp(dp)
         pendingFrosted += FrostedSetting.Blur
     }
 
-    /** 持久化预览过的毛玻璃项（当前 flow 值），未预览的项不写。 */
+    /** 持久化预览过的毛玻璃项（当前 flow 值），未预览的项不写；写失败且无更新预览时恢复已持久化值。 */
     fun commitFrostedPreviews() {
         val pending = pendingFrosted.toList()
         pendingFrosted.clear()
@@ -171,22 +179,77 @@ class AppearanceStateHolder(
             when (setting) {
                 FrostedSetting.ContentScrim -> {
                     val alpha = repository.frostedContentScrimAlpha.value
-                    write("setFrostedContentScrimAlpha", "frosted_content_scrim_alpha", alpha.toString()) {
-                        repository.setFrostedContentScrimAlpha(alpha)
-                    }
+                    val generation = contentScrimPreviewGeneration
+                    commitFrostedWrite(
+                        operation = "setFrostedContentScrimAlpha",
+                        settingKey = "frosted_content_scrim_alpha",
+                        settingValue = alpha.toString(),
+                        write = { repository.setFrostedContentScrimAlpha(alpha) },
+                        onFailure = {
+                            if (contentScrimPreviewGeneration == generation) {
+                                repository.revertFrostedContentScrimAlphaPreview()
+                            }
+                        },
+                    )
                 }
                 FrostedSetting.SidebarScrim -> {
                     val alpha = repository.frostedSidebarScrimAlpha.value
-                    write("setFrostedSidebarScrimAlpha", "frosted_sidebar_scrim_alpha", alpha.toString()) {
-                        repository.setFrostedSidebarScrimAlpha(alpha)
-                    }
+                    val generation = sidebarScrimPreviewGeneration
+                    commitFrostedWrite(
+                        operation = "setFrostedSidebarScrimAlpha",
+                        settingKey = "frosted_sidebar_scrim_alpha",
+                        settingValue = alpha.toString(),
+                        write = { repository.setFrostedSidebarScrimAlpha(alpha) },
+                        onFailure = {
+                            if (sidebarScrimPreviewGeneration == generation) {
+                                repository.revertFrostedSidebarScrimAlphaPreview()
+                            }
+                        },
+                    )
                 }
                 FrostedSetting.Blur -> {
                     val dp = repository.frostedBackdropBlurDp.value
-                    write("setFrostedBackdropBlurDp", "frosted_backdrop_blur_dp", dp.toString()) {
-                        repository.setFrostedBackdropBlurDp(dp)
-                    }
+                    val generation = blurPreviewGeneration
+                    commitFrostedWrite(
+                        operation = "setFrostedBackdropBlurDp",
+                        settingKey = "frosted_backdrop_blur_dp",
+                        settingValue = dp.toString(),
+                        write = { repository.setFrostedBackdropBlurDp(dp) },
+                        onFailure = {
+                            if (blurPreviewGeneration == generation) {
+                                repository.revertFrostedBackdropBlurDpPreview()
+                            }
+                        },
+                    )
                 }
+            }
+        }
+    }
+
+    private fun commitFrostedWrite(
+        operation: String,
+        settingKey: String,
+        settingValue: String,
+        write: suspend () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        scope.launch {
+            try {
+                write()
+                writeErrors.reportInfo(
+                    tag = LogTag,
+                    operation = "settings_updated",
+                    message = "Updated setting $settingKey=$settingValue",
+                    extras = mapOf(
+                        LogContext.EXTRA_SETTING_KEY to settingKey,
+                        LogContext.EXTRA_SETTING_VALUE to settingValue,
+                    ),
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                onFailure()
+                writeErrors.report(LogTag, operation, error)
             }
         }
     }

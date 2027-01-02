@@ -2,6 +2,7 @@ package me.paxton.yanamix.data.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -14,6 +15,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.SettingsStoreEntry
 
 /**
  * 播放缓存设置的持久化与回退。
@@ -324,5 +326,74 @@ class PlayerCacheSettingsRepositoryTest {
 
         writer.join()
         assertEquals(updated, reader.await())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun writeConfigUsesAtomicBatchAndLeavesStorageUnchangedOnFailure() = runTest {
+        val backing = mutableMapOf<String, String>()
+        var batchCalls = 0
+        var singleWriteCalls = 0
+        var failBatch = false
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = backing[key]
+            override suspend fun writeString(key: String, value: String?) {
+                singleWriteCalls++
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) {
+                singleWriteCalls++
+            }
+            override suspend fun writeBatch(entries: List<SettingsStoreEntry>) {
+                batchCalls++
+                if (failBatch) throw IllegalStateException("disk full")
+                entries.forEach { entry ->
+                    if (entry is SettingsStoreEntry.StringEntry) {
+                        val value = entry.value
+                        if (value == null) backing.remove(entry.key) else backing[entry.key] = value
+                    }
+                }
+            }
+        }
+        val repo = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+        val initial = PlayerCacheConfig(
+            forwardDuration = ForwardCacheDuration.Min4,
+            forwardCapacity = ForwardCacheCapacity.Mib256,
+            backwardCapacity = BackwardCacheCapacity.Mib128,
+            storage = PlayerCacheStorageChoice.Memory,
+            tempFileLimit = TempFileCacheLimit.Gib2,
+        )
+        repo.setConfig(initial)
+        assertEquals(1, batchCalls)
+        assertEquals(0, singleWriteCalls)
+
+        val snapshotBeforeFailure = backing.toMap()
+        val emissions = mutableListOf<PlayerCacheConfig>()
+        val collector = launch {
+            repo.observeConfig().collect { emissions += it }
+        }
+        advanceUntilIdle()
+        assertEquals(listOf(initial), emissions)
+
+        failBatch = true
+        val attempted = PlayerCacheConfig(
+            forwardDuration = ForwardCacheDuration.Min8,
+            forwardCapacity = ForwardCacheCapacity.Mib1024,
+            backwardCapacity = BackwardCacheCapacity.Mib512,
+            storage = PlayerCacheStorageChoice.TempFile,
+            tempFileLimit = TempFileCacheLimit.Gib8,
+        )
+        assertFailsWith<IllegalStateException> {
+            repo.setConfig(attempted)
+        }
+        advanceUntilIdle()
+
+        assertEquals(2, batchCalls)
+        assertEquals(0, singleWriteCalls)
+        assertEquals(snapshotBeforeFailure, backing)
+        assertEquals(initial, repo.getConfig())
+        assertEquals(listOf(initial), emissions)
+        collector.cancel()
     }
 }
