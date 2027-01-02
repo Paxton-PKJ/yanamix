@@ -121,9 +121,12 @@ class PlayerRouteSessionHandoverTest {
             waitForIdle()
 
             assertEquals(
-                listOf("session-ep1:stopped:75s"),
+                listOf(
+                    "session-ep1:progress:75s:Checkpoint:paused=false",
+                    "session-ep1:stopped:75s",
+                ),
                 fixture.useCase.callsFor("session-ep1"),
-                "消费者在 Playing 之前暂停时，切集必须经匹配代际快照恰好上报一次 ep1 最终位置 75s",
+                "消费者在 Playing 之前暂停时，切集必须经匹配代际快照先记录本地进度再恰好上报一次 ep1 最终位置 75s",
             )
             assertEquals(
                 listOf(ref("ep1") to UserTrackSelection(audioTrackId = "2", subtitleTrackId = "6")),
@@ -236,9 +239,12 @@ class PlayerRouteSessionHandoverTest {
         waitForIdle()
 
         assertEquals(
-            listOf("session-ep1:stopped:42s"),
+            listOf(
+                "session-ep1:progress:42s:Checkpoint:paused=false",
+                "session-ep1:stopped:42s",
+            ),
             beforeFixture.useCase.callsFor("session-ep1"),
-            "Playing 之前暂停并退出时，最终位置 42s 必须恰好交接一次",
+            "Playing 之前暂停并退出时，必须先记录本地进度再恰好交接一次最终位置 42s",
         )
         assertEquals(
             listOf(ref("ep1") to UserTrackSelection(audioTrackId = "4", subtitleTrackId = "9")),

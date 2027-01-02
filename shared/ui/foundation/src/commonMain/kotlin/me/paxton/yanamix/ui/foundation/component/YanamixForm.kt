@@ -27,6 +27,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -96,8 +99,27 @@ fun YanamixDialog(
     modifier: Modifier = Modifier,
     dismissButton: (@Composable () -> Unit)? = null,
     titleContent: (@Composable () -> Unit)? = null,
+    snackbarManager: AppSnackbarManager? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val parentSnackbarManager = LocalAppSnackbarManager.current
+    val fallbackSnackbarManager = if (snackbarManager == null) remember { AppSnackbarManager() } else null
+    val effectiveSnackbarManager = snackbarManager ?: fallbackSnackbarManager!!
+    val dialogToken = remember { Any() }
+    DisposableEffect(parentSnackbarManager, effectiveSnackbarManager, dialogToken) {
+        val managerToPause = parentSnackbarManager?.takeIf { it !== effectiveSnackbarManager }
+        managerToPause?.enterModalDialogScope(dialogToken)
+        onDispose {
+            managerToPause?.exitModalDialogScope(dialogToken)
+        }
+    }
+    if (fallbackSnackbarManager != null) {
+        DisposableEffect(fallbackSnackbarManager) {
+            onDispose {
+                fallbackSnackbarManager.tryDismissCurrent()
+            }
+        }
+    }
     LocalDesktopShortcutRegistry.current?.let { registry ->
         DesktopBackHandler(
             dispatcher = registry.backDispatcher,
@@ -105,19 +127,30 @@ fun YanamixDialog(
             onBack = onDismissRequest,
         )
     }
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        modifier = modifier,
-        title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
-        text = {
-            androidx.compose.foundation.layout.Column(
-                modifier = Modifier.fillMaxWidth(),
-                content = content,
-            )
-        },
-        confirmButton = confirmButton,
-        dismissButton = dismissButton,
-    )
+    CompositionLocalProvider(LocalAppSnackbarManager provides effectiveSnackbarManager) {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        content = content,
+                    )
+                    CompositionLocalProvider(LocalModalOverlayRegistry provides null) {
+                        AppSnackbarHost(
+                            manager = effectiveSnackbarManager,
+                            modifier = Modifier.fillMaxWidth(),
+                            snackbarModifier = Modifier.padding(top = spacingS),
+                        )
+                    }
+                }
+            },
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+        )
+    }
 }
 
 /**

@@ -15,17 +15,22 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,6 +51,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -245,18 +251,6 @@ fun YanamixNavigationScaffold(
                 false
             }
         }
-        .onKeyEvent { event ->
-            if (
-                event.type == KeyEventType.KeyDown &&
-                event.key == Key.Escape &&
-                !modalOverlayRegistry.hasActiveOverlay &&
-                currentSnackbarManager?.tryDismissCurrent() == true
-            ) {
-                true
-            } else {
-                false
-            }
-        }
     val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
     var portraitNavigationExpanded by remember(layout) {
         mutableStateOf(false)
@@ -383,7 +377,22 @@ fun YanamixNavigationScaffold(
     val backgroundModalIsolationModifier = Modifier.modalOverlayBackgroundIsolation(
         isolated = modalOverlayRegistry.hasActiveOverlay,
     )
-    Box(modifier = Modifier.fillMaxSize()) {
+    val bottomBarHeightPxState = remember { mutableIntStateOf(0) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    if (modalOverlayRegistry.hasActiveOverlay) {
+                        modalOverlayRegistry.tryDismissTopmost()
+                    } else {
+                        currentSnackbarManager?.tryDismissCurrent() == true
+                    }
+                } else {
+                    false
+                }
+            },
+    ) {
         if (frostedVisible) {
             NavigationFrostedBackdrop(
                 imageUrl = frostedBackdropUrl ?: lastFrostedUrl,
@@ -400,20 +409,6 @@ fun YanamixNavigationScaffold(
             LocalModalOverlayRegistry provides modalOverlayRegistry,
         ) {
             val isTv = LocalIsTv.current
-            val tvSafeSnackbarHost: @Composable () -> Unit = {
-                if (isTv) {
-                    Box(
-                        modifier = Modifier.padding(
-                            horizontal = TvOverscanHorizontalPadding,
-                            vertical = TvOverscanVerticalPadding,
-                        ),
-                    ) {
-                        snackbarHost()
-                    }
-                } else {
-                    snackbarHost()
-                }
-            }
     when (layout) {
         YanamixNavigationLayout.Bottom -> {
             val portraitNavigationTriggerFocusRequester = remember { FocusRequester() }
@@ -431,16 +426,21 @@ fun YanamixNavigationScaffold(
                         .then(backgroundModalIsolationModifier),
                     containerColor = Color.Transparent,
                     contentColor = scaffoldContentColor,
-                    snackbarHost = tvSafeSnackbarHost,
                     bottomBar = {
                         if (showNavigation) {
-                            BottomNavigation(
-                                items = compactItems,
-                                onItemSelected = { id ->
-                                    exitSidebarSorting()
-                                    onItemSelected(id)
+                            Box(
+                                modifier = Modifier.onSizeChanged { size ->
+                                    bottomBarHeightPxState.intValue = size.height
                                 },
-                            )
+                            ) {
+                                BottomNavigation(
+                                    items = compactItems,
+                                    onItemSelected = { id ->
+                                        exitSidebarSorting()
+                                        onItemSelected(id)
+                                    },
+                                )
+                            }
                         }
                     },
                 ) { padding ->
@@ -608,7 +608,6 @@ fun YanamixNavigationScaffold(
                 .then(backgroundModalIsolationModifier),
             containerColor = Color.Transparent,
             contentColor = scaffoldContentColor,
-            snackbarHost = tvSafeSnackbarHost,
         ) { innerPadding ->
             val tvOverscanHorizontal = if (isTv && showNavigation) TvOverscanHorizontalPadding else 0.dp
             val tvOverscanVertical = if (isTv && showNavigation) TvOverscanVerticalPadding else 0.dp
@@ -730,6 +729,54 @@ fun YanamixNavigationScaffold(
         // 覆盖层槽位：必须在 when(layout) 之后（压在内容 / 底部栏 / Drawer 之上），
         // 且在 CompositionLocalProvider 之内（才读得到 LocalNavigationFrosted ⇒ 才能跟随侧边栏质感）。
         overlay()
+        // 根级 Snackbar 宿主：提升到布局分支与 overlay() 之上、backgroundModalIsolationModifier 之外，
+        // 使抽屉 / 侧边栏浮层打开时反馈仍可见且可由无障碍 live region 播报，同时保留底部导航避让与 TV 安全边距。
+        HoistedNavigationSnackbarHost(
+            layout = layout,
+            showNavigation = showNavigation,
+            isTv = isTv,
+            bottomBarHeightPxState = bottomBarHeightPxState,
+            snackbarHost = snackbarHost,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
         }
+    }
+}
+
+@Composable
+private fun HoistedNavigationSnackbarHost(
+    layout: YanamixNavigationLayout,
+    showNavigation: Boolean,
+    isTv: Boolean,
+    bottomBarHeightPxState: State<Int>,
+    snackbarHost: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val bottomBarClearance = if (layout == YanamixNavigationLayout.Bottom && showNavigation) {
+        with(density) { bottomBarHeightPxState.value.toDp() }
+    } else {
+        0.dp
+    }
+    val insetSides = if (bottomBarClearance > 0.dp) {
+        WindowInsetsSides.Horizontal
+    } else {
+        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+    }
+    val overscanModifier = if (isTv) {
+        Modifier.padding(
+            horizontal = TvOverscanHorizontalPadding,
+            vertical = TvOverscanVerticalPadding,
+        )
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .padding(bottom = bottomBarClearance)
+            .windowInsetsPadding(ScaffoldDefaults.contentWindowInsets.only(insetSides))
+            .then(overscanModifier),
+    ) {
+        snackbarHost()
     }
 }

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Static UI feedback component lint for Yanamix.
 
-Rejects bare inline error/warning `Text(...)` calls in production UI modules
-outside approved foundation feedback components. Callers must use structured
-feedback primitives (`AppBanner`, `LocalAppSnackbarManager` / `AppSnackbar`,
-`ErrorState`, or `YanamixTextField(isError = true, supportingText = ...)`).
+Rejects bare inline error/warning `Text(...)` calls and inline `AppBanner(...)` /
+`InlineErrorBanner(...)` calls in production UI modules outside approved foundation
+feedback components. Callers must use structured feedback primitives
+(`LocalAppSnackbarManager` / `AppSnackbar`, `ErrorState`,
+`YanamixTextField(isError = true, supportingText = ...)`, or compact capsule pills
+using `resolveAppBannerColors`).
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ BARE_ERROR_OR_WARNING_COLOR_RE = re.compile(
 )
 
 TEXT_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.])Text\s*\(")
+DISALLOWED_BANNER_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:AppBanner|InlineErrorBanner)\s*\(")
 THROWABLE_TEXT_ARG_RE = re.compile(r"\btext\s*=\s*(?:entry\.)?throwable\b")
 
 # File-scoped call-site exemption for domain log throwable stacktrace rows in LogViewerScreen.
@@ -270,12 +273,27 @@ def scan_kotlin_source(rel_path: str, source: str) -> list[Violation]:
                 line=line_number,
                 message=(
                     "Bare inline error/warning Text(...) is disallowed in UI code. "
-                    "Use AppBanner, LocalAppSnackbarManager/AppSnackbar, ErrorState, "
+                    "Use LocalAppSnackbarManager/AppSnackbar, ErrorState, "
                     "or YanamixTextField(isError = true, supportingText = ...)."
                 ),
             )
         )
 
+    for match in DISALLOWED_BANNER_CALL_RE.finditer(cleaned):
+        line_number = cleaned.count("\n", 0, match.start()) + 1
+        violations.append(
+            Violation(
+                rel_path=normalized,
+                line=line_number,
+                message=(
+                    "Inline AppBanner(...)/InlineErrorBanner(...) is disallowed in UI code. "
+                    "Emit transient feedback via LocalAppSnackbarManager/AppSnackbar, "
+                    "or use ErrorState for full-screen load failures."
+                ),
+            )
+        )
+
+    violations.sort(key=lambda v: (v.line, v.message))
     return violations
 
 
@@ -330,12 +348,12 @@ def main(argv: list[str] | None = None) -> int:
         for violation in violations:
             print(f"{violation.rel_path}:{violation.line}: {violation.message}", file=sys.stderr)
         print(
-            f"Found {len(violations)} bare inline error/warning Text violation(s).",
+            f"Found {len(violations)} feedback UI violation(s).",
             file=sys.stderr,
         )
         return 1
 
-    print("check_feedback_ui: OK (0 bare inline error/warning Text violations)")
+    print("check_feedback_ui: OK (0 feedback UI violations)")
     return 0
 
 

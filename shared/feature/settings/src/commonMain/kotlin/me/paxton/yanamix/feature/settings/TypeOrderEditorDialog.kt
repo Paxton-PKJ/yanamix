@@ -39,9 +39,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -996,15 +996,20 @@ internal fun <T> TypeOrderEditorDialog(
                         )
                     }
                 }
-                if (!complete) {
-                    AppBanner(
-                        message = strings.incompleteOrder,
-                        severity = AppBannerSeverity.Warning,
-                        density = AppBannerDensity.Compact,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = spacingS),
-                    )
+                val snackbarManager = LocalAppSnackbarManager.current
+                LaunchedEffect(snackbarManager, complete) {
+                    if (snackbarManager == null) return@LaunchedEffect
+                    if (!complete) {
+                        snackbarManager.show(
+                            AppSnackbarMessage(
+                                text = strings.incompleteOrder,
+                                severity = AppSnackbarSeverity.Warning,
+                                dedupeKey = "type-order-incomplete",
+                            ),
+                        )
+                    } else {
+                        snackbarManager.dismissCurrent()
+                    }
                 }
             }
 

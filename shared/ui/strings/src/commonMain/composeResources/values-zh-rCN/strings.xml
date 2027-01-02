@@ -609,6 +609,7 @@
     <string name="log_viewer_export_bundle">导出诊断日志包</string>
     <string name="log_viewer_filter_all">全部</string>
     <string name="log_viewer_filter_level_cd">筛选日志等级</string>
+    <string name="log_viewer_hide_stack_trace">隐藏堆栈跟踪</string>
     <string name="log_viewer_hops_count">%1$d 跳</string>
     <string name="log_viewer_image_source_summary">缓存 %1$d · 网络 %2$d</string>
     <string name="log_viewer_layer_business">业务</string>
@@ -641,6 +642,7 @@
     <string name="log_viewer_request_danmaku_search">搜索番剧</string>
     <string name="log_viewer_resume_refresh">开启自动刷新</string>
     <string name="log_viewer_search_placeholder">搜索日志正文、操作或标签</string>
+    <string name="log_viewer_show_stack_trace">显示堆栈跟踪</string>
     <string name="log_viewer_source_app">应用日志</string>
     <string name="log_viewer_source_mpv">mpv 日志</string>
     <string name="log_viewer_title">日志查看器</string>

@@ -409,6 +409,11 @@ class DanmakuSettingsStateHolder(
         edit { it.copy(fontError = null) }
     }
 
+    /** 清除加载失败的即时错误提示。 */
+    fun clearLoadError() {
+        edit { it.copy(loadError = null, loadErrorText = null) }
+    }
+
     /**
      * 读当前完整 DanmakuConfig，套用 [transform] 后写回。保证只改目标字段，其余字段原样保留。
      */

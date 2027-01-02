@@ -51,16 +51,14 @@ fun ExampleScreen(warning: String) {
         self.assertEqual(len(violations), 1)
         self.assertEqual(violations[0].line, 6)
 
-    def test_allows_app_banner_error_state_and_text_field_supporting_text(self) -> None:
+    def test_allows_snackbar_error_state_banner_colors_and_text_field_supporting_text(self) -> None:
         source = """
 package me.paxton.yanamix.feature.example
 
 @Composable
 fun ExampleScreen(error: String) {
-    AppBanner(
-        message = error,
-        severity = AppBannerSeverity.Error,
-    )
+    val snackbarManager = LocalAppSnackbarManager.current
+    val colors = resolveAppBannerColors(AppBannerSeverity.Warning, MaterialTheme.colorScheme)
     ErrorState(
         message = error,
         onRetry = {},
@@ -78,6 +76,29 @@ fun ExampleScreen(error: String) {
             source,
         )
         self.assertEqual(violations, [])
+
+    def test_rejects_app_banner_and_inline_error_banner(self) -> None:
+        source = """
+package me.paxton.yanamix.feature.example
+
+@Composable
+fun ExampleScreen(error: String) {
+    AppBanner(
+        message = error,
+        severity = AppBannerSeverity.Error,
+    )
+    InlineErrorBanner(
+        message = error,
+        onRetry = {},
+    )
+}
+"""
+        violations = checker.scan_kotlin_source(
+            "shared/feature/example/src/commonMain/kotlin/ExampleScreen.kt",
+            source,
+        )
+        self.assertEqual(len(violations), 2)
+        self.assertEqual([v.line for v in violations], [6, 10])
 
     def test_allows_foundation_primitives_and_log_viewer_throwable_rows(self) -> None:
         source = """

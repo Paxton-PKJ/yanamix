@@ -26,6 +26,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,9 +43,9 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.AppBanner
-import me.paxton.yanamix.ui.foundation.component.AppBannerDensity
-import me.paxton.yanamix.ui.foundation.component.AppBannerSeverity
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity
+import me.paxton.yanamix.ui.foundation.component.LocalAppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
@@ -55,7 +56,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
-import me.paxton.yanamix.ui.foundation.state.InlineErrorBanner
 import me.paxton.yanamix.ui.foundation.text.FontPickResult
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -86,6 +86,7 @@ fun DanmakuSettingsScreen(
     onDeleteFont: (String) -> Unit,
     onSelectFont: (String?) -> Unit,
     onDismissFontError: () -> Unit,
+    onDismissLoadError: () -> Unit = {},
     onFontPickResult: (FontPickResult) -> Unit = { result ->
         if (result is FontPickResult.Picked) {
             onImportFont(result.pick.fileName, result.pick.bytes)
@@ -93,6 +94,23 @@ fun DanmakuSettingsScreen(
     },
     onReload: () -> Unit = {},
 ) {
+    val snackbarManager = LocalAppSnackbarManager.current
+    val loadErrorMessage = state.loadErrorText?.asString() ?: state.loadError
+    val reloadLabel = appStringResource(AppStrings.danmaku_reload)
+    LaunchedEffect(snackbarManager, loadErrorMessage) {
+        if (loadErrorMessage != null && snackbarManager != null) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = loadErrorMessage,
+                    severity = AppSnackbarSeverity.Error,
+                    actionLabel = reloadLabel,
+                    dedupeKey = "danmaku-settings-load-error",
+                    onAction = onReload,
+                ),
+            )
+            onDismissLoadError()
+        }
+    }
     var showSourceManager by remember { mutableStateOf(false) }
     var showFontManager by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
@@ -107,15 +125,6 @@ fun DanmakuSettingsScreen(
             .verticalScroll(rememberScrollState()),
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
-        (state.loadErrorText?.asString() ?: state.loadError)?.let { errorMessage ->
-            InlineErrorBanner(
-                message = errorMessage,
-                onRetry = onReload,
-                retryLabel = appStringResource(AppStrings.danmaku_reload),
-                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
-            )
-        }
-
         SettingsSectionHeader(title = appStringResource(AppStrings.danmaku_sources_section))
         SettingsGroup {
             entry { pad ->
@@ -396,6 +405,20 @@ private fun DanmakuFontManagerPanel(
             )
         },
     ) {
+        val snackbarManager = LocalAppSnackbarManager.current
+        val fontErrorMessage = fontError?.asString()
+        LaunchedEffect(snackbarManager, fontErrorMessage) {
+            if (fontErrorMessage != null && snackbarManager != null) {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = fontErrorMessage,
+                        severity = AppSnackbarSeverity.Error,
+                        dedupeKey = "danmaku-font-error",
+                    ),
+                )
+                onDismissFontError()
+            }
+        }
         Text(
             text = appStringResource(AppStrings.danmaku_font_manager_hint),
             style = MaterialTheme.typography.bodySmall,
@@ -422,19 +445,6 @@ private fun DanmakuFontManagerPanel(
                     onClick = { onSelect(font.id) },
                     onDelete = { onDelete(font.id) },
                 )
-            }
-            if (fontError != null) {
-                item {
-                    AppBanner(
-                        message = fontError.asString(),
-                        severity = AppBannerSeverity.Error,
-                        density = AppBannerDensity.Compact,
-                        onDismiss = onDismissFontError,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                    )
-                }
             }
         }
     }

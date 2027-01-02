@@ -1725,6 +1725,175 @@ class SerializedWriteSqliteDriverTest {
             harness.close()
         }
     }
+
+    // ---------- 只读快照事务（withReadTransaction） ----------
+
+    @Test
+    fun readTransactionPinsSingleConnectionWithBeginDeferredAndQueryOnlyAndClosesOnSuccessAndFailure() {
+        val harness = DriverHarness.create("read-tx-lifecycle")
+        try {
+            harness.createProbeSchema()
+            val transacter = ProbeTransacter(harness.driver)
+            transacter.insert("seed")
+
+            val connectionsBefore = harness.createdConnections.get()
+            harness.statements.clear()
+            val result = transacter.withReadTransaction {
+                val outerCount = transacter.count()
+                val nestedCount = transacter.withReadTransaction {
+                    transacter.count()
+                }
+                outerCount to nestedCount
+            }
+            assertEquals(1L to 1L, result)
+            assertEquals(
+                connectionsBefore + 1,
+                harness.createdConnections.get(),
+                "Top-level and nested withReadTransaction must reuse one pinned connection",
+            )
+            assertTrue(
+                harness.statements.any { it.equals("PRAGMA query_only = ON", ignoreCase = true) },
+                "Read transaction must enable PRAGMA query_only = ON; statements=${harness.statements}",
+            )
+            assertTrue(
+                harness.statements.any { it.equals("BEGIN DEFERRED TRANSACTION", ignoreCase = true) },
+                "Read transaction must start with BEGIN DEFERRED TRANSACTION; statements=${harness.statements}",
+            )
+            assertFalse(
+                harness.statements.any { it.contains("BEGIN IMMEDIATE", ignoreCase = true) },
+                "Read transaction must never use BEGIN IMMEDIATE; statements=${harness.statements}",
+            )
+            assertTrue(
+                harness.realConnections.all { it.isClosed },
+                "Read transaction connection must be closed on normal return",
+            )
+
+            // Exception path must also rollback and close the pinned connection.
+            val beforeFailure = harness.createdConnections.get()
+            assertFailsWith<IllegalArgumentException> {
+                transacter.withReadTransaction {
+                    transacter.count()
+                    throw IllegalArgumentException("simulated read body failure")
+                }
+            }
+            assertEquals(beforeFailure + 1, harness.createdConnections.get())
+            assertTrue(
+                harness.realConnections.all { it.isClosed },
+                "Read transaction connection must be closed on exception path",
+            )
+            // Subsequent read and write still succeed cleanly.
+            assertEquals(1L, transacter.withReadTransaction { transacter.count() })
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun readTransactionRejectsWriteStatementAndWriteTransactionWithoutAcquiringWriteLock() {
+        val harness = DriverHarness.create("read-tx-reject-writes")
+        try {
+            harness.createProbeSchema()
+            val transacter = ProbeTransacter(harness.driver)
+            transacter.insert("initial")
+
+            // Direct execute() inside withReadTransaction must fail immediately.
+            assertFailsWith<IllegalStateException> {
+                transacter.withReadTransaction {
+                    transacter.insert("forbidden-standalone")
+                }
+            }
+            // Nested write transaction() inside withReadTransaction must fail immediately.
+            assertFailsWith<IllegalStateException> {
+                transacter.withReadTransaction {
+                    transacter.transaction {
+                        transacter.insert("forbidden-tx")
+                    }
+                }
+            }
+
+            assertTrue(
+                harness.realConnections.all { it.isClosed },
+                "Failed read transactions must close their connections",
+            )
+            assertEquals(listOf("initial"), harness.probeValues(), "Rejected writes must not mutate database")
+
+            // Driver writeLock and thread transaction state must remain intact for subsequent writes.
+            transacter.transaction {
+                transacter.insert("after-rejection")
+            }
+            assertEquals(setOf("initial", "after-rejection"), harness.probeValues().toSet())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun readTransactionCompletesWithoutBlockingWhileWriterHoldsWriteLockInWalMode() {
+        val directory = createTempDirectory("db1-read-tx-nonblocking")
+        val logger = RecordingLogger()
+        val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), logger)
+        val writerExecutor = namedDaemonExecutor("db1-read-tx-writer")
+        val readerExecutor = namedDaemonExecutor("db1-read-tx-reader")
+        val writerHoldingLock = CountDownLatch(1)
+        val releaseWriter = CountDownLatch(1)
+        try {
+            val transacter = ProbeTransacter(driver)
+            driver.executeSql("CREATE TABLE IF NOT EXISTS $PROBE_TABLE(id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
+            transacter.insert("committed-before-writer")
+
+            val writer = writerExecutor.submit(Callable {
+                transacter.transaction {
+                    transacter.insert("uncommitted-in-writer")
+                    writerHoldingLock.countDown()
+                    check(releaseWriter.await(30, TimeUnit.SECONDS)) { "writer was not released" }
+                }
+            })
+            assertTrue(writerHoldingLock.await(30, TimeUnit.SECONDS), "Writer must be holding writeLock")
+
+            // Reader must complete while writer is still holding writeLock, and see pre-commit WAL snapshot.
+            val reader = readerExecutor.submit(Callable {
+                transacter.withReadTransaction {
+                    val firstCount = transacter.count()
+                    val secondCount = transacter.count()
+                    firstCount to secondCount
+                }
+            })
+            assertEquals(
+                1L to 1L,
+                reader.get(5, TimeUnit.SECONDS),
+                "Read transaction must complete without blocking on writeLock and read pre-commit WAL snapshot",
+            )
+
+            releaseWriter.countDown()
+            writer.get(30, TimeUnit.SECONDS)
+            assertEquals(2L, transacter.withReadTransaction { transacter.count() })
+        } finally {
+            releaseWriter.countDown()
+            writerExecutor.shutdownNow()
+            readerExecutor.shutdownNow()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun readTransactionInsideActiveWriteTransactionReusesEnclosingTransaction() {
+        val harness = DriverHarness.create("read-tx-inside-write-tx")
+        try {
+            harness.createProbeSchema()
+            val transacter = ProbeTransacter(harness.driver)
+
+            val seenCount = transacter.transactionWithResult {
+                transacter.insert("in-flight-write")
+                transacter.withReadTransaction {
+                    transacter.count()
+                }
+            }
+            assertEquals(1L, seenCount, "Nested withReadTransaction inside write transaction must see uncommitted write")
+            assertTrue(harness.realConnections.all { it.isClosed })
+        } finally {
+            harness.close()
+        }
+    }
 }
 
 // ---------- 测试基础设施 ----------

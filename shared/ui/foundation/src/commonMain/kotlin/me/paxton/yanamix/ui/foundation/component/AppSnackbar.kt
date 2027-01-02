@@ -53,6 +53,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -111,6 +114,8 @@ data class AppSnackbarMessage(
     val duration: SnackbarDuration = defaultSnackbarDuration(severity, actionLabel),
     val dedupeKey: String? = null,
     val onAction: (() -> Unit)? = null,
+    val secondaryActionLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
 )
 
 /**
@@ -124,8 +129,21 @@ internal data class AppSnackbarVisuals(
     override val actionLabel: String?,
     override val duration: SnackbarDuration,
     val severity: AppSnackbarSeverity,
+    val secondaryActionLabel: String? = null,
 ) : SnackbarVisuals {
     override val withDismissAction: Boolean = true
+
+    @Volatile
+    private var secondaryActionTriggered: Boolean = false
+
+    internal val isSecondaryActionTriggered: Boolean
+        get() = secondaryActionTriggered
+
+    internal fun triggerSecondaryAction(): Boolean {
+        if (secondaryActionTriggered) return false
+        secondaryActionTriggered = true
+        return true
+    }
 }
 
 internal fun appSnackbarSeverityIconTag(severity: AppSnackbarSeverity): String =
@@ -146,12 +164,43 @@ class AppSnackbarManager(
     private val pendingQueue = ArrayDeque<AppSnackbarMessage>()
     private val activeDedupeKeys = mutableSetOf<String>()
     private val wakeupSignal = Channel<Unit>(Channel.CONFLATED)
+    private val modalDialogTokens = MutableStateFlow<Set<Any>>(emptySet())
 
     private var currentMessage: AppSnackbarMessage? = null
     private var currentDismissAction: (() -> Unit)? = null
 
     @Volatile
     private var activeDismissAction: (() -> Unit)? = null
+
+    /** `true` while one or more modal dialogs are pausing delivery from this manager. */
+    val isPausedForModalDialog: Boolean
+        get() = modalDialogTokens.value.isNotEmpty()
+
+    /**
+     * Pauses dequeuing of pending snackbars while a modal dialog window covers this manager's
+     * host. Queued messages remain intact (preserving priority and deduplication) and resume once
+     * every registered modal dialog scope exits, avoiding silent timeouts and duplicate
+     * announcements.
+     */
+    fun enterModalDialogScope(token: Any) {
+        modalDialogTokens.update { it + token }
+    }
+
+    /**
+     * Exits a previously entered modal dialog scope and resumes pending snackbar delivery once
+     * no modal dialog scopes remain active.
+     */
+    fun exitModalDialogScope(token: Any) {
+        var becameUnpaused = false
+        modalDialogTokens.update { current ->
+            val updated = current - token
+            becameUnpaused = current.isNotEmpty() && updated.isEmpty()
+            updated
+        }
+        if (becameUnpaused) {
+            wakeupSignal.trySend(Unit)
+        }
+    }
 
     suspend fun show(message: AppSnackbarMessage): Boolean {
         var dismissToInvoke: (() -> Unit)? = null
@@ -230,6 +279,7 @@ class AppSnackbarManager(
     }
 
     internal suspend fun tryNextMessage(): AppSnackbarMessage? = mutex.withLock {
+        if (modalDialogTokens.value.isNotEmpty()) return@withLock null
         val next = pendingQueue.removeFirstOrNull() ?: return@withLock null
         currentMessage = next
         currentDismissAction = null
@@ -239,6 +289,7 @@ class AppSnackbarManager(
 
     internal suspend fun awaitNextMessage(): AppSnackbarMessage {
         while (true) {
+            modalDialogTokens.first { it.isEmpty() }
             val next = tryNextMessage()
             if (next != null) return next
             wakeupSignal.receive()
@@ -306,11 +357,13 @@ class AppSnackbarManager(
 fun AppSnackbarHost(
     manager: AppSnackbarManager,
     modifier: Modifier = Modifier,
+    snackbarModifier: Modifier = Modifier,
 ) {
     AppSnackbarHost(
         manager = manager,
         hostState = remember { SnackbarHostState() },
         modifier = modifier,
+        snackbarModifier = snackbarModifier,
     )
 }
 
@@ -319,6 +372,7 @@ internal fun AppSnackbarHost(
     manager: AppSnackbarManager,
     hostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    snackbarModifier: Modifier = Modifier,
 ) {
     val modalOverlayRegistry = LocalModalOverlayRegistry.current
 
@@ -331,17 +385,19 @@ internal fun AppSnackbarHost(
             if (!stillActive) {
                 continue
             }
+            val visuals = AppSnackbarVisuals(
+                message = message.text,
+                actionLabel = message.actionLabel,
+                duration = message.duration,
+                severity = message.severity,
+                secondaryActionLabel = message.secondaryActionLabel,
+            )
             try {
-                val result = hostState.showSnackbar(
-                    AppSnackbarVisuals(
-                        message = message.text,
-                        actionLabel = message.actionLabel,
-                        duration = message.duration,
-                        severity = message.severity,
-                    ),
-                )
+                val result = hostState.showSnackbar(visuals)
                 if (result == SnackbarResult.ActionPerformed) {
                     message.onAction?.invoke()
+                } else if (visuals.isSecondaryActionTriggered) {
+                    message.onSecondaryAction?.invoke()
                 }
             } finally {
                 manager.onFinished(message)
@@ -372,7 +428,8 @@ internal fun AppSnackbarHost(
                 }
             },
     ) { data ->
-        val severity = (data.visuals as? AppSnackbarVisuals)?.severity ?: AppSnackbarSeverity.Info
+        val visuals = data.visuals as? AppSnackbarVisuals
+        val severity = visuals?.severity ?: AppSnackbarSeverity.Info
         val liveRegionRole = if (severity == AppSnackbarSeverity.Error) {
             StatusLiveRegionRole.Alert
         } else {
@@ -384,7 +441,7 @@ internal fun AppSnackbarHost(
         val dismissLabel = appStringResource(AppStrings.common_dismiss)
 
         Snackbar(
-            modifier = Modifier.widthIn(min = 280.dp, max = 560.dp),
+            modifier = snackbarModifier.widthIn(min = 280.dp, max = 560.dp),
             containerColor = severity.containerColor(),
             contentColor = severity.contentColor(),
             actionContentColor = severity.actionColor(),
@@ -427,6 +484,30 @@ internal fun AppSnackbarHost(
                             ),
                         ) {
                             Text(label)
+                        }
+                    }
+                    visuals?.secondaryActionLabel?.let { secondaryLabel ->
+                        val secondaryInteractionSource = remember { MutableInteractionSource() }
+                        val secondaryFocused by secondaryInteractionSource.collectIsFocusedAsState()
+                        TextButton(
+                            onClick = {
+                                if (hostState.currentSnackbarData === data && visuals.triggerSecondaryAction()) {
+                                    data.dismiss()
+                                }
+                            },
+                            interactionSource = secondaryInteractionSource,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = severity.contentColor(),
+                            ),
+                            modifier = Modifier.yanamixFocusRing(
+                                focused = secondaryFocused,
+                                shape = ButtonDefaults.textShape,
+                                inset = true,
+                                ringColor = focusRingColor,
+                                haloColor = focusRingHaloColor,
+                            ),
+                        ) {
+                            Text(secondaryLabel)
                         }
                     }
                     val closeInteractionSource = remember { MutableInteractionSource() }

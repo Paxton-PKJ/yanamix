@@ -12,6 +12,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -52,7 +53,7 @@ class ServerCardDetailsCacheStoreImplTest {
         }
         val store = ServerCardDetailsCacheStoreImpl(settings, logger = logger)
 
-        assertNull(store.read(ServerId("server-1")))
+        assertNull(store.read(ServerId("server-1"), UserId("user-1")))
         assertNull(settings.readString(key))
         assertEquals(1, logged.size)
         assertEquals(LogLevel.Warning, logged.single().first)
@@ -67,6 +68,7 @@ class ServerCardDetailsCacheStoreImplTest {
         val validJson = Json.encodeToString(
             ServerCardDetailsCache(
                 serverId = "server-1",
+                userId = "user-1",
                 username = "用户",
                 serverVersion = "4.9.0",
                 cachedAt = 123L,
@@ -81,7 +83,7 @@ class ServerCardDetailsCacheStoreImplTest {
         val store = ServerCardDetailsCacheStoreImpl(settings)
 
         assertFailsWith<CancellationException> {
-            store.read(ServerId("server-1"))
+            store.read(ServerId("server-1"), UserId("user-1"))
         }
         assertNotNull(backing.readString(key))
     }
@@ -93,6 +95,7 @@ class ServerCardDetailsCacheStoreImplTest {
         val validJson = Json.encodeToString(
             ServerCardDetailsCache(
                 serverId = "server-1",
+                userId = "user-1",
                 username = "用户",
                 serverVersion = "4.9.0",
                 cachedAt = 123L,
@@ -107,9 +110,43 @@ class ServerCardDetailsCacheStoreImplTest {
         val store = ServerCardDetailsCacheStoreImpl(settings)
 
         assertFailsWith<IllegalStateException> {
-            store.read(ServerId("server-1"))
+            store.read(ServerId("server-1"), UserId("user-1"))
         }
         assertEquals(validJson, backing.readString(key))
+    }
+
+    @Test
+    fun readReturnsEntryOnlyWhenUserIdMatches() = runTest {
+        val settings = MemorySettingsStore()
+        val store = ServerCardDetailsCacheStoreImpl(settings)
+        val cache = ServerCardDetailsCache(
+            serverId = "server-1",
+            userId = "user-a",
+            username = "Alice",
+            serverVersion = "4.9.0",
+            movieCount = 10,
+            seriesCount = 5,
+            cachedAt = 123L,
+        )
+        store.write(cache)
+
+        assertEquals(cache, store.read(ServerId("server-1"), UserId("user-a")))
+        assertNull(store.read(ServerId("server-1"), UserId("user-b")))
+        assertNotNull(settings.readString("server_card_details_cache_server-1"))
+    }
+
+    @Test
+    fun readTreatsLegacyEntryWithoutUserIdAsCacheMiss() = runTest {
+        val settings = MemorySettingsStore()
+        val key = "server_card_details_cache_server-1"
+        settings.writeString(
+            key,
+            """{"serverId":"server-1","username":"LegacyAlice","serverVersion":"4.8.0","movieCount":3,"seriesCount":2,"cachedAt":123}""",
+        )
+        val store = ServerCardDetailsCacheStoreImpl(settings)
+
+        assertNull(store.read(ServerId("server-1"), UserId("user-a")))
+        assertNotNull(settings.readString(key))
     }
 
     private class MemorySettingsStore : SettingsStore {

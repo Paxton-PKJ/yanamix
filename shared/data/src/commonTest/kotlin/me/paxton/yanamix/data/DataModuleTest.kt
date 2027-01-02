@@ -44,6 +44,7 @@ import me.paxton.yanamix.data.sync.SyncQueueObserver
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -55,6 +56,7 @@ import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
@@ -76,6 +78,10 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
+import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.UserProfile
+import me.paxton.yanamix.domain.server.serverCardDetailsCacheKey
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
 import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
@@ -754,6 +760,85 @@ class DataModuleTest {
                     return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
                 }
             }
+    }
+
+    @Test
+    fun realServerRepositoryClearsServerCardDetailsCacheOnLogoutLoginAndDelete() = runTest {
+        val serverId = ServerId("server-1")
+        val cacheKey = serverCardDetailsCacheKey(serverId)
+        val (driver, cache) = inMemoryCache()
+        val authDatasource = object : MediaDatasource by FakeDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+                DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-new",
+                        serverId = serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId("user-2"), request.username),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = "token-new",
+                    ),
+                )
+        }
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<MediaDatasource> { authDatasource }
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        try {
+            val settingsStore = koin.get<SettingsStore>()
+            val tokenStore = koin.get<TokenStore>()
+            val serverRepo = koin.get<ServerRepository>()
+            settingsStore.writeString(
+                "emby.servers",
+                "{\"servers\":[{\"id\":\"server-1\",\"name\":\"One\",\"baseUrl\":\"https://one.example.test\",\"type\":\"Emby\"," +
+                    "\"session\":{\"sessionId\":\"session-1\",\"userId\":\"user-1\",\"userName\":\"Alice\"}}]}",
+            )
+            tokenStore.write(
+                me.paxton.yanamix.data.server.RealServerRepository.tokenKey(serverId),
+                "token-1",
+            )
+
+            // Verify ServerRecordDto.toProfile populates loggedInUserId.
+            val initialServers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                serverRepo.servers(),
+            ).value
+            assertEquals(UserId("user-1"), initialServers.single().loggedInUserId)
+
+            // 1. logout clears server card details cache via onSessionCleared / onSessionIdentityChanged.
+            settingsStore.writeString(cacheKey, """{"serverId":"server-1","userId":"user-1","cachedAt":1}""")
+            assertIs<DomainResult.Success<Unit>>(serverRepo.logout(serverId))
+            assertNull(settingsStore.readString(cacheKey))
+
+            // 2. login (account switch on same ServerId) clears server card details cache via onSessionIdentityChanged.
+            settingsStore.writeString(cacheKey, """{"serverId":"server-1","userId":"user-1","cachedAt":2}""")
+            val loggedIn = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(
+                    ServerLoginRequest(
+                        serverUrl = "https://one.example.test",
+                        username = "Bob",
+                        password = "secret",
+                    ),
+                ),
+            ).value
+            assertEquals(UserId("user-2"), loggedIn.server.loggedInUserId)
+            assertNull(settingsStore.readString(cacheKey))
+
+            // 3. deleteServer clears server card details cache via invalidateServerCache / onSessionIdentityChanged.
+            settingsStore.writeString(cacheKey, """{"serverId":"server-1","userId":"user-2","cachedAt":3}""")
+            assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(serverId))
+            assertNull(settingsStore.readString(cacheKey))
+        } finally {
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+            driver.close()
+        }
     }
 
     /**
