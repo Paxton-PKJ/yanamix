@@ -20,7 +20,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheScope
@@ -76,10 +80,12 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.UserProfile
 import me.paxton.yanamix.domain.server.serverCardDetailsCacheKey
 import me.paxton.yanamix.platform.api.PlatformServices
@@ -536,6 +542,120 @@ class DataModuleTest {
         } finally {
             synchronizer.stop()
             stopKoin()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun productionModuleClearsTrackSelectionsOnServerDeleteAndNotifiesObserversOnSessionChanges() = runTest {
+        val (driver, cache) = inMemoryCache()
+        val authDatasource = object : MediaDatasource by FakeDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+                DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-${request.username}",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = me.paxton.yanamix.datasource.api.DatasourceUser(
+                            id = UserId("user-${request.username}"),
+                            displayName = request.username,
+                        ),
+                        authState = me.paxton.yanamix.datasource.api.DatasourceAuthState.Authenticated,
+                        accessToken = "token-${request.username}",
+                    ),
+                )
+        }
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<MediaDatasource> { authDatasource }
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        try {
+            assertSame(cache, koin.get<YanamixCache>())
+            assertSame(driver, koin.get<SqlDriver>())
+            val serverRepo = koin.get<ServerRepository>()
+            val trackSelectionRepo = koin.get<TrackSelectionRepository>()
+            val serverUrl = "https://tracks-di.example.test"
+
+            val aliceLogin = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "alice", "pw")),
+            )
+            val serverId = aliceLogin.value.server.id
+            val ref = MediaRef(serverId, MediaId("media-1"))
+            val aliceSelection = UserTrackSelection(audioTrackId = "a1", preferredSourceId = "source-alice")
+            val bobSelection = UserTrackSelection(audioTrackId = "b2", preferredSourceId = "source-bob")
+            assertIs<DomainResult.Success<Unit>>(trackSelectionRepo.set(ref, aliceSelection))
+
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "bob", "pw")),
+            )
+            assertIs<DomainResult.Success<Unit>>(
+                trackSelectionRepo.update(ref) { existing ->
+                    (existing ?: UserTrackSelection()).copy(
+                        audioTrackId = bobSelection.audioTrackId,
+                        preferredSourceId = bobSelection.preferredSourceId,
+                    )
+                },
+            )
+
+            // Switch back to Alice and start observing.
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "alice", "pw")),
+            )
+            val emissions = mutableListOf<UserTrackSelection?>()
+            val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+                trackSelectionRepo.observe(ref).toList(emissions)
+            }
+            runCurrent()
+            assertEquals(listOf<UserTrackSelection?>(aliceSelection), emissions)
+
+            // Switch to Bob -> observer re-emits Bob's selection.
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "bob", "pw")),
+            )
+            runCurrent()
+            assertEquals(listOf<UserTrackSelection?>(aliceSelection, bobSelection), emissions)
+
+            // Logout -> observer re-emits null.
+            assertIs<DomainResult.Success<Unit>>(serverRepo.logout(serverId))
+            runCurrent()
+            assertEquals(listOf<UserTrackSelection?>(aliceSelection, bobSelection, null), emissions)
+
+            // Login back as Alice -> observer re-emits Alice's selection.
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "alice", "pw")),
+            )
+            runCurrent()
+            assertEquals(listOf<UserTrackSelection?>(aliceSelection, bobSelection, null, aliceSelection), emissions)
+
+            // Delete server -> observer re-emits null and all persisted selections are removed.
+            assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(serverId))
+            runCurrent()
+            assertEquals(null, emissions.last())
+            collector.cancel()
+
+            // Re-adding the same server URL produces the same ServerId, but deleted selections stay gone.
+            val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "alice", "pw")),
+            )
+            assertEquals(serverId, reAdded.value.server.id)
+            assertNull(assertIs<DomainResult.Success<UserTrackSelection?>>(trackSelectionRepo.get(ref)).value)
+
+            val reAddedBob = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(serverUrl, "bob", "pw")),
+            )
+            assertEquals(serverId, reAddedBob.value.server.id)
+            assertNull(assertIs<DomainResult.Success<UserTrackSelection?>>(trackSelectionRepo.get(ref)).value)
+        } finally {
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+            driver.close()
         }
     }
 

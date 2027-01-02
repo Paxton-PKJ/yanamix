@@ -66,6 +66,7 @@ class RealServerRepository(
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
     private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
     private val logger: AppLogger? = null,
+    private val clearTrackSelections: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
     constructor(
@@ -89,6 +90,7 @@ class RealServerRepository(
         onSessionUpdated = onSessionUpdated,
         onSessionIdentityChanged = {},
         logger = null,
+        clearTrackSelections = {},
     )
 
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
@@ -363,6 +365,7 @@ class RealServerRepository(
                                     tokenStore.write(tokenKey(serverId), null)
                                     invalidateInFlightCache(serverId)
                                     invalidateServerCache(serverId)
+                                    clearTrackSelections(serverId)
                                     discardPendingOperations(serverId)
                                     writePendingDeletedServerCleanups(pendingCleanups - serverId.value)
                                     null
@@ -578,6 +581,7 @@ class RealServerRepository(
                             tokenStore.write(tokenKey(serverId), null)
                             invalidateInFlightCache(serverId)
                             invalidateServerCache(serverId)
+                            clearTrackSelections(serverId)
                             discardPendingOperations(serverId)
                             writePendingDeletedServerCleanups(initialPendingCleanups - serverId.value)
                             DomainResult.Success(Unit)
@@ -696,6 +700,7 @@ class RealServerRepository(
                         // 该服务器所有 SQL 缓存表，彻底关闭「先清缓存、后删记录」窗口期的孤儿行复活。
                         invalidateInFlightCache(serverId)
                         invalidateServerCache(serverId)
+                        clearTrackSelections(serverId)
                         // 删除服务器明确丢弃该服务器所有用户的待同步意图；登出路径不调用此回调，因此保留队列。
                         // 放在同一回滚边界内：若队列清理失败（含直接抛出取消），先完成补偿回滚再传播。
                         discardPendingOperations(serverId)

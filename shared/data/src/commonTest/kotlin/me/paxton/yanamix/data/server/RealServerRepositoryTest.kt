@@ -2752,6 +2752,75 @@ class RealServerRepositoryTest {
         assertTrue(identityChanges.isEmpty(), "Failed login rollback must not fire onSessionIdentityChanged")
     }
 
+    @Test
+    fun deleteServerClearsTrackSelectionsWhileLogoutDoesNot() = runTest {
+        val clearedTrackSelections = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = MemorySettingsStore(),
+            tokenStore = MemoryTokenStore(),
+            clearTrackSelections = { clearedTrackSelections += it },
+        )
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://tracks-lifecycle.example.test", "demo", "secret")),
+        )
+        val serverId = login.value.server.id
+
+        assertIs<DomainResult.Success<Unit>>(repository.logout(serverId))
+        assertTrue(clearedTrackSelections.isEmpty(), "logout must not clear persisted track selections")
+
+        assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://tracks-lifecycle.example.test", "demo", "secret")),
+        )
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(serverId))
+        assertEquals(listOf(serverId), clearedTrackSelections)
+    }
+
+    @Test
+    fun pendingCleanupRecoveryOnRetryAndReAddClearsTrackSelections() = runTest {
+        val retryServerId = ServerId("s1")
+        val retrySettings = MemorySettingsStore().apply {
+            seedString(
+                RealServerRepository.pendingDeletedServerCleanupsKey,
+                """{"serverIds":["s1"],"cleanupTokens":{"s1":"pending-token-1"}}""",
+            )
+        }
+        val retryCleared = mutableListOf<ServerId>()
+        val retryRepo = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = retrySettings,
+            tokenStore = MemoryTokenStore(),
+            clearTrackSelections = { retryCleared += it },
+        )
+
+        assertIs<DomainResult.Success<Unit>>(retryRepo.deleteServer(retryServerId))
+        assertEquals(listOf(retryServerId), retryCleared)
+        assertNull(retrySettings.readString(RealServerRepository.pendingDeletedServerCleanupsKey))
+
+        val reAddUrl = "https://recover-tracks.example.test"
+        val expectedServerId = RealServerRepository.serverIdFromUrl(reAddUrl)
+        val reAddSettings = MemorySettingsStore().apply {
+            seedString(
+                RealServerRepository.pendingDeletedServerCleanupsKey,
+                """{"serverIds":["${expectedServerId.value}"],"cleanupTokens":{"${expectedServerId.value}":"pending-token-2"}}""",
+            )
+        }
+        val reAddCleared = mutableListOf<ServerId>()
+        val reAddRepo = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = reAddSettings,
+            tokenStore = MemoryTokenStore(),
+            clearTrackSelections = { reAddCleared += it },
+        )
+
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            reAddRepo.login(ServerLoginRequest(reAddUrl, "demo", "secret")),
+        )
+        assertEquals(expectedServerId, reAdded.value.server.id)
+        assertEquals(listOf(expectedServerId), reAddCleared)
+        assertNull(reAddSettings.readString(RealServerRepository.pendingDeletedServerCleanupsKey))
+    }
+
     private fun Throwable.hasSuppressedMatching(predicate: (Throwable) -> Boolean): Boolean {
         var current: Throwable? = this
         while (current != null) {
@@ -2785,6 +2854,7 @@ class RealServerRepositoryTest {
         onSessionCleared: suspend (ServerId) -> Unit = {},
         onSessionUpdated: suspend (ServerId) -> Unit = {},
         onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
+        clearTrackSelections: suspend (ServerId) -> Unit = {},
     ): RealServerRepository = RealServerRepository(
         datasource = datasource,
         settingsStore = settingsStore,
@@ -2796,6 +2866,7 @@ class RealServerRepositoryTest {
         onSessionCleared = onSessionCleared,
         onSessionUpdated = onSessionUpdated,
         onSessionIdentityChanged = onSessionIdentityChanged,
+        clearTrackSelections = clearTrackSelections,
     )
 
     private class FakeAuthDatasource(
