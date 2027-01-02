@@ -41,6 +41,7 @@ import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.cachedMediaJson
+import me.paxton.yanamix.data.cache.resolveEffectiveWatchStatus
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import me.paxton.yanamix.data.cache.selectPendingUserStateOverlays
@@ -1168,7 +1169,11 @@ internal class MediaCacheSnapshots(
         fallback: WatchedState?,
     ): WatchedState? {
         if (watched_status != null) {
-            val status = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return fallback
+            val storedStatus = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return fallback
+            val status = resolveEffectiveWatchStatus(
+                storedStatus = storedStatus,
+                playbackPositionMs = playback_position_ms,
+            ) ?: return fallback
             return WatchedState(
                 serverId = scope.serverId,
                 userId = scope.userId,
@@ -1182,11 +1187,15 @@ internal class MediaCacheSnapshots(
         }
         val positionMs = playback_position_ms
         if (positionMs != null && positionMs > 0L) {
+            val status = resolveEffectiveWatchStatus(
+                storedStatus = fallback?.status,
+                playbackPositionMs = positionMs,
+            ) ?: return fallback
             return WatchedState(
                 serverId = scope.serverId,
                 userId = scope.userId,
                 mediaId = MediaId(media_id),
-                status = WatchStatus.InProgress,
+                status = status,
                 position = PlaybackPosition(
                     position = positionMs.milliseconds,
                     duration = playback_duration_ms?.milliseconds ?: fallback?.position?.duration,

@@ -3,16 +3,15 @@ package me.paxton.yanamix.appshell
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.resolveAppPluralString
 import me.paxton.yanamix.ui.strings.resolveAppString
 
-internal fun DomainError.toDisplayMessage(): String = when (this) {
-    is DomainError.ExternalFailure ->
-        cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    else -> message
-}
+internal fun DomainError.toDisplayMessage(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String = presentDomainError(this, language)
 
 internal data class AppShellStrings(
     val language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,

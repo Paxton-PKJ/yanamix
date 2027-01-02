@@ -210,9 +210,9 @@ internal fun DanmakuControlPanel(
                 animeTitle = state.currentAnimeTitle,
                 danmakuCount = state.currentDanmakuCount,
             )
-            state.loadFailure?.let { failureMessage ->
+            state.loadFailure?.let { failureError ->
                 AppBanner(
-                    message = failureMessage,
+                    message = presentDomainError(failureError, LocalAppDisplayLanguage.current),
                     severity = AppBannerSeverity.Error,
                     onRetry = onRematch,
                 )

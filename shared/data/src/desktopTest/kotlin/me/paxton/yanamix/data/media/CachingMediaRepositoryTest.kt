@@ -72,6 +72,7 @@ import me.paxton.yanamix.data.aggregation.ServerResourceUpdate
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedMediaUserState
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.MediaSummaryBatchSize
@@ -90,6 +91,7 @@ import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.enqueueProgress
+import me.paxton.yanamix.data.sync.enqueueStop
 import me.paxton.yanamix.data.fake.FakeLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
@@ -115,6 +117,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
@@ -10902,7 +10905,7 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
-    fun detailsFlowUnpersistedFallbackDerivesInProgressForPositivePendingProgressOverUnwatchedAndWatched() = runTest {
+    fun detailsFlowUnpersistedFallbackDerivesInProgressOverUnwatchedAndPreservesWatched() = runTest {
         val baseDetail = fullDetail()
         val initial = baseDetail.copy(
             seasons = baseDetail.seasons.mapIndexed { idx, season ->
@@ -10995,12 +10998,12 @@ class CachingMediaRepositoryTest {
 
         val ep1State = overlaid.episodes[1].watchedState
         assertNotNull(ep1State)
-        assertEquals(WatchStatus.InProgress, ep1State.status)
+        assertEquals(WatchStatus.Watched, ep1State.status)
         assertEquals(120_000L, ep1State.position?.position?.inWholeMilliseconds)
         assertEquals(2_400_000L, ep1State.position?.duration?.inWholeMilliseconds)
         assertEquals(Instant.fromEpochMilliseconds(2_200L), ep1State.lastPlayedDate)
 
-        assertEquals(2, overlaid.seasons.first().unplayedItemCount)
+        assertEquals(1, overlaid.seasons.first().unplayedItemCount)
         job.cancel()
     }
 
@@ -13527,6 +13530,344 @@ class CachingMediaRepositoryTest {
         val historyConfirmed = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
         assertEquals(listOf(progressMovie.ref), historyConfirmed.map { it.ref })
         assertEquals(WatchStatus.InProgress, historyConfirmed.single().watchedState?.status)
+    }
+
+    @Test
+    fun cachedUnwatchedMovieAndEpisodeWithLocalProgressDeriveInProgressWithoutFakingStoredStatus() = runTest {
+        val baseSeries = fullDetail()
+        val unwatchedEpisode = baseSeries.episodes.first().copy(
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = baseSeries.episodes.first().id,
+                status = WatchStatus.Unwatched,
+            ),
+        )
+        val watchedEpisode = baseSeries.episodes[1].copy(
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = baseSeries.episodes[1].id,
+                status = WatchStatus.Watched,
+            ),
+        )
+        val seriesDetail = baseSeries.copy(
+            seasons = baseSeries.seasons.map { it.copy(unplayedItemCount = 1) },
+            episodes = listOf(unwatchedEpisode, watchedEpisode),
+        )
+        val unwatchedMovie = mediaItem("cached-unwatched-movie", "Cached unwatched movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("cached-unwatched-movie"),
+                status = WatchStatus.Unwatched,
+            ),
+        )
+        val watchedMovie = mediaItem("cached-watched-movie", "Cached watched movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("cached-watched-movie"),
+                status = WatchStatus.Watched,
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(unwatchedMovie, watchedMovie),
+            detailResult = seriesDetail,
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { 1_000L })
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesDetail.ref))
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, unwatchedMovie.ref.mediaId.value,
+        )
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, watchedMovie.ref.mediaId.value,
+        )
+        fixture.cache.cachedMediaSyncWatermarkQueries.upsert(serverId.value, userId.value, 1_000L, 1_000L)
+
+        // Enqueue SetProgress for cached Unwatched movie and Watched items, and ReportStop for cached Unwatched episode.
+        val movieProgressOp = fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = unwatchedMovie.ref.mediaId,
+                position = 30.seconds,
+                duration = 90.seconds,
+            ),
+            lastPlayedEpochMs = 1_500L,
+        )
+        val episodeStopOp = fixture.pendingOperationStore.enqueueStop(
+            PlaybackStopReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = unwatchedEpisode.id,
+                position = 40.seconds,
+                duration = 120.seconds,
+                playSessionId = "ps-ep-1",
+                mediaSourceId = "ms-ep-1",
+            ),
+            lastPlayedEpochMs = 1_600L,
+        )
+        val watchedMovieProgressOp = fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = watchedMovie.ref.mediaId,
+                position = 20.seconds,
+                duration = 90.seconds,
+            ),
+            lastPlayedEpochMs = 1_700L,
+        )
+        val watchedEpisodeProgressOp = fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = watchedEpisode.id,
+                position = 15.seconds,
+                duration = 120.seconds,
+            ),
+            lastPlayedEpochMs = 1_800L,
+        )
+
+        suspend fun assertEffectiveStates() {
+            val movieSummary = assertSuccess(fixture.repository.cachedSummary(unwatchedMovie.ref))
+            assertEquals(WatchStatus.InProgress, movieSummary.watchedState?.status)
+            assertEquals(30.seconds, movieSummary.watchedState?.position?.position)
+
+            val watchedSummary = assertSuccess(fixture.repository.cachedSummary(watchedMovie.ref))
+            assertEquals(WatchStatus.Watched, watchedSummary.watchedState?.status)
+
+            val detail = assertSuccess(fixture.repository.cachedDetail(seriesDetail.ref))
+            assertEquals(WatchStatus.InProgress, detail.episodes[0].watchedState?.status)
+            assertEquals(40.seconds, detail.episodes[0].watchedState?.position?.position)
+            assertEquals(WatchStatus.Watched, detail.episodes[1].watchedState?.status)
+            assertEquals(1, detail.seasons.single().unplayedItemCount)
+
+            val browsed = assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+            val browsedById = browsed.associateBy { it.ref.mediaId }
+            assertEquals(WatchStatus.InProgress, browsedById.getValue(unwatchedMovie.ref.mediaId).watchedState?.status)
+            assertEquals(WatchStatus.Watched, browsedById.getValue(watchedMovie.ref.mediaId).watchedState?.status)
+        }
+
+        // Pending state
+        assertEffectiveStates()
+
+        // InFlight state
+        fixture.pendingOperationStore.markInFlight(movieProgressOp.id)
+        fixture.pendingOperationStore.markInFlight(episodeStopOp.id)
+        fixture.pendingOperationStore.markInFlight(watchedMovieProgressOp.id)
+        fixture.pendingOperationStore.markInFlight(watchedEpisodeProgressOp.id)
+        assertEffectiveStates()
+
+        // Confirmed state
+        assertTrue(
+            fixture.pendingOperationStore.completeProgress(
+                id = movieProgressOp.id,
+                positionMs = 30_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_500L,
+                responseReceivedAtEpochMs = 2_000L,
+            ),
+        )
+        assertTrue(
+            fixture.pendingOperationStore.completeStop(
+                id = episodeStopOp.id,
+                positionMs = 40_000L,
+                durationMs = 120_000L,
+                lastPlayedEpochMs = 1_600L,
+                responseReceivedAtEpochMs = 2_100L,
+            ),
+        )
+        assertTrue(
+            fixture.pendingOperationStore.completeProgress(
+                id = watchedMovieProgressOp.id,
+                positionMs = 20_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_700L,
+                responseReceivedAtEpochMs = 2_200L,
+            ),
+        )
+        assertTrue(
+            fixture.pendingOperationStore.completeProgress(
+                id = watchedEpisodeProgressOp.id,
+                positionMs = 15_000L,
+                durationMs = 120_000L,
+                lastPlayedEpochMs = 1_800L,
+                responseReceivedAtEpochMs = 2_300L,
+            ),
+        )
+        assertEquals(
+            WatchStatus.Unwatched.name,
+            fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = '${unwatchedMovie.ref.mediaId.value}'"),
+            "completeProgress must not write back a fabricated watched_status",
+        )
+        assertEquals(
+            WatchStatus.Unwatched.name,
+            fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = '${unwatchedEpisode.id.value}'"),
+            "completeStop must not write back a fabricated watched_status",
+        )
+        assertEffectiveStates()
+    }
+
+    @Test
+    fun overlayWatchedStateUnifiesInProgressDerivationAndPreservesWatchedAndCorruptFallbacks() = runTest {
+        val baseSeries = fullDetail()
+        val unwatchedEp = baseSeries.episodes[0].copy(
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = baseSeries.episodes[0].id,
+                status = WatchStatus.Unwatched,
+            ),
+        )
+        val watchedEp = baseSeries.episodes[1].copy(
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = baseSeries.episodes[1].id,
+                status = WatchStatus.Watched,
+            ),
+        )
+        val seriesDetail = baseSeries.copy(
+            seasons = baseSeries.seasons.map { it.copy(unplayedItemCount = 1) },
+            episodes = listOf(unwatchedEp, watchedEp),
+        )
+        val basePerson = fullPersonDetail()
+        val personWatchedMovie = basePerson.movies.first().copy(
+            ref = MediaRef(serverId, MediaId("person-watched-movie")),
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("person-watched-movie"),
+                status = WatchStatus.Watched,
+            ),
+        )
+        val personUnwatchedMovie = basePerson.movies.first().copy(
+            ref = MediaRef(serverId, MediaId("person-unwatched-movie")),
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("person-unwatched-movie"),
+                status = WatchStatus.Unwatched,
+            ),
+        )
+        val personDetail = basePerson.copy(movies = listOf(personWatchedMovie, personUnwatchedMovie))
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = seriesDetail, personDetailResult = personDetail),
+            withSession = true,
+            clock = { 1_000L },
+        )
+        val scope = CacheScope(serverId, userId)
+        val snapshots = MediaCacheSnapshots(fixture.sqlCacheLifecycle, coroutineContext)
+
+        // 1. Pending SetWatched("Unwatched") followed by SetProgress derives InProgress on MediaDetail overlay.
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = unwatchedEp.id.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Unwatched.name,
+            ),
+        )
+        fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = unwatchedEp.id,
+                position = 25.seconds,
+                duration = 120.seconds,
+            ),
+            lastPlayedEpochMs = 1_500L,
+        )
+        // 2. Pending SetProgress (watched_status = null) over a Watched fallback must keep Watched.
+        fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = watchedEp.id,
+                position = 20.seconds,
+                duration = 120.seconds,
+            ),
+            lastPlayedEpochMs = 1_600L,
+        )
+        val overlaidDetail = snapshots.applyEffectiveUserStates(scope, seriesDetail)
+        assertEquals(WatchStatus.InProgress, overlaidDetail.episodes[0].watchedState?.status)
+        assertEquals(25.seconds, overlaidDetail.episodes[0].watchedState?.position?.position)
+        assertEquals(WatchStatus.Watched, overlaidDetail.episodes[1].watchedState?.status)
+        assertEquals(1, overlaidDetail.seasons.single().unplayedItemCount)
+
+        // 3. PersonDetail overlay: null watched_status + positive progress over Watched fallback stays Watched,
+        // and SetWatched("Unwatched") + ReportStop derives InProgress.
+        fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = personWatchedMovie.ref.mediaId,
+                position = 30.seconds,
+                duration = 90.seconds,
+            ),
+            lastPlayedEpochMs = 1_700L,
+        )
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = personUnwatchedMovie.ref.mediaId.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Unwatched.name,
+            ),
+        )
+        fixture.pendingOperationStore.enqueueStop(
+            PlaybackStopReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = personUnwatchedMovie.ref.mediaId,
+                position = 35.seconds,
+                duration = 90.seconds,
+                playSessionId = "ps-person-1",
+                mediaSourceId = "ms-person-1",
+            ),
+            lastPlayedEpochMs = 1_800L,
+        )
+        val overlaidPerson = snapshots.applyEffectiveUserStates(scope, personDetail)
+        assertEquals(WatchStatus.Watched, overlaidPerson.movies[0].watchedState?.status)
+        assertEquals(WatchStatus.InProgress, overlaidPerson.movies[1].watchedState?.status)
+        assertEquals(35.seconds, overlaidPerson.movies[1].watchedState?.position?.position)
+
+        // 4. Direct overlay edge cases: zero-position Unwatched stays Unwatched, corrupt status returns fallback.
+        val edgeStates = mapOf(
+            unwatchedEp.id.value to CachedMediaUserState(
+                server_id = serverId.value,
+                user_id = userId.value,
+                media_id = unwatchedEp.id.value,
+                watched_status = WatchStatus.Unwatched.name,
+                playback_position_ms = 0L,
+                playback_duration_ms = 120_000L,
+                last_played_epoch_ms = null,
+                is_favorite = 0L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 1_000L,
+            ),
+            watchedEp.id.value to CachedMediaUserState(
+                server_id = serverId.value,
+                user_id = userId.value,
+                media_id = watchedEp.id.value,
+                watched_status = "CorruptStatus",
+                playback_position_ms = 45_000L,
+                playback_duration_ms = 120_000L,
+                last_played_epoch_ms = 1_900L,
+                is_favorite = 0L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 1_000L,
+            ),
+        )
+        val edgeOverlaid = snapshots.applyEffectiveUserStates(scope, seriesDetail, edgeStates)
+        assertEquals(WatchStatus.Unwatched, edgeOverlaid.episodes[0].watchedState?.status)
+        assertEquals(watchedEp.watchedState, edgeOverlaid.episodes[1].watchedState)
     }
 
     @Test

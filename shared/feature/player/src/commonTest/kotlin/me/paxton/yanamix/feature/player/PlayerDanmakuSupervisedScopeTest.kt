@@ -147,10 +147,10 @@ class PlayerDanmakuSupervisedScopeTest {
         assertEquals(1, readFailures.size)
         assertEquals(DanmakuBindingReadOperation, readFailures.single().first)
         assertSame(storageFailure, readFailures.single().second)
-        assertNotNull(panel.loadFailure)
-        assertTrue(panel.loadFailure!!.contains("IllegalStateException"))
+        val bindingFailure = assertIs<DomainError.StorageFailure>(panel.loadFailure)
+        assertTrue(bindingFailure.message.contains("IllegalStateException"))
         sensitiveFragments.forEach { fragment ->
-            assertFalse(panel.loadFailure!!.contains(fragment), "loadFailure leaked $fragment")
+            assertFalse(bindingFailure.message.contains(fragment), "loadFailure leaked $fragment")
         }
         assertTrue(writes.isEmpty(), "Binding read failure must not overwrite stored bindings or config")
         assertEquals("provider-a|existing-ep", delegate.getBinding("server-1", "media-1"))
@@ -370,15 +370,15 @@ class PlayerDanmakuSupervisedScopeTest {
         // 2. runMediaLoad -> bound useCase.manualFetch throws
         loader.onMediaScopeChanged(testIdentity(testMedia("m-bound", "Bound"), testRef("s1", "m-bound")), enabled = true)
         advanceUntilIdle()
-        assertNotNull(panel.loadFailure)
-        assertTrue(panel.loadFailure!!.contains("IllegalStateException"))
+        val boundFailure = assertIs<DomainError.ExternalFailure>(panel.loadFailure)
+        assertTrue(boundFailure.message.contains("IllegalStateException"))
         assertTrue(scope.isActive)
 
         // 3. runAutoMatch -> useCase.resolve throws
         loader.onMediaScopeChanged(testIdentity(testMedia("m-auto", "Auto"), null), enabled = true)
         advanceUntilIdle()
-        assertNotNull(panel.loadFailure)
-        assertTrue(panel.loadFailure!!.contains("RuntimeException"))
+        val autoFailure = assertIs<DomainError.ExternalFailure>(panel.loadFailure)
+        assertTrue(autoFailure.message.contains("RuntimeException"))
         assertTrue(scope.isActive)
 
         assertEquals(3, logger.entries.count { it.level == LogLevel.Warning })
